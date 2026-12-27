@@ -1391,9 +1391,6 @@ pub mod owner_socket {
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
             std::fs::create_dir_all(parent)
                 .map_err(|e| format!("tab-share daemon: create {}: {e}", parent.display()))?;
-            // Our runtime dir is owner-only, narrowing
-            // the bind-to-chmod window. A caller-chosen
-            // parent elsewhere keeps its own perms.
             if parent.file_name().and_then(|n| n.to_str()) == Some("herdr-rtui") {
                 let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
             }
@@ -1452,9 +1449,7 @@ pub mod owner_socket {
         let mut line = String::new();
         loop {
             line.clear();
-            // Per-line cap, reset every request: a
-            // long-lived connection may carry far more
-            // than LINE_LIMIT in total.
+            // Per-line cap, reset every request.
             let read = reader.by_ref().take(LINE_LIMIT + 1).read_line(&mut line);
             match read {
                 Ok(0) | Err(_) => return,
@@ -1718,6 +1713,454 @@ mod accept_tests {
             .mint_guest_with_token(&share, "raw", GuestKind::Human, 60_000, 0, &[6u8; 32])
             .unwrap();
         assert!(store.authorize(&raw, GuestVerb::Snapshot, None, 1).is_ok());
+    }
+}
+
+// ---- Slice 1c: guest protocol (local endpoint) ----
+//
+// Guest endpoint is a separate socket from the owner
+// socket. First line must be hello {version, token};
+// the session then re-authorizes every verb against
+// current share state, so revoke/expire/membership
+// changes bite immediately. Snapshot/diff payloads are
+// built only from descriptor membership — a pane source
+// may know other panes, they never enter the payload.
+// LAN/tailnet invite transport wraps this same protocol
+// in a later slice; local socket is the first endpoint.
+
+/// Where pane text comes from. The daemon wires this to
+/// hc reads; tests use a map. Returning None renders the
+/// pane as unavailable, never invented content.
+pub trait PaneSource {
+    fn read_pane(&self, pane: &str) -> Option<String>;
+}
+
+impl PaneSource for std::collections::HashMap<String, String> {
+    fn read_pane(&self, pane: &str) -> Option<String> {
+        self.get(pane).cloned()
+    }
+}
+
+/// One guest connection's state: who it proved to be at
+/// hello, and what it was last sent (for diffs).
+pub struct GuestSession {
+    token: String,
+    share_id: String,
+    guest_id: String,
+    last_revision: u64,
+    last_panes: std::collections::HashMap<String, Option<String>>,
+}
+
+fn guest_err(id: &serde_json::Value) -> String {
+    // One denial shape for guests: no probing oracle.
+    serde_json::json!({"id": id, "ok": false, "error": "denied"}).to_string()
+}
+
+fn snapshot_payload(
+    store: &ShareStore,
+    share_id: &str,
+    source: &dyn PaneSource,
+    now_ms: u64,
+) -> Result<
+    (
+        u64,
+        serde_json::Value,
+        std::collections::HashMap<String, Option<String>>,
+    ),
+    ShareError,
+> {
+    let descriptor = store.descriptor(share_id)?;
+    let revision = store
+        .list_shares(now_ms)
+        .iter()
+        .find(|s| s.share_id == share_id)
+        .map(|s| s.revision)
+        .ok_or_else(|| ShareError::NoSuchShare(share_id.to_string()))?;
+    let mut panes = serde_json::Map::new();
+    let mut sent = std::collections::HashMap::new();
+    for pane in descriptor.panes() {
+        let text = source.read_pane(&pane);
+        panes.insert(
+            pane.clone(),
+            match &text {
+                Some(t) => serde_json::json!({"text": t}),
+                None => serde_json::json!({"unavailable": true}),
+            },
+        );
+        sent.insert(pane, text);
+    }
+    let roster = store.roster(share_id, now_ms)?;
+    Ok((
+        revision,
+        serde_json::json!({
+            "revision": revision,
+            "descriptor": descriptor.to_json(),
+            "panes": panes,
+            "roster": roster.iter().map(|r| serde_json::json!({
+                "guest": r.guest_id, "label": r.label,
+                "kind": r.kind.name(), "role": r.role.name(), "color": r.color,
+            })).collect::<Vec<_>>(),
+        }),
+        sent,
+    ))
+}
+
+/// Handle one guest request line. `session` is None
+/// until a valid hello; every later verb re-authorizes.
+pub fn handle_guest_line(
+    store: &ShareStore,
+    session: &mut Option<GuestSession>,
+    source: &dyn PaneSource,
+    line: &str,
+    now_ms: u64,
+) -> String {
+    let req: serde_json::Value = match serde_json::from_str(line) {
+        Ok(v) => v,
+        Err(_) => return guest_err(&serde_json::Value::Null),
+    };
+    let id = req.get("id").cloned().unwrap_or(serde_json::Value::Null);
+    let verb_name = req.get("verb").and_then(|v| v.as_str()).unwrap_or("");
+    let verb = GuestVerb::parse(verb_name);
+
+    if session.is_none() {
+        if verb != GuestVerb::Hello {
+            return guest_err(&id);
+        }
+        let version = req.get("version").and_then(|v| v.as_u64()).unwrap_or(0);
+        if ShareStore::check_hello_version(version).is_err() {
+            return guest_err(&id);
+        }
+        let token = req
+            .get("token")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        return match store.authorize(&token, GuestVerb::Hello, None, now_ms) {
+            Ok(auth) => {
+                *session = Some(GuestSession {
+                    token,
+                    share_id: auth.share_id.clone(),
+                    guest_id: auth.guest_id.clone(),
+                    last_revision: 0,
+                    last_panes: std::collections::HashMap::new(),
+                });
+                owner_ok(
+                    &id,
+                    serde_json::json!({
+                        "version": TAB_SHARE_PROTOCOL_VERSION,
+                        "share": auth.share_id,
+                        "guest": auth.guest_id,
+                        "revision": auth.revision,
+                        "role": GuestRole::Viewer.name(),
+                    }),
+                )
+            }
+            Err(_) => guest_err(&id),
+        };
+    }
+
+    let sess = session.as_mut().unwrap();
+    // Re-authorize every verb: revoke, expiry, accept
+    // state and membership are checked as they are now.
+    let pane = req.get("pane").and_then(|v| v.as_str());
+    let auth = match store.authorize(&sess.token, verb, pane, now_ms) {
+        Ok(a) if a.share_id == sess.share_id && a.guest_id == sess.guest_id => a,
+        _ => return guest_err(&id),
+    };
+    match verb {
+        GuestVerb::Hello => owner_ok(
+            &id,
+            serde_json::json!({"version": TAB_SHARE_PROTOCOL_VERSION, "revision": auth.revision}),
+        ),
+        GuestVerb::Snapshot => match snapshot_payload(store, &sess.share_id, source, now_ms) {
+            Ok((revision, payload, sent)) => {
+                sess.last_revision = revision;
+                sess.last_panes = sent;
+                owner_ok(&id, payload)
+            }
+            Err(_) => guest_err(&id),
+        },
+        GuestVerb::Diff => match snapshot_payload(store, &sess.share_id, source, now_ms) {
+            Ok((revision, payload, sent)) => {
+                let mut changed = serde_json::Map::new();
+                for (pane, text) in &sent {
+                    if sess.last_panes.get(pane) != Some(text) {
+                        changed.insert(
+                            pane.clone(),
+                            match text {
+                                Some(t) => serde_json::json!({"text": t}),
+                                None => serde_json::json!({"unavailable": true}),
+                            },
+                        );
+                    }
+                }
+                let removed: Vec<String> = sess
+                    .last_panes
+                    .keys()
+                    .filter(|p| !sent.contains_key(*p))
+                    .cloned()
+                    .collect();
+                let membership_changed = revision != sess.last_revision;
+                sess.last_revision = revision;
+                sess.last_panes = sent;
+                owner_ok(
+                    &id,
+                    serde_json::json!({
+                        "revision": revision,
+                        "membership_changed": membership_changed,
+                        "descriptor": if membership_changed { payload["descriptor"].clone() } else { serde_json::Value::Null },
+                        "changed": changed,
+                        "removed": removed,
+                    }),
+                )
+            }
+            Err(_) => guest_err(&id),
+        },
+        GuestVerb::Pointer => {
+            let x = req.get("x").and_then(|v| v.as_u64());
+            let y = req.get("y").and_then(|v| v.as_u64());
+            match (pane, x, y) {
+                (Some(pane), Some(x), Some(y)) if x <= u16::MAX as u64 && y <= u16::MAX as u64 => {
+                    owner_ok(
+                        &id,
+                        serde_json::json!({"pane": pane, "x": x, "y": y, "guest": sess.guest_id}),
+                    )
+                }
+                _ => guest_err(&id),
+            }
+        }
+        GuestVerb::Roster => match store.roster(&sess.share_id, now_ms) {
+            Ok(roster) => owner_ok(
+                &id,
+                serde_json::json!({
+                    "roster": roster.iter().map(|r| serde_json::json!({
+                        "guest": r.guest_id, "label": r.label,
+                        "kind": r.kind.name(), "role": r.role.name(), "color": r.color,
+                    })).collect::<Vec<_>>()
+                }),
+            ),
+            Err(_) => guest_err(&id),
+        },
+        _ => guest_err(&id),
+    }
+}
+
+/// Default guest socket: beside the owner socket,
+/// `<session>.tabshare-guest.sock`. Local only in this
+/// slice; LAN/tailnet invite transport is later and
+/// never public by default.
+pub fn default_guest_socket_path(session: Option<&str>) -> Result<std::path::PathBuf, String> {
+    let owner = default_owner_socket_path(session)?;
+    let name = owner
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("default.tabshare.sock")
+        .replace(".tabshare.sock", ".tabshare-guest.sock");
+    Ok(owner.with_file_name(name))
+}
+
+#[cfg(unix)]
+pub mod guest_socket {
+    use super::*;
+    use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+    use std::os::unix::net::{UnixListener, UnixStream};
+    use std::sync::{Arc, Mutex};
+
+    const LINE_LIMIT: u64 = 1024 * 1024;
+
+    fn now_ms() -> u64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0)
+    }
+
+    /// Bind the local guest socket with the same
+    /// lifecycle rules as the owner socket.
+    pub fn bind_guest_socket(path: &std::path::Path) -> Result<UnixListener, String> {
+        owner_socket::bind_owner_socket(path)
+    }
+
+    pub fn serve_guest(
+        listener: UnixListener,
+        store: Arc<Mutex<ShareStore>>,
+        source: Arc<dyn PaneSource + Send + Sync>,
+    ) -> Result<(), String> {
+        for stream in listener.incoming() {
+            let stream = stream.map_err(|e| format!("tab-share guest: accept: {e}"))?;
+            let store = Arc::clone(&store);
+            let source = Arc::clone(&source);
+            std::thread::spawn(move || serve_guest_connection(stream, store, source));
+        }
+        Ok(())
+    }
+
+    fn serve_guest_connection(
+        stream: UnixStream,
+        store: Arc<Mutex<ShareStore>>,
+        source: Arc<dyn PaneSource + Send + Sync>,
+    ) {
+        let Ok(read_half) = stream.try_clone() else {
+            return;
+        };
+        let mut writer = stream;
+        let mut reader = BufReader::new(read_half);
+        let mut session: Option<GuestSession> = None;
+        let mut line = String::new();
+        loop {
+            line.clear();
+            let read = reader.by_ref().take(LINE_LIMIT + 1).read_line(&mut line);
+            match read {
+                Ok(0) | Err(_) => return,
+                Ok(_) if line.len() as u64 > LINE_LIMIT => return,
+                Ok(_) => {
+                    let response = {
+                        let guard = store.lock().unwrap();
+                        handle_guest_line(
+                            &guard,
+                            &mut session,
+                            source.as_ref(),
+                            line.trim(),
+                            now_ms(),
+                        )
+                    };
+                    if writeln!(writer, "{response}").is_err() {
+                        return;
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod guest_tests {
+    use super::guest_socket::*;
+    use super::*;
+    use std::io::{BufRead as _, BufReader, Write as _};
+    use std::os::unix::net::UnixStream;
+    use std::sync::{Arc, Mutex};
+
+    fn descriptor() -> TabDescriptor {
+        TabDescriptor {
+            tab_id: "tab-1".into(),
+            name: "work".into(),
+            tree: PaneTree::Row(vec![(0.5, PaneTree::leaf("a")), (0.5, PaneTree::leaf("b"))]),
+            float_pane: None,
+            included_mods: Vec::new(),
+            allow_private_mods: false,
+        }
+    }
+
+    fn call(stream: &mut UnixStream, req: serde_json::Value) -> serde_json::Value {
+        writeln!(stream, "{req}").unwrap();
+        let mut line = String::new();
+        BufReader::new(stream.try_clone().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        serde_json::from_str(&line).unwrap()
+    }
+
+    #[test]
+    fn guest_protocol_over_real_socket_735() {
+        let mut store = ShareStore::new();
+        let share = store.create_share(descriptor()).unwrap();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64;
+        let (guest, token) = store
+            .mint_guest(&share, "alice", GuestKind::Human, DEFAULT_GUEST_TTL_MS, now)
+            .unwrap();
+        let store = Arc::new(Mutex::new(store));
+        // Source knows a secret pane outside the share.
+        let mut panes = std::collections::HashMap::new();
+        panes.insert("a".to_string(), "hello-a".to_string());
+        panes.insert("b".to_string(), "hello-b".to_string());
+        panes.insert("secret".to_string(), "must-not-leak".to_string());
+        let source: Arc<dyn PaneSource + Send + Sync> = Arc::new(panes);
+
+        let dir = std::env::temp_dir().join(format!("tabshare-735-guest-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("guest.sock");
+        let listener = bind_guest_socket(&path).unwrap();
+        let serve_store = Arc::clone(&store);
+        std::thread::spawn(move || {
+            let _ = serve_guest(listener, serve_store, source);
+        });
+
+        let mut s = UnixStream::connect(&path).unwrap();
+        // Snapshot before hello denied.
+        let r = call(&mut s, serde_json::json!({"id":1,"verb":"snapshot"}));
+        assert_eq!(r["ok"], false);
+        // Wrong token denied, same shape.
+        let r = call(
+            &mut s,
+            serde_json::json!({"id":2,"verb":"hello","version":1,"token":hex(&[9u8;32])}),
+        );
+        assert_eq!(r["error"], "denied");
+        // Owner verb as first line denied.
+        let r = call(
+            &mut s,
+            serde_json::json!({"id":3,"verb":"share.revoke","share":share}),
+        );
+        assert_eq!(r["ok"], false);
+        // Real hello, snapshot contains member panes only.
+        let r = call(
+            &mut s,
+            serde_json::json!({"id":4,"verb":"hello","version":1,"token":token}),
+        );
+        assert_eq!(r["ok"], true, "{r}");
+        assert_eq!(r["result"]["role"], "viewer");
+        let r = call(&mut s, serde_json::json!({"id":5,"verb":"snapshot"}));
+        assert_eq!(r["result"]["panes"]["a"]["text"], "hello-a");
+        assert_eq!(r["result"]["panes"]["b"]["text"], "hello-b");
+        assert!(!r.to_string().contains("must-not-leak"));
+        assert!(r["result"]["panes"].get("secret").is_none());
+        // Diff with no change: empty changed/removed.
+        let r = call(&mut s, serde_json::json!({"id":6,"verb":"diff"}));
+        assert_eq!(r["result"]["changed"].as_object().unwrap().len(), 0);
+        assert_eq!(r["result"]["membership_changed"], false);
+        // Pointer in-share ok, outside denied, input denied.
+        let r = call(
+            &mut s,
+            serde_json::json!({"id":7,"verb":"pointer","pane":"a","x":3,"y":2}),
+        );
+        assert_eq!(r["ok"], true);
+        let r = call(
+            &mut s,
+            serde_json::json!({"id":8,"verb":"pointer","pane":"secret","x":0,"y":0}),
+        );
+        assert_eq!(r["ok"], false);
+        let r = call(
+            &mut s,
+            serde_json::json!({"id":9,"verb":"input","pane":"a","text":"rm"}),
+        );
+        assert_eq!(r["ok"], false);
+        // Membership update: b removed, diff names it and
+        // pointer to b is denied immediately.
+        {
+            let mut guard = store.lock().unwrap();
+            let mut d = descriptor();
+            d.tree = PaneTree::leaf("a");
+            guard.update_share(&share, d).unwrap();
+        }
+        let r = call(&mut s, serde_json::json!({"id":10,"verb":"diff"}));
+        assert_eq!(r["result"]["removed"], serde_json::json!(["b"]));
+        assert_eq!(r["result"]["membership_changed"], true);
+        let r = call(
+            &mut s,
+            serde_json::json!({"id":11,"verb":"pointer","pane":"b","x":0,"y":0}),
+        );
+        assert_eq!(r["ok"], false);
+        // Revoke bites on the next verb.
+        {
+            let mut guard = store.lock().unwrap();
+            guard.revoke_guest(&share, &guest).unwrap();
+        }
+        let r = call(&mut s, serde_json::json!({"id":12,"verb":"snapshot"}));
+        assert_eq!(r["ok"], false);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 
