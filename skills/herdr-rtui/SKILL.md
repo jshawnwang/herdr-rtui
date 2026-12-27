@@ -104,7 +104,10 @@ Mouse + graphics (guide: Keyboard, mouse, and legacy hotkeys; Mods)
   panel is cells by default, `cells|pixels` toggle keeps the
   SVG path; node data rides the panel wire (#686).
 - Host button feedback: every mod button gets hover/pressed/active
-  by default; disabled gets none (#571).
+  by default; disabled gets none (#571). Bracket-free clickable
+  words: `button(label, fn, {plain: true})` / `.plain()` /
+  `div().child(label).on_click(fn).plain()` — label only, accent
+  at rest, intrinsic `h_flex` width, same dispatch (#742).
 
 Mods (host) (guide: Mod discovery; Mods)
 
@@ -194,7 +197,7 @@ says otherwise — `docs/compat-test-report.md`, user guide):
 | JS mods | gpui-style mods, `main.js`; gallery `yes*` = code-compatible, GUI UNVERIFIED | `mod.js` (rename to install upstream) + host extensions: pinned/dir/project mods (project `"primary": true` chooses the badge, #598), `herdr.bundle`, canvas/`svg()`/inline image regions, `flowchart()` cell node (#690) |
 | Input | prefix + hotkeys, `layout.switch` | modal TYPE/COMMAND/HANDOVER, `?ask`/`@`, `/commands`, Smart Esc, Alt layers; no equivalent in in-repo upstream docs (GUI UNVERIFIED) |
 | Layout | layout presets + switch | tab = pin + flagged layout (#631), active-tab restore (#639), pin-leave lands owning tab/main (#642), space = machine + repo, partial/multi-stack tree node (#723), space stack, bookmarks, split follows visible pane, main anchor unremovable/unrenamable, mod addressed close/select/pin resolves owning tab, stack persisted per layout/flagged tab (main session-only) + restart last active, inactive close keeps place, move/drag pin-safe, space-stack exit uniform across tab/Alt/prefix/menu/mod paths, tab-bar `+N` overflow + ≡ menu tab rows, split divider mouse resize (#630/#640/#641/#643/#644/#645/#646/#300) |
-| Mouse | mod `.hover()`/`.cursor_pointer()` APIs (compat report) | clickable chrome, X-style hover/halo/tooltip, host button hover/pressed/active by default |
+| Mouse | mod `.hover()`/`.cursor_pointer()` APIs (compat report) | clickable chrome, X-style hover/halo/tooltip, host button hover/pressed/active by default, bracket-free plain clickable words (#742) |
 | Graphics | GPUI `paint_path`, asset `image()` | kitty pixels (pane/mod/paint), inline SVG `<text>` system font + click regions, braille/glyph fallback, `flowchart()` terminal-cell boxes/edges (no graphics protocol, #690) |
 | Sharing | hc machines; invite RPC unverified/unsent in guide | `hc-share://`/`hc-share-local://` pane invite, needs fork hc; cross-machine spawn stays on that machine |
 | Diagnostics | `herdr-app check` runs mod `init()` | `--debug`/`--check`/`--snapshot`/`--list-mods`, DBG overlay, `--report-issue`, `--skill` (this text) |
@@ -386,8 +389,8 @@ export default v_flex([text(source()), table([["terminal","detail"],
   `[{version, date, title, body, lines, sections, current}]`,
   newest first, `current` marking this build. Viewer mod:
   `mods/changelog/mod.js`; plain text: `herdr-rtui --changelog`.
-- Mouse: click mod buttons (host hover/pressed/active feedback by
-  default, #571); clickable chrome has X-style hover + tooltip
+- Mouse: click mod buttons and plain clickable words (host
+  hover/pressed/active feedback by default, #571/#742); clickable chrome has X-style hover + tooltip
   (#301/#486). Left-drag selects frame text and
   copies on release via OSC 52 (status `copied N chars`);
   Ctrl+C/y re-copy a selection, Esc clears, Shift+drag is the

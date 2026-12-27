@@ -179,7 +179,7 @@ herdr-app 是我們的 upstream，相容是目標，所以共享的東西標示�
 | JS mods | gpui 風格 mods、`main.js`；gallery `yes*` = 程式碼相容、GUI 未驗證 | `mod.js`（改名即可裝到 upstream）+ host 擴充：`herdr.bundle`、canvas/`svg()`/inline image regions、`flowchart()` cell node（#690）、型別化 `herdr.hc`/`herdr.exec`/`herdr.llmComplete` |
 | 輸入 | prefix + hotkeys、`layout.switch` | modal TYPE/COMMAND/HANDOVER、`?ask`/`@`、`/commands`、Smart Esc、Alt layers、每個 agent 自己的 `◆` 顏色 + `◎`/`◉` reach 指示 + `reach read/send` 動詞（#525/#526/#457/#592/#606）；repo 內的 upstream 文件沒有對應功能（GUI 未驗證） |
 | 版面 | layout presets + switch | tab = pin + flagged layout（#631）、space = machine + repo（worktree `↳` 分組）、partial/multi-stack layout-tree node + focused `prefix+c` + Stack all/Unstack 切換（#723）、space stack、bookmarks、分割跟著可見 pane 到它的分頁、點 active 分頁／Alt+編號還原其版面、離開釘選落在 pane 所屬分頁或 main、main anchor 不可移除／不可改名、mod 指定 close/select/pin 解析所屬分頁、layout tree + expanded panes + restore tree 依 layout/flagged 分頁保存（main 只在 session 內）＋重啟回到最後 active 分頁、關非 active tab 不移動位置、move/drag 不破壞 pin、space-stack 從 tab／Alt／prefix／menu／mod 路徑離開一致、tab-bar `+N` overflow + ≡ 選單分頁列、分隔線滑鼠調整大小含 stack 旁（#723/#497/#553/#556/#630/#639/#640/#641/#642/#643/#644/#645/#646/#300） |
-| 滑鼠 | mod `.hover()`/`.cursor_pointer()` API（compat report） | 可點擊 chrome、X 風格 hover/halo/tooltip、host button 預設 hover/pressed/active（#301/#486/#571） |
+| 滑鼠 | mod `.hover()`/`.cursor_pointer()` API（compat report） | 可點擊 chrome、X 風格 hover/halo/tooltip、host button 預設 hover/pressed/active、無括號 plain 可點擊文字（#301/#486/#571/#742） |
 | 圖形 | GPUI `paint_path`、asset `image()` | kitty pixels（pane/mod/paint）、inline SVG `<text>` 系統字型 + 點擊 regions、braille/glyph fallback（#456/#465/#567/#573）、`flowchart()` terminal-cell 方框/邊線（不需 graphics protocol，#690） |
 | 分享 | hc machines；invite RPC 在指南中未驗證／未送出 | `hc-share://`/`hc-share-local://` pane invite，需要 fork hc；跨機器 spawn 留在該機器（#472/#483） |
 | 診斷 | `herdr-app check` 會跑 mod `init()` | `--debug`/`--check`/`--snapshot`/`--list-mods`、DBG overlay、`--report-issue`、`--skill` |
@@ -695,7 +695,14 @@ highlight、無 flash），mod 標記的 active button
 highlight——panel/toggle 狀態 host 永遠不從上次 click 猜。
 `.active(|s| ...)` 像 `.hover(|s| ...)` 擷取自訂 pressed
 style；disabled button 無 hover/pressed paint。Paint 只有
-label 範圍的顏色、layout 永遠不移、keyboard 路徑不變。
+label 範圍的顏色、layout 永遠不移、keyboard 路徑不變。 無括號可點擊文字（refs #742，rtui
+extension）：`button("dm", fn, {plain: true})` 或 fluent
+`.plain()`（`div().child("dm").on_click(fn).plain()` 亦可，
+順序不限；JSON `"plain": true`）只顯示 label——無 `[ ]`
+chrome——靜止時 accent 色（mod `fg` 優先），hover/pressed/
+active paint 與 click dispatch 相同，`h_flex` 中為 intrinsic
+寬度，`dm · pair · details` 保持一行（分隔符
+`text(" · ", {weight: 0})`）。預設 button 維持 `[ label ]` 不變。
 `herdr.worktree(action, params, {timeoutMs})` 是同形狀的
 worktree binding——只允許 `create` / `list` / `remove` /
 `collect`，repo 由 host 從選取終端機的 cwd 衍生。

@@ -1108,7 +1108,8 @@ fn hover_style(node: &UiNode, pane: &PaneStyle, opacity: f32) -> Option<Style> {
 /// allocated row, so a Fill-weight button never becomes a
 /// giant block. Click zone stays the whole row (#429).
 fn button_paint_width(node: &UiNode, pane: &PaneStyle) -> u16 {
-    let mut w: u32 = 4; // "[ " + " ]"
+    // Plain word (#742) has no bracket cells.
+    let mut w: u32 = if node.plain { 0 } else { 4 }; // "[ " + " ]"
     let mut first = true;
     let mut part = |pw: u32| {
         if !first { w += 1; }
@@ -1622,6 +1623,9 @@ fn render_node(
             width: button_paint_width(node, pane).min(area.width),
             ..hit
         };
+        // Plain word (#742): hover/pressed only over the
+        // label extent, never the whole allocated row.
+        let hit = if node.plain { rect } else { hit };
         let inside = |c: Option<(u16, u16)>| {
             c.is_some_and(|(x, y)| {
                 x >= hit.x && x < hit.x + hit.width
@@ -1756,19 +1760,31 @@ fn render_node(
             record_image_clicks(node, reserved, pane, depth, hitboxes, paints);
         }
         "button" => {
-            let style = node_style_opacity(node, opacity).add_modifier(Modifier::BOLD);
+            // Plain (#742): accent at rest unless the mod set
+            // its own fg; disabled stays dim (node_style).
+            let mut style = node_style_opacity(node, opacity).add_modifier(Modifier::BOLD);
+            if node.plain && node.fg.is_none() && !node.disabled {
+                style = style.fg(pane.accent);
+            }
             let rows = desired_height(node, area.width, depth, pane.cell_px)
                 .min(area.height)
                 .max(1);
             if let Some(action) = node.on_click.as_deref().filter(|a| !a.is_empty()) {
                 // Whole button row(s) are the click zone, not
-                // just the label cells (#429).
+                // just the label cells (#429). Plain word
+                // (#742): the word is the zone, so a click on
+                // empty row space beside it does not fire.
                 if area.width > 0 && area.height > 0 {
+                    let width = if node.plain {
+                        button_paint_width(node, pane).min(area.width)
+                    } else {
+                        area.width
+                    };
                     hitboxes.push(Hitbox::new(
                         Rect {
                             x: area.x,
                             y: area.y,
-                            width: area.width,
+                            width,
                             height: rows,
                         },
                         action.to_string(),
@@ -1786,7 +1802,9 @@ fn render_node(
                     *x = next.min(right);
                 }
             };
-            put(frame, &mut x, "[ ");
+            if !node.plain {
+                put(frame, &mut x, "[ ");
+            }
             let mut first = true;
             let own = crate::text(node.text.clone().unwrap_or_default());
             let mut parts: Vec<&UiNode> = Vec::new();
@@ -1816,7 +1834,9 @@ fn render_node(
                     put(frame, &mut x, t.trim());
                 }
             }
-            put(frame, &mut x, " ]");
+            if !node.plain {
+                put(frame, &mut x, " ]");
+            }
         }
         "list" => {
             let items: Vec<String> = if node.items.is_empty() {
@@ -2190,13 +2210,23 @@ fn flex(
         // row at a large pane must not stretch each button
         // across the pane; leftover goes to Fill siblings
         // (spacer). Default weight >= 1 keeps Fill shares.
+        // Plain word (#742) is intrinsic at default weight
+        // too — a word never stretches — and a weight-0
+        // text separator (" · ") is intrinsic, so
+        // `dm · pair · details` stays one compact line.
+        // weight > 1 still grows a plain word if asked.
         let constraints: Vec<Constraint> = node
             .children
             .iter()
             .map(|c| {
-                if c.weight == 0 && c.kind == "button" {
+                if c.kind == "button" && (c.weight == 0 || (c.plain && c.weight <= 1)) {
                     Constraint::Length(
-                        (c.button_label().chars().count() as u16).saturating_add(4),
+                        (c.button_label().chars().count() as u16)
+                            .saturating_add(if c.plain { 0 } else { 4 }),
+                    )
+                } else if c.weight == 0 && (c.kind == "text" || c.kind == "paragraph") {
+                    Constraint::Length(
+                        c.text.as_deref().unwrap_or_default().chars().count() as u16,
                     )
                 } else {
                     Constraint::Fill(c.weight.max(1))
@@ -2469,6 +2499,80 @@ mod tests {
         // No layout shift: same text in every state.
         assert_eq!(buffer_text(&draw(None, None)),
             buffer_text(&draw(Some((1, 0)), Some((1, 0)))));
+    }
+
+    #[test]
+    fn plain_button_bracket_free_word_line() {
+        // Refs #742: plain = clickable word, no [ ] chrome,
+        // accent at rest, intrinsic width in h_flex so
+        // `dm · pair · details` is one compact line at
+        // 60/80/100; normal button keeps [ label ].
+        let word = |label: &str| button(label).on_click(label).plain(true);
+        let sep = || {
+            let mut s = text(" \u{b7} ");
+            s.weight = 0;
+            s
+        };
+        let tree = v_flex(vec![
+            h_flex(vec![
+                word("dm"), sep(), word("pair"), sep(), word("details"),
+            ]),
+            button("Go").on_click("go"),
+        ]);
+        for w in [60u16, 80, 100] {
+            let mut term = Terminal::new(TestBackend::new(w, 4)).unwrap();
+            let mut hb = Vec::new();
+            term.draw(|f| render_with_hitboxes(f, f.area(), &tree, &mut hb))
+                .unwrap();
+            let buf = buffer_text(&term);
+            let first = buf.lines().next().unwrap_or_default();
+            assert!(first.starts_with("dm \u{b7} pair \u{b7} details"), "w={w}: {first:?}");
+            assert!(!first.contains('['), "w={w} no brackets: {first:?}");
+            assert!(buf.contains("[ Go ]"), "normal button unchanged: {buf}");
+            // Accent at rest on the word, bold.
+            let cell = &term.backend().buffer()[(0, 0)];
+            assert_eq!(cell.fg, Color::Cyan, "plain accent");
+            assert!(cell.modifier.contains(Modifier::BOLD));
+            // Click each word dispatches its action; the
+            // separator and empty space beside a word miss.
+            assert_eq!(action_at(&hb, 0, 0), Some("dm"));
+            assert_eq!(action_at(&hb, 5, 0), Some("pair"));
+            assert_eq!(action_at(&hb, 12, 0), Some("details"));
+            assert_eq!(action_at(&hb, 3, 0), None, "separator misses");
+            assert_eq!(action_at(&hb, 40, 0), None, "empty row misses");
+        }
+        // Hover paints label extent only; pointer beside the
+        // word does not hover it.
+        let draw = |pointer| {
+            let pane = PaneStyle { pointer, ..Default::default() };
+            let mut term = Terminal::new(TestBackend::new(60, 4)).unwrap();
+            let mut hb = Vec::new();
+            term.draw(|f| render_styled(f, f.area(), &tree, &mut hb, &pane))
+                .unwrap();
+            term
+        };
+        let term = draw(Some((0, 0)));
+        let cell = &term.backend().buffer()[(0, 0)];
+        assert_eq!(cell.bg, Color::Rgb(0x26, 0x32, 0x4d), "plain hover bg");
+        assert!(cell.modifier.contains(Modifier::UNDERLINED));
+        assert_ne!(term.backend().buffer()[(2, 0)].bg,
+            Color::Rgb(0x26, 0x32, 0x4d), "hover is label extent");
+        let term = draw(Some((40, 0)));
+        assert_ne!(term.backend().buffer()[(0, 0)].bg,
+            Color::Rgb(0x26, 0x32, 0x4d), "beside word: no hover");
+        // Mod fg wins over host accent; disabled plain is dim.
+        let mut own = button("own").on_click("own").plain(true);
+        own.fg = Some("#ff0000".into());
+        let mut off = button("off").on_click("off").plain(true);
+        off.disabled = true;
+        off.dim = true;
+        let tree = v_flex(vec![own, off]);
+        let mut term = Terminal::new(TestBackend::new(20, 3)).unwrap();
+        term.draw(|f| render(f, f.area(), &tree)).unwrap();
+        assert_eq!(term.backend().buffer()[(0, 0)].fg,
+            Color::Rgb(255, 0, 0), "mod fg wins");
+        assert_ne!(term.backend().buffer()[(0, 1)].fg, Color::Cyan,
+            "disabled plain not accent");
     }
 
     #[test]
