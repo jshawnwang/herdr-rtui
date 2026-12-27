@@ -81,7 +81,7 @@ in sync when a feature ships or changes (refs #595).
 | JS mods | gpui-style mods, `main.js`; gallery `yes*` = code-compatible, GUI UNVERIFIED | `mod.js` (rename to install upstream) + host extensions: `herdr.bundle`, canvas/`svg()`/inline image regions, `flowchart()` cell node (#690), typed `herdr.hc`/`herdr.exec`/`herdr.llmComplete` — [Mods](#mods), [herdr-app compat](#herdr-app-compat) |
 | Input | prefix + hotkeys, `layout.switch` | modal TYPE/COMMAND/HANDOVER, `?ask`/`@`, `/commands`, Smart Esc, Alt layers, per-agent `◆` colour (#525/#526/#457/#592); no equivalent in in-repo upstream docs (GUI UNVERIFIED) — [Using the TUI](#using-the-tui), [Keyboard, mouse, and legacy hotkeys](#keyboard-mouse-and-legacy-hotkeys) |
 | Layout | layout presets + switch | tab = pin + flagged layout (#631), space = machine + repo (worktree `↳` groups), partial/multi-stack layout-tree node with focused `prefix+c` + Stack all/Unstack toggle (#723), space stack, bookmarks, split follows visible pane to its tab, active-tab click/Alt+number restores its layout, leaving a pin lands on the pane's owning tab or main, main anchor unremovable/unrenamable, mod addressed close/select/pin resolves the owning tab, layout tree + expanded panes + restore tree persisted per layout/flagged tab (main session-only) + restart lands last active tab, inactive tab close keeps place, move/drag cannot break pins, space-stack exit uniform across tab/Alt/prefix/menu/mod paths, tab-bar `+N` overflow + ≡ menu tab rows, divider mouse resize incl. beside a stack (#723/#497/#553/#556/#630/#639/#640/#641/#642/#643/#644/#645/#646/#300) — [Using the TUI](#using-the-tui), [Layouts](#layouts) |
-| Mouse | mod `.hover()`/`.cursor_pointer()` APIs (compat report) | clickable chrome, X-style hover/halo/tooltip, host button hover/pressed/active by default (#301/#486/#571) — [Keyboard, mouse, and legacy hotkeys](#keyboard-mouse-and-legacy-hotkeys) |
+| Mouse | mod `.hover()`/`.cursor_pointer()` APIs (compat report) | clickable chrome, X-style hover/halo/tooltip, host button hover/pressed/active by default, bracket-free plain clickable words (#301/#486/#571/#742) — [Keyboard, mouse, and legacy hotkeys](#keyboard-mouse-and-legacy-hotkeys) |
 | Graphics | GPUI `paint_path`, asset `image()` | kitty pixels (pane/mod/paint), inline SVG `<text>` system font + click regions, braille/glyph fallback (#456/#465/#567/#573), `flowchart()` terminal-cell boxes/edges (no graphics protocol, #690) — [Mods](#mods) |
 | Sharing | hc machines; invite RPC unverified/unsent in guide | `hc-share://`/`hc-share-local://` pane invite, needs fork hc; cross-machine spawn stays on that machine (#472/#483) — [Sharing a pane](#sharing-a-pane-refs-472) |
 | Diagnostics | `herdr-app check` runs mod `init()` | `--debug`/`--check`/`--snapshot`/`--list-mods`, DBG overlay, `--report-issue`, `--skill` — [Diagnostics](#diagnostics) |
@@ -1664,7 +1664,10 @@ A plain JSON default export works too — and is the only form in
 `--no-default-features` builds, where imports report they need the
 quickjs feature.
 
-Buttons are mouse-clickable: host actions `refresh`, `close`
+Buttons are mouse-clickable (`[ label ]` by default;
+`button(label, fn, {plain: true})` / `.plain()` for a
+bracket-free clickable word, refs #742 — see Visual
+approximations below): host actions `refresh`, `close`
 (close this mod only — dock pane or overlay, program keeps
 running) and `quit` (quit the TUI), plus mod-registered fluent
 `.on_click(fn)` handlers called with `(event, cx)`. Inside a
@@ -1879,7 +1882,15 @@ accent-highlighted at rest — panel/toggle state the host never
 guesses from the last click. `.active(|s| ...)` captures a
 custom pressed style like `.hover(|s| ...)`; disabled buttons
 get no hover/pressed paint. Paint is label-extent colour only,
-layout never shifts, keyboard path unchanged.
+layout never shifts, keyboard path unchanged. Bracket-free clickable words (refs #742, rtui
+extension): `button("dm", fn, {plain: true})` or fluent
+`.plain()` (also `div().child("dm").on_click(fn).plain()`,
+either order; JSON `"plain": true`) renders the label only —
+no `[ ]` chrome — accent at rest (mod `fg` wins), same
+hover/pressed/active paint and click dispatch, intrinsic
+width in `h_flex` so `dm · pair · details` stays one compact
+line (separator `text(" · ", {weight: 0})`). Default buttons
+keep `[ label ]` unchanged.
 
 Tested against the real thing: all 24 mods shipped in herdr-app's
 `defaults/mods/` load and snapshot in rtui — see
