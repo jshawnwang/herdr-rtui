@@ -247,7 +247,11 @@ fn main() {
     } else if args.tab_share_daemon {
         tab_share::run_daemon(&args.cfg.session, args.cfg.socket.clone())
     } else if let Some(token) = &args.join_tab {
-        tab_share::join_tab_print(&args.cfg.session, token)
+        if args.join_tab_watch {
+            tab_share::join_tab_watch(&args.cfg.session, token)
+        } else {
+            tab_share::join_tab_print(&args.cfg.session, token)
+        }
     } else if args.headless {
         headless::run(headless::HeadlessOpts {
             socket: args.headless_socket.clone(),
