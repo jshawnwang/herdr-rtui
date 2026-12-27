@@ -409,9 +409,14 @@ fn run_attach(
 }
 
 /// Translate CSI E (CNL) to CSI B + CR and CSI F (CPL) to
-/// CSI A + CR. Returns translated bytes plus any partial
-/// escape sequence at the end, held for the next chunk.
-/// String sequences (OSC/DCS/APC) pass through untouched.
+/// CSI A + CR, and strip ESC k title ST/BEL (screen/tmux
+/// window title): vt100 prints its payload as text, which
+/// garbles prompts that emit it (Cloud Shell under tmux,
+/// refs #729). Defense for an unfixed/stock hc; non-selected
+/// panes render via terminal.read and need the hc fix.
+/// Returns translated bytes plus any partial escape
+/// sequence at the end, held for the next chunk. Other
+/// string sequences (OSC/DCS/APC) pass through untouched.
 fn translate_cnl_cpl(input: &[u8]) -> (Vec<u8>, Vec<u8>) {
     let mut out = Vec::with_capacity(input.len());
     let mut i = 0;
@@ -458,6 +463,43 @@ fn translate_cnl_cpl(input: &[u8]) -> (Vec<u8>, Vec<u8>) {
                     out.extend_from_slice(&input[i..=j]);
                 }
                 i = j + 1;
+            }
+            b'k' => {
+                // Title string: drop until BEL or ST. Partial
+                // holds for the next chunk; over the cap the
+                // held bytes collapse to the opener (plus a
+                // trailing ESC, so a split ST still ends it)
+                // and dropping continues next chunk.
+                const MAX_TITLE: usize = 512;
+                let mut j = i + 2;
+                let mut end = None;
+                while j < input.len() {
+                    if input[j] == 0x07 {
+                        end = Some(j + 1);
+                        break;
+                    }
+                    if input[j] == 0x1b {
+                        if j + 1 >= input.len() {
+                            break;
+                        }
+                        if input[j + 1] == b'\\' {
+                            end = Some(j + 2);
+                            break;
+                        }
+                    }
+                    j += 1;
+                }
+                match end {
+                    Some(e) => i = e,
+                    None if input.len() - i > MAX_TITLE => {
+                        let mut rest = b"\x1bk".to_vec();
+                        if input.last() == Some(&0x1b) {
+                            rest.push(0x1b);
+                        }
+                        return (out, rest);
+                    }
+                    None => return (out, input[i..].to_vec()),
+                }
             }
             b']' | b'P' | b'_' | b'X' | b'^' => {
                 // String sequence: copy until BEL or ST.
@@ -1052,6 +1094,41 @@ mod tests {
         let (out, rest) = translate_cnl_cpl(b"\x1b]8;;http://x\x1b\\a\x1b]8;;\x1b\\\x1b[Eb");
         assert!(rest.is_empty());
         assert!(out.windows(3).any(|w| w == b"\x1b[B"));
+    }
+
+    #[test]
+    fn vt_grid_strips_screen_title_sequence() {
+        // Cloud Shell PS1 under tmux (refs #729): ESC k title
+        // ST after `$ ` printed as text in the pane.
+        let row_of = |grid: &VtGrid| {
+            let area = ratatui::layout::Rect::new(0, 0, 40, 4);
+            let mut buf = ratatui::buffer::Buffer::empty(area);
+            grid.render(&mut buf, area, Color::White, Color::Black);
+            (0..40).map(|x| buf[(x, 0)].symbol()).collect::<String>()
+        };
+        for chunks in [
+            vec![&b"user@cloudshell:~$ \x1bkcloudshell\x1b\\pwd"[..]],
+            // Split inside the opener, payload, and ST.
+            vec![&b"user@cloudshell:~$ \x1b"[..], b"kcloud", b"shell\x1b", b"\\pwd"],
+            // BEL-terminated, project-shaped payload.
+            vec![&b"user@cloudshell:~$ \x1bk(project-example-0000000000)\x07pwd"[..]],
+        ] {
+            let mut grid = VtGrid::new(40, 4);
+            for chunk in chunks {
+                grid.process(chunk);
+            }
+            let row = row_of(&grid);
+            assert!(row.starts_with("user@cloudshell:~$ pwd"), "row: {row:?}");
+        }
+        // Over-cap unterminated title: payload never prints,
+        // text after the eventual ST does.
+        let mut grid = VtGrid::new(40, 4);
+        grid.process(b"$ \x1bk");
+        grid.process(&[b'A'; 600]);
+        grid.process(b"tail\x1b");
+        grid.process(b"\\pwd");
+        let row = row_of(&grid);
+        assert!(row.starts_with("$ pwd"), "row: {row:?}");
     }
 
     #[test]
