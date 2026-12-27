@@ -363,6 +363,17 @@ new/close and pin/flag toggle leave it the same way
 (refs #644); a failed cycle keeps it. Only the
 ▾/▸ icon folds. Alt+Up/Down + prefix+j/k cycle, title
 click expands, prefix+c spawns in the space dir.
+Stack + split (refs #723): a stack is a node in the
+tab's layout tree — partial and multi-stack layouts
+(Stack[agents] | Stack[logs]) are normal. prefix+c adds
+a stacked pane focused-based (joins the focused stack,
+or turns a plain pane into a stack; never a new tab —
+menu + does that); prefix+v/- splits beside the focused
+node/stack; prefix+Shift+s / the stack icon toggles
+Stack all / Unstack and never spawns (unstack restores
+the previous tree exactly); prefix+j/k cycles only the
+focused stack; drag the divider beside a stack to
+resize. Icon filled/half/outline = all/partial/split.
 Mouse click inside a pane types there; click outside
 (sidebar/chrome/empty) is COMMAND and selects/acts; coloured chrome symbols are clickable (tab + / ×,
 merged-row/pane-header stack, | split beside, - split below,

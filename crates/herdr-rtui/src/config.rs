@@ -290,14 +290,13 @@ pub enum Action {
     /// mod `tab.new` land here — always a real tab, even
     /// while stacked (refs #427).
     NewTab,
-    /// `prefix+c` (refs #427): context key — stack on adds
-    /// a pane in the same tab (expanded+focused, after the
-    /// expanded pane), stack off opens a new tab (which
-    /// starts stacked). Only the key is context-dependent.
+    /// `prefix+c` (refs #723): always a new stacked pane
+    /// in this tab, focused-based — joins the focused
+    /// stack, or turns a plain pane's slot into a stack.
+    /// Never a new tab (menu `+` does that).
     NewTabOrStackPane,
-    /// New pane in stack (refs #427): always a pane in the
-    /// same tab, expanded+focused after the expanded pane;
-    /// turns stack on if it was off. `≡` menu mouse path.
+    /// New stacked pane (refs #723): same focused-based
+    /// placement as `prefix+c`. `≡` menu mouse path.
     NewStackPane,
     /// Cycle tabs (`Alt+Right`/`Alt+Left` default, refs
     /// #459: default `prefix+n`/`p` tab-cycle removed —
@@ -883,9 +882,8 @@ pub fn builtin_prefix_action_pinned(
         // prefix+q still wins (consulted before this), and
         // hotkeys off / remap / disable turn it off above.
         "q" if !chord.shift => Some(Action::Quit),
-        // #427: prefix+c is context-dependent (stack on =
-        // pane in same tab, off = new tab); menu/mod
-        // `tab.new` stays a real tab via Action::NewTab.
+        // #723: prefix+c always adds a stacked pane in
+        // this tab; menu/mod `tab.new` is the real tab.
         "c" if !chord.shift => Some(Action::NewTabOrStackPane),
         // Hide/show the left sidebar (spaces/machines) with
         // the default mod too, not only legacy-hotkeys:
@@ -916,8 +914,8 @@ pub fn builtin_prefix_action_pinned(
         // the clickable bar (shift+= is `+`, not claimed).
         "=" if !chord.shift => Some(Action::Menu),
         "z" if !chord.shift => Some(Action::ZoomToggle),
-        // #351: prefix+shift+s toggles stack view over the
-        // existing split tree; prefix+s (unshifted) stays
+        // #723: prefix+shift+s toggles Stack all /
+        // Unstack, never spawns; prefix+s (unshifted) stays
         // legacy settings and is never claimed here.
         "s" if chord.shift => Some(Action::StackToggle),
         // #667: prefix+f floats/unfloats the focused

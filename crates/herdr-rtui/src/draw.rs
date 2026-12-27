@@ -1632,7 +1632,7 @@ pub(crate) fn help_sections(
                 ),
                 g(
                     "Alt+Down/Up",
-                    "stacked pane next/prev COMMAND (TYPE, stack off: program's)",
+                    "focused-stack pane next/prev COMMAND (TYPE, no focused stack: program's)",
                     &[
                         e("alt-down", "Alt+Down", "stacked pane next (else program's)", "stack_next"),
                         e("alt-up", "Alt+Up", "stacked pane prev (else program's)", "stack_prev"),
@@ -1736,12 +1736,12 @@ pub(crate) fn help_sections(
                 ]),
                 g(
                     "c / x",
-                    "new pane/tab lands TYPE / close lands COMMAND",
+                    "new stacked pane lands TYPE / close lands COMMAND",
                     &[
                         e(
                             "prefix+c",
                             "c",
-                            "new pane in stack / new tab (stack off)",
+                            "new stacked pane here (never a new tab)",
                             "new_tab_or_stack_pane",
                         ),
                         e("prefix+x", "x", "remove pane from layout, else close tab (main anchor stays); unavailable pane closes only itself", "close_tab"),
@@ -1760,7 +1760,7 @@ pub(crate) fn help_sections(
                 ),
                 g(
                     "v / -",
-                    "split beside/below lands TYPE \u{b7} tree, no limit, follows pane to its tab",
+                    "split beside/below the focused node/stack lands TYPE \u{b7} tree, no limit",
                     &[
                         e("prefix+v", "v", "split vertical (beside, tree)", "split_vertical"),
                         e("prefix+-", "-", "split horizontal (below, tree)", "split_horizontal"),
@@ -1801,11 +1801,11 @@ pub(crate) fn help_sections(
                 ]),
                 g(
                     "Shift+s",
-                    "stack on/off per tab, persisted (default on in new tabs/main; j/k cycle, click title)",
+                    "Stack all / Unstack toggle, never spawns (j/k cycles focused stack, click title)",
                     &[e(
                         "prefix+shift+s",
                         "Shift+s",
-                        "stack toggle",
+                        "Stack all / Unstack",
                         "stack_toggle",
                     )],
                 ),

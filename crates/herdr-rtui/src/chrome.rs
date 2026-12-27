@@ -1379,13 +1379,9 @@ pub(crate) fn chrome_targets(
                 .min()
                 .unwrap_or(frame.width.saturating_sub(right_len as u16));
             if plus_x + 1 < limit {
-                // #427: `+` is always a real tab; prefix+c
-                // only means that while stack is off.
-                let hint = if app.stack {
-                    "menu: new tab".to_string()
-                } else {
-                    format!("{prefix} c")
-                };
+                // #723: `+` is always a real tab;
+                // prefix+c never makes a tab.
+                let hint = "menu: new tab".to_string();
                 push!(ChromeKind::NewTab, plus_x, geo.tab_bar.y, "new tab", hint, true);
             }
         }
@@ -2029,11 +2025,7 @@ pub(crate) fn menu_items(
         ),
         (
             "new tab".into(),
-            if app.stack || app.space_stack.is_some() {
-                "menu".into()
-            } else {
-                format!("{prefix} c")
-            },
+            "menu".into(),
             ChromeKind::NewTab,
             true,
         ),
@@ -2041,17 +2033,11 @@ pub(crate) fn menu_items(
             if app.space_stack.is_some() {
                 "new pane in space stack".into()
             } else {
-                "new pane in stack".into()
+                "new stacked pane".into()
             },
-            if app.space_stack.is_some() {
-                format!("{prefix} c")
-            } else if !app.stack {
-                format!("stack off \u{2014} {prefix} Shift+s")
-            } else {
-                format!("{prefix} c")
-            },
+            format!("{prefix} c"),
             ChromeKind::NewStackPane(sel),
-            app.space_stack.is_some() || app.stack,
+            true,
         ),
         (
             "name focused (space/pane)".into(),

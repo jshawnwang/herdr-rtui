@@ -1554,18 +1554,9 @@ pub(crate) fn toggle_stack(app: &mut App, snap: &hc::Snapshot, prefix: &str) -> 
         .get(app.selected)
         .map(|t| t.address.clone())
         .unwrap_or_default();
-    if app.zoom.is_some() {
-        // Zoomed (any surface): land in stack, COMMAND.
-        app.zoom = None;
-        if let Some(tree) = &mut app.split {
-            if let Some(prev) = tree.stack_all(&selected) {
-                app.stack_restore = Some(prev);
-            }
-        }
-        app.stack = true;
-        app.land_command(snap);
-        return format!("stack view \u{2014} {prefix} Shift+s split view, drag resize there");
-    }
+    // Zoomed: unzoom first, then toggle the tree
+    // underneath exactly (refs #723).
+    app.zoom = None;
     // Toggle only, never spawns (refs #723): partial /
     // multi / split -> all one stack (previous tree
     // kept exact); all stacked -> unstack restoring
@@ -1588,34 +1579,33 @@ pub(crate) fn toggle_stack(app: &mut App, snap: &hc::Snapshot, prefix: &str) -> 
     app.land_command(snap);
     match (app.stack, count >= 2) {
         (true, true) => format!(
-            "stack view \u{2014} {prefix} Shift+s split view, drag resize there"
+            "all stacked \u{2014} {prefix} Shift+s Unstack restores the split"
         ),
         (true, false) => format!(
-            "stack on \u{2014} {prefix} c adds a pane here, {prefix} Shift+s off"
+            "stack on \u{2014} {prefix} c adds a stacked pane here"
         ),
         (false, true) if born_stacked => {
-            "split view \u{2014} panes in a split column".into()
+            "unstacked \u{2014} panes in a split column".into()
         }
-        (false, true) => "split view \u{2014} exact split restored".into(),
+        (false, true) => "unstacked \u{2014} exact split restored".into(),
         (false, false) => format!(
-            "stack off \u{2014} {prefix} c new tab, {prefix} Shift+s on"
+            "stack off \u{2014} new tabs start split; {prefix} c still stacks here"
         ),
     }
 }
 
 /// Spawn routing for the new-tab/new-pane actions
-/// (refs #427): `(stack_pane, is_new_tab)`. Only the
-/// `prefix+c` key (`NewTabOrStackPane`) is context-
-/// dependent; menu/mod `NewTab` is always a real tab and
-/// `NewStackPane` is always a pane in the same tab.
-pub(crate) fn stack_pane_route(action: &config::Action, stack_on: bool) -> (bool, bool) {
-    let stack_pane = *action == config::Action::NewStackPane
-        || (*action == config::Action::NewTabOrStackPane && stack_on);
-    let is_new_tab = !stack_pane
-        && matches!(
-            action,
-            config::Action::NewTab | config::Action::NewTabOrStackPane
-        );
+/// (refs #427/#723): `prefix+c` and the menu/mod
+/// new-stacked-pane always add a stacked pane focused-
+/// based in the same tab — never a new tab. Menu/mod
+/// `NewTab` is always a real tab. `stack_default`
+/// only decides a new tab's starting shape.
+pub(crate) fn stack_pane_route(action: &config::Action) -> (bool, bool) {
+    let stack_pane = matches!(
+        action,
+        config::Action::NewStackPane | config::Action::NewTabOrStackPane
+    );
+    let is_new_tab = *action == config::Action::NewTab;
     (stack_pane, is_new_tab)
 }
 

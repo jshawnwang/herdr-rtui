@@ -2458,7 +2458,7 @@
         };
         let split_rects = visible_panes(&app, &snap, output, true).unwrap();
         let msg = toggle_stack(&mut app, &snap, "Ctrl+B");
-        assert!(app.stack && msg.contains("stack view"), "{msg}");
+        assert!(app.stack && msg.contains("all stacked"), "{msg}");
         assert_eq!(
             app.split.as_ref().unwrap(),
             &PaneTree::Stack(
@@ -2528,12 +2528,17 @@
         assert_eq!(visible_panes(&app, &snap, output, true), None);
         app.zoom = None;
         assert!(stack_active(&app, &snap), "z again returns to stack");
-        // Toggle while zoomed lands in stack (defined).
-        app.stack = false;
+        // Toggle while zoomed (refs #723): unzoom first,
+        // then toggle the tree underneath — all-stack
+        // unstacks to the exact split.
         app.zoom = Some(FocusPane::Pane);
         toggle_stack(&mut app, &snap, "Ctrl+B");
-        assert!(app.stack && app.zoom.is_none(), "zoomed toggle -> stack");
-        // Toggle off restores exact split rects/weights.
+        assert!(!app.stack && app.zoom.is_none(), "zoomed toggle unzooms + unstacks");
+        assert_eq!(app.split.as_ref().unwrap(), &tree);
+        // Stack all again, then toggle off restores exact
+        // split rects/weights.
+        toggle_stack(&mut app, &snap, "Ctrl+B");
+        assert!(app.stack);
         toggle_stack(&mut app, &snap, "Ctrl+B");
         assert!(!app.stack);
         assert_eq!(app.split.as_ref().unwrap(), &tree);
@@ -2550,10 +2555,11 @@
 
         // Many panes: title block capped at half height,
         // windowed around selected, honest +N more.
-        let mut big = PaneTree::leaf("t1");
-        for i in 2..=10 {
-            assert!(big.split(&format!("t{}", i - 1), SplitDir::Vertical, &format!("t{i}")));
-        }
+        let big = PaneTree::stack(
+            (1..=10).map(|i| format!("t{i}")).collect(),
+            "t8",
+        )
+        .unwrap();
         let mut app = App {
             selected: 7,
             focus_pane: FocusPane::Pane,
@@ -2574,9 +2580,12 @@
         let narrow = ratatui::layout::Rect::new(0, 0, 30, 24);
         assert!(
             split_refusal(&app, "t8", SplitDir::Vertical, Some(narrow), true, "Ctrl+B").is_none(),
-            "stacked split renders expanded, not tree rect"
+            "split beside root stack renders stack slot + new pane"
         );
         app.stack = false;
+        app.split = Some(PaneTree::Column(
+            (1..=10).map(|i| (1.0, PaneTree::leaf(&format!("t{i}")))).collect(),
+        ));
         assert!(
             split_refusal(&app, "t8", SplitDir::Vertical, Some(narrow), true, "Ctrl+B").is_some(),
             "same split refused in split view at 30 cols"
@@ -2633,11 +2642,11 @@
         // Help names the chord + action.
         let help = help_lines(&cfg, &std::collections::BTreeMap::new()).join("\n");
         assert!(
-            help.contains("Shift+s") && help.contains("stack on/off"),
+            help.contains("Shift+s") && help.contains("Stack all / Unstack"),
             "{help}"
         );
         assert!(
-            help.contains("new pane/tab lands TYPE / close lands COMMAND"),
+            help.contains("new stacked pane lands TYPE / close lands COMMAND"),
             "{help}"
         );
 
@@ -2811,12 +2820,12 @@
             stack_layout(&app, &snap, output).is_none(),
             "1 pane while stack on: no title row"
         );
-        // Routing: only prefix+c is context-dependent.
+        // Routing (refs #723): prefix+c always adds a
+        // stacked pane in this tab, never a new tab.
         use config::Action as A;
-        assert_eq!(stack_pane_route(&A::NewTabOrStackPane, true), (true, false));
-        assert_eq!(stack_pane_route(&A::NewTabOrStackPane, false), (false, true));
-        assert_eq!(stack_pane_route(&A::NewTab, true), (false, true), "menu/mod tab.new always a tab");
-        assert_eq!(stack_pane_route(&A::NewStackPane, false), (true, false));
+        assert_eq!(stack_pane_route(&A::NewTabOrStackPane), (true, false));
+        assert_eq!(stack_pane_route(&A::NewTab), (false, true), "menu/mod tab.new always a tab");
+        assert_eq!(stack_pane_route(&A::NewStackPane), (true, false));
         assert_eq!(config::action_for_command("tab.new"), A::NewTab);
         // herdr.run (#424) dispatch: tab.new is a real tab
         // even while stacked — it never goes through the
@@ -2874,8 +2883,8 @@
             vec![0, 1],
             "previous panes collapsed in stack order"
         );
-        // Menu: stacked offers both, honestly hinted;
-        // stack off disables new-pane-in-stack.
+        // Menu (refs #723): new tab is menu-only;
+        // new stacked pane always enabled, prefix c.
         let layout = LayoutState::from_cfg(&cfg);
         let items = menu_items(&cfg, &app, &snap, &layout);
         let row = |label: &str| {
@@ -2886,17 +2895,17 @@
                 .clone()
         };
         assert!(row("new tab").3 && row("new tab").1 == "menu");
-        assert!(row("new pane in stack").3);
-        assert!(row("new pane in stack").1.contains(" c"));
+        assert!(row("new stacked pane").3);
+        assert!(row("new stacked pane").1.contains(" c"));
         app.stack = false;
         let items = menu_items(&cfg, &app, &snap, &layout);
         let off_row = items
             .iter()
-            .find(|(l, _, _, _)| l == "new pane in stack")
+            .find(|(l, _, _, _)| l == "new stacked pane")
             .unwrap();
-        assert!(!off_row.3 && off_row.1.contains("stack off"), "{off_row:?}");
+        assert!(off_row.3 && off_row.1.contains(" c"), "{off_row:?}");
         let tab_row = items.iter().find(|(l, _, _, _)| l == "new tab").unwrap();
-        assert!(tab_row.3 && tab_row.1.contains(" c"), "{tab_row:?}");
+        assert!(tab_row.3 && tab_row.1 == "menu", "{tab_row:?}");
     }
     #[test]
     fn debug_overlay_rows_widths_ascii_and_masking() {
@@ -4205,7 +4214,7 @@
         // Help states the tree model too.
         let cfg = config::Config::default();
         let help = help_lines(&cfg, &std::collections::BTreeMap::new()).join("\n");
-        assert!(help.contains("split beside/below lands TYPE \u{b7} tree, no limit, follows pane to its tab"), "{help}");
+        assert!(help.contains("split beside/below the focused node/stack lands TYPE"), "{help}");
         assert!(!help.contains("2 panes max"), "{help}");
     }
     #[test]
@@ -4335,7 +4344,7 @@
         let layout = LayoutState::from_cfg(&cfg);
         let app = outside_app(true);
         let items = menu_items(&cfg, &app, &snap, &layout);
-        for label in ["split beside", "split below", "new pane in stack"] {
+        for label in ["split beside", "split below", "new stacked pane"] {
             let row = items.iter().find(|(l, _, _, _)| l == label).unwrap();
             assert!(row.3, "{label} enabled outside tree: {row:?}");
         }

@@ -6659,11 +6659,8 @@ report_issue_effects(&args, &snap),
                                         if space_stack_spawn {
                                             (false, false)
                                         } else {
-                                            stack_pane_route(&action, app.stack)
+                                            stack_pane_route(&action)
                                         };
-                                    if stack_pane {
-                                        app.stack = true;
-                                    }
                                     let dir = match action {
                                         config::Action::SplitVertical => {
                                             Some(SplitDir::Vertical)
@@ -6695,6 +6692,7 @@ report_issue_effects(&args, &snap),
                                                     .into(),
                                             )
                                         }
+                                        (Some(_), Some(_)) if stack_pane => None,
                                         (Some(d), Some(prev)) => {
                                             let frame = last_frame
                                                 .as_ref()
@@ -6778,16 +6776,20 @@ report_issue_effects(&args, &snap),
                                                 };
                                                 if placed {
                                                     app.zoom = None;
-                                                    // A split beside a
-                                                    // stack is partial:
-                                                    // whole-tab stack
-                                                    // no longer holds.
-                                                    if !stack_pane
-                                                        && app.split.as_ref().is_some_and(|t| {
-                                                            t.stack_state() != StackState::All
-                                                        })
-                                                    {
-                                                        app.stack = false;
+                                                    // Whole-tab stack
+                                                    // flag follows the
+                                                    // tree (refs #723):
+                                                    // partial/multi is
+                                                    // not all-stack.
+                                                    let all = app
+                                                        .split
+                                                        .as_ref()
+                                                        .is_some_and(|t| {
+                                                            t.stack_state()
+                                                                == StackState::All
+                                                        });
+                                                    app.stack = all;
+                                                    if !all {
                                                         app.stack_restore = None;
                                                     }
                                                 } else {
@@ -6809,7 +6811,7 @@ report_issue_effects(&args, &snap),
                                             snap.terminals[idx].label,
                                             if space_stack_spawn {
                                                 " \u{00b7} space stack"
-                                            } else if app.stack && dir.is_some() {
+                                            } else if stack_pane {
                                                 " \u{00b7} stacked"
                                             } else {
                                                 ""

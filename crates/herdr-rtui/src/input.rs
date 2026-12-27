@@ -996,35 +996,26 @@ pub(crate) fn split_refusal(
     if !tree.split(target, dir, "\u{0}new-pane") {
         return Some("split refused \u{2014} target pane not in this tab".into());
     }
-    // Stacked (refs #351): the new pane joins the tree
-    // expanded+focused, still stacked — its rendered size
-    // is the stack expanded rect (full width, height after
-    // the capped title block), not its split-tree rect, so
-    // the 8x4 tree check would refuse splits that render
-    // fine. Refuse only when the expanded pane itself
-    // would be unusable.
-    if stacked && app.zoom.is_none() {
-        // Collapsed title rows only; expanded header is
-        // its title row (#351).
-        let n = tree.pane_count().saturating_sub(1);
-        let cap = ((output.height / 2) as usize).max(1).min(n);
-        let block = if n <= cap { n } else { cap };
-        let expanded_h = output.height.saturating_sub(block as u16);
-        if output.width < 8 || expanded_h < 4 {
+    // Visible geometry after the split (refs #723):
+    // plain leaves + each stack's expanded pane. A
+    // stack slot loses its capped title block, so the
+    // expanded height is what must stay usable;
+    // collapsed panes are never 1-row rects.
+    let _ = stacked;
+    for (address, r) in tree.rects(output, bordered) {
+        let title_block = match tree.stack_for(&address) {
+            Some((panes, _)) => {
+                let n = panes.len().saturating_sub(1);
+                let cap = ((r.height / 2) as usize).max(1).min(n);
+                if n <= cap { n } else { cap }
+            }
+            None => 0,
+        };
+        if r.width < 8 || r.height.saturating_sub(title_block as u16) < 4 {
             return Some(format!(
-                "pane too small to split here \u{2014} stacked pane needs 8x4 cells; widen the terminal or close a pane ({prefix} x), nothing spawned"
+                "pane too small to split here \u{2014} each pane needs 8x4 cells; widen the terminal or close a pane ({prefix} x), nothing spawned"
             ));
         }
-        return None;
-    }
-    if tree
-        .rects(output, bordered)
-        .iter()
-        .any(|(_, r)| r.width < 8 || r.height < 4)
-    {
-        return Some(format!(
-            "pane too small to split here \u{2014} each pane needs 8x4 cells; widen the terminal or close a pane ({prefix} x), nothing spawned"
-        ));
     }
     None
 }
