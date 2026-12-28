@@ -176,7 +176,7 @@ herdr-app 是我們的 upstream，相容是目標，所以共享的東西標示�
 | 功能 | upstream（herdr-app / hc） | rtui（我們的） |
 |---|---|---|
 | 設定／按鍵／themes | 共享 `settings.json`/`keys.json`/themes/layouts/mods 格式 + settings mod（herdr-app GUI 未驗證）；font/sounds/zoom/telemetry 等 key 沒有 cell 對應（會回報、不套用） | 同一格式 + rtui 擴充 key（見使用者指南），ASCII 圖示／動態逃生口，`/config` Settings\|Keys hub：scalar key 可即時編輯並儲存，Keys 有效綁定表唯讀（#636） |
-| JS mods | gpui 風格 mods、`main.js`；gallery `yes*` = 程式碼相容、GUI 未驗證 | `mod.js`（改名即可裝到 upstream）+ host 擴充：`herdr.bundle`、canvas/`svg()`/inline image regions、`flowchart()` cell node（#690）、型別化 `herdr.hc`/`herdr.exec`/`herdr.llmComplete` |
+| JS mods | gpui 風格 mods、`main.js`；gallery `yes*` = 程式碼相容、GUI 未驗證 | `mod.js`（改名即可裝到 upstream）+ host 擴充：`herdr.bundle`、`herdr.username()`（#766）、canvas/`svg()`/inline image regions、`flowchart()` cell node（#690）、型別化 `herdr.hc`/`herdr.exec`/`herdr.llmComplete` |
 | 輸入 | prefix + hotkeys、`layout.switch` | modal TYPE/COMMAND/HANDOVER、`?ask`/`@`、`/commands`、Smart Esc、Alt layers、每個 agent 自己的 `◆` 顏色 + `◎`/`◉` reach 指示 + `reach read/send` 動詞（#525/#526/#457/#592/#606）；repo 內的 upstream 文件沒有對應功能（GUI 未驗證） |
 | 版面 | layout presets + switch | tab = pin + flagged layout（#631）、space = machine + repo（worktree `↳` 分組）、partial/multi-stack layout-tree node + focused `prefix+c` + Stack all/Unstack 切換（#723）、space stack、bookmarks、分割跟著可見 pane 到它的分頁、點 active 分頁／Alt+編號還原其版面、離開釘選落在 pane 所屬分頁或 main、main anchor 不可移除／不可改名、mod 指定 close/select/pin 解析所屬分頁、layout tree + expanded panes + restore tree 依 layout/flagged 分頁保存（main 只在 session 內）＋重啟回到最後 active 分頁、關非 active tab 不移動位置、move/drag 不破壞 pin、space-stack 從 tab／Alt／prefix／menu／mod 路徑離開一致、tab-bar `+N` overflow + ≡ 選單分頁列、分隔線滑鼠調整大小含 stack 旁、main／一般分頁自動清除可證明已死的 leaf + flagged／pin 分頁 slot 的 `?N unavailable · remove all`（#723/#497/#553/#556/#630/#639/#640/#641/#642/#643/#644/#645/#646/#300/#754） |
 | 滑鼠 | mod `.hover()`/`.cursor_pointer()` API（compat report） | 可點擊 chrome、X 風格 hover/halo/tooltip、host button 預設 hover/pressed/active、無括號 plain 可點擊文字（#301/#486/#571/#742） |
@@ -682,6 +682,12 @@ snapshot 解析；pane/space/tab 合成），`spaces()` 是一個
 解析。`herdr.home()` 回傳使用者的 home 目錄（upstream
 形狀；無從得知時為 `"/"`）——live、demo、`--check`、
 `--snapshot` 都回真值，因為它只是資訊、沒有副作用。
+旁邊的 `herdr.username()`（rtui extension，refs #766；
+upstream `api/herdr.d.ts` 只有 `home()`）從 OS 帳號資料庫
+回傳裸帳號名稱——永遠不讀 `$USER`/`%USERNAME%` env、
+無 Windows `DOMAIN\` 前綴——live、demo、`--check`、
+`--snapshot`、headless `--run-mod` 都回真值；帳號不明時
+為 `""`。
 `herdr.hc(args[])` 是 upstream 形狀：跟 herdr-app 一樣
 直接 exec 找到的 hc binary——cwd = home、30 秒、每串流
 8 MiB（超過丟棄）、非零 exit 以 `code` resolve 在
