@@ -49,7 +49,8 @@ Layout + spaces (guide: Using the TUI; Configuration)
   auto-pruned from main/ordinary at startup+refresh, status
   `pruned N unavailable`, flagged/pin keep slot grouped under
   owning layout, ≡ menu `?N unavailable · remove all` clears
-  non-pin layouts, stack cycle skips slots, offline proves
+  every layout incl pin tabs (lone pin stays), stack cycle
+  skips slots, offline proves
   nothing, #754); Space = machine + repo (worktrees
   are `↳ branch` groups), exact dir outside git; `cd` moves the
   pane; bookmarks (`prefix+B`, `bookmarks`); naming `prefix+n` /
