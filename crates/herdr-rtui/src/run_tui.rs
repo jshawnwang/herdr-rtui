@@ -6844,6 +6844,7 @@ report_issue_effects(&args, &snap),
                                                 // (refs #723); split
                                                 // lands beside the
                                                 // focused node/stack.
+                                                app.normalize_legacy_stack(prev);
                                                 let placed = match &mut app.split {
                                                     Some(tree) if stack_pane => {
                                                         tree.stack_new(prev, &new_addr)

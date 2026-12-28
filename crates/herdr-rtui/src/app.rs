@@ -2538,8 +2538,23 @@ impl App {
     /// place; an active tree it is outside of stays
     /// untouched and the pane gets its own tab). Stack
     /// view is kept when either side is stacked.
+    /// Legacy whole-tab stack shape (stack flag + plain
+    /// split tree, pre-#723 persisted/session state)
+    /// migrates to a root Stack node before any split
+    /// geometry/placement, so visible panes — not tiny
+    /// raw column leaves — decide refusal (refs #723).
+    pub(crate) fn normalize_legacy_stack(&mut self, target: &str) {
+        if self.stack {
+            let (tree, restore, stack) = migrate_stack_tree(
+                self.split.take(), true, Some(target),
+                self.stack_restore.take());
+            self.split = tree;
+            self.stack_restore = restore;
+            self.stack = stack;
+        }
+    }
     pub(crate) fn split_landing(&self, target: &str) -> (PaneTree, bool) {
-        match self.split_home_tab(target) {
+        let (tree, stacked) = match self.split_home_tab(target) {
             Some(i) if i == self.active_tab => (
                 self.split
                     .clone()
@@ -2554,7 +2569,10 @@ impl App {
                 self.stack || self.tabs[i].stack,
             ),
             None => (PaneTree::leaf(target), self.stack),
-        }
+        };
+        let (tree, _, _) = migrate_stack_tree(
+            Some(tree), stacked, Some(target), None);
+        (tree.unwrap_or_else(|| PaneTree::leaf(target)), stacked)
     }
     /// Split follows the visible pane (refs #630):
     /// make `target`'s tab active before splitting it —
@@ -2615,6 +2633,7 @@ impl App {
             }
             None => {}
         }
+        self.normalize_legacy_stack(target);
         if let Some(i) = snap.terminals.iter().position(|t| t.address == target) {
             self.selected = i;
         }
