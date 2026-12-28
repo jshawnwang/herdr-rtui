@@ -1687,13 +1687,40 @@ pub(crate) fn cycle_stack(app: &mut App, snap: &hc::Snapshot, forward: bool) -> 
         return None;
     }
     let pos = indices.iter().position(|i| *i == app.selected)?;
-    let n = indices.len();
-    let next = if forward {
-        (pos + 1) % n
-    } else {
-        (pos + n - 1) % n
+    // Unavailable slots are stack members on paper
+    // but never a typing target: cycling skips them
+    // (refs #754). From a slot itself, step to the
+    // next live member in the pressed direction.
+    let live = |i: &usize| {
+        snap.terminals.get(*i).is_some_and(|t| {
+            t.status.as_deref() != Some("unavailable")
+        })
     };
+    let live_indices: Vec<usize> =
+        indices.iter().copied().filter(live).collect();
+    if live_indices.is_empty()
+        || (live_indices.len() == 1 && live_indices[0] == app.selected)
+    {
+        return None;
+    }
+    let n = indices.len();
+    let mut next = pos;
+    for _ in 0..n {
+        next = if forward {
+            (next + 1) % n
+        } else {
+            (next + n - 1) % n
+        };
+        if live(&indices[next]) {
+            break;
+        }
+    }
     app.selected = indices[next];
+    let (shown, total) = (
+        live_indices.iter().position(|i| *i == app.selected)
+            .map(|p| p + 1).unwrap_or(1),
+        live_indices.len(),
+    );
     if let (Some(tree), Some(t)) = (&mut app.split, snap.terminals.get(app.selected)) {
         tree.set_stack_active(&t.address.clone());
     }
@@ -1706,8 +1733,8 @@ pub(crate) fn cycle_stack(app: &mut App, snap: &hc::Snapshot, forward: bool) -> 
         .unwrap_or_default();
     Some(format!(
         "stack {}/{} \u{2014} {address} \u{b7} COMMAND (i type)",
-        next + 1,
-        n
+        shown,
+        total
     ))
 }
 

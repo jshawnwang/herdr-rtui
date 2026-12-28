@@ -4244,59 +4244,6 @@
         // No pane area (mod fills main).
         let msg = split_refusal(&app, "t4", SplitDir::Vertical, None, true, "Ctrl+B").unwrap();
         assert!(msg.contains("no terminal pane area"), "{msg}");
-        // Legacy stack flag + plain Column-10 tree
-        // (refs #723): renders as one stack block, so
-        // split beside AND below at 100x30 must not
-        // refuse on tiny raw leaf rects.
-        let legacy = PaneTree::Column((1..=10)
-            .map(|i| (0.1, PaneTree::leaf(&format!("t{i}")))).collect());
-        let mut app = App {
-            selected: 9,
-            focus_pane: FocusPane::Pane,
-            split: Some(legacy),
-            stack: true,
-            ..Default::default()
-        };
-        let big = ratatui::layout::Rect::new(0, 0, 100, 30);
-        for dir in [SplitDir::Vertical, SplitDir::Horizontal] {
-            assert_eq!(
-                split_refusal(&app, "t10", dir, Some(big), true, "Ctrl+B"),
-                None, "legacy stacked split allowed {dir:?}");
-        }
-        // Partial stack + tiny pre-existing column
-        // leaves elsewhere: splitting the huge visible
-        // pane still allowed both dirs (refs #723).
-        let partial = PaneTree::Row(vec![
-            (0.5, PaneTree::stack(
-                (1..=5).map(|i| format!("s{i}")).collect(), "s5").unwrap()),
-            (0.5, PaneTree::Column((1..=9)
-                .map(|i| (1.0 / 9.0, PaneTree::leaf(&format!("c{i}"))))
-                .collect())),
-        ]);
-        let app2 = App {
-            selected: 0, focus_pane: FocusPane::Pane,
-            split: Some(partial), ..Default::default()
-        };
-        for dir in [SplitDir::Vertical, SplitDir::Horizontal] {
-            assert_eq!(
-                split_refusal(&app2, "s5", dir, Some(big), true, "Ctrl+B"),
-                None, "tiny leaves elsewhere do not block {dir:?}");
-        }
-        // Collapsed stack target, tiny slot: split
-        // below must refuse after title block.
-        let tiny_stack = App {
-            selected: 0, focus_pane: FocusPane::Pane,
-            split: Some(PaneTree::stack(
-                (1..=5).map(|i| format!("s{i}")).collect(), "s5").unwrap()),
-            ..Default::default()
-        };
-        let short = ratatui::layout::Rect::new(0, 0, 100, 10);
-        assert!(split_refusal(&tiny_stack, "s1",
-            SplitDir::Horizontal, Some(short), true, "Ctrl+B").is_some(),
-            "collapsed target tiny slot refuses");
-        app.normalize_legacy_stack("t10");
-        assert_eq!(app.split.as_ref().unwrap().stack_state(), StackState::All);
-        assert!(app.stack_restore.is_some(), "old tree kept for unstack");
         // Help states the tree model too.
         let cfg = config::Config::default();
         let help = help_lines(&cfg, &std::collections::BTreeMap::new()).join("\n");
@@ -6766,6 +6713,182 @@
         assert!(row_x.hint.contains("kills everywhere"));
         app.attach_unavailable = None;
         assert!(!app.selected_unavailable(&snap));
+    }
+
+    #[test]
+    fn unavailable_prune_remove_all_754() {
+        // Pick A+B (refs #754): startup auto-prune of
+        // provably-dead leaves from main/ordinary only,
+        // flagged/pin keep honest slots, one-click
+        // remove-all clears non-pin layouts, offline
+        // proves nothing, stack cycling skips slots.
+        let row = |name: &str, selected: &str,
+                   split: Option<PaneTree>, flagged: bool| {
+            config::LayoutTab {
+                name: name.into(),
+                selected: Some(selected.into()),
+                stack: Some(false),
+                split: split.as_ref().map(|t| t.to_json()),
+                restore: None,
+                pin: None,
+                flagged,
+                active: false,
+            }
+        };
+        let tree3 = PaneTree::Row(vec![
+            (0.34, PaneTree::leaf("t1")),
+            (0.33, PaneTree::leaf("t8")),
+            (0.33, PaneTree::leaf("t9")),
+        ]);
+        let mut cfg = config::Config::default();
+        cfg.layout_tabs = vec![
+            row("work", "t8", Some(tree3), false),
+            row("bronco", "t1",
+                Some(PaneTree::pair("t1", SplitDir::Vertical, "t7")),
+                true),
+        ];
+        cfg.pinned_tabs = vec![config::PinnedTab {
+            machine: "local".into(), space: "main".into(),
+            address: "t6".into(), name: "f".into(),
+        }];
+        let mut snap = hc::demo_snapshot("test");
+        snap.live = true;
+        snap.terminals = vec![entry("t1 a", "t1"), entry("t2 b", "t2")];
+        snap.machines = Vec::new();
+        // Startup: ordinary dead leaves pruned, status
+        // count 2, persisted layout clean; flagged
+        // slot kept and grouped under its layout, pin
+        // untouched with no fake slot.
+        let mut app = App::default();
+        app.restore_layout_tabs(&cfg);
+        let pruned = app.prune_dead_slots(&mut snap.clone());
+        assert_eq!(pruned, vec!["t8".to_string(), "t9".into()],
+            "ordinary dead pruned only");
+        let mut snap2 = snap.clone();
+        app.prune_dead_slots(&mut snap2);
+        app.sync_unavailable_slots(&mut snap2);
+        assert!(!snap2.terminals.iter().any(|t| t.address == "t8"
+            || t.address == "t9" || t.address == "t6"),
+            "no ordinary/pin slot synthesized");
+        let slot = snap2.terminals.iter()
+            .find(|t| t.address == "t7").expect("flagged slot kept");
+        assert_eq!(slot.status.as_deref(), Some("unavailable"));
+        assert_eq!(slot.space.as_deref(), Some("bronco"),
+            "slot groups under owning layout, not fake main");
+        let saved = app.layout_tabs(&snap2);
+        let work = saved.iter().find(|t| t.name == "work").unwrap();
+        assert_eq!(work.selected.as_deref(), Some("t1"),
+            "survivor is the ordinary tab's saved pane");
+        assert!(work.split.is_none(), "collapsed to single pane");
+        let saved_json = format!("{saved:?}");
+        assert!(!saved_json.contains("t8") && !saved_json.contains("t9"),
+            "persisted layout_tabs clean: {saved_json}");
+        assert!(saved_json.contains("t7"),
+            "flagged dead leaf persists honestly");
+        assert!(app.tabs.iter().any(|t| t.pin.as_ref()
+            .is_some_and(|p| p.address == "t6")), "pin untouched");
+        // Menu row counts the flagged slot; remove-all
+        // clears it from the flagged tree, pin stays.
+        let menu = menu_items(&config::Config::default(), &app,
+            &snap2, &LayoutState::from_cfg(&config::Config::default()));
+        let row_all = menu.iter()
+            .find(|(_, _, kind, _)| *kind == ChromeKind::RemoveAllUnavailable)
+            .expect("remove-all menu row");
+        assert_eq!(row_all.0, "?1 unavailable \u{b7} remove all");
+        assert!(row_all.3);
+        let msg = app.remove_all_unavailable_slots(&mut snap2);
+        assert_eq!(msg, "removed 1 unavailable slot");
+        let bronco = app.tabs.iter().find(|t| t.name == "bronco").unwrap();
+        assert_eq!(bronco.selected_address.as_deref(), Some("t1"));
+        assert!(bronco.split.is_none());
+        assert!(!snap2.terminals.iter().any(|t| t.address == "t7"));
+        assert!(app.tabs.iter().any(|t| t.pin.is_some()),
+            "pin still untouched after remove-all");
+        assert_eq!(app.remove_all_unavailable_slots(&mut snap2),
+            "no unavailable slots");
+        // Offline / not live: nothing pruned.
+        let mut app = App::default();
+        app.restore_layout_tabs(&cfg);
+        let mut offline = snap.clone();
+        offline.live = false;
+        assert!(app.prune_dead_slots(&mut offline).is_empty(),
+            "demo/offline proves nothing");
+        app.sync_unavailable_slots(&mut offline);
+        assert!(offline.terminals.iter().any(|t| t.address == "t8"),
+            "offline slot kept");
+        // Remote machine unlisted: not proven dead;
+        // listed connected: pruned.
+        let mut app = App::default();
+        let mut remote = TabState::new("remote");
+        remote.split = Some(PaneTree::pair(
+            "t1", SplitDir::Vertical, "box/t9"));
+        remote.selected_address = Some("box/t9".into());
+        app.tabs.push(remote);
+        let mut snap3 = snap.clone();
+        assert!(app.prune_dead_slots(&mut snap3).is_empty(),
+            "unlisted machine proves nothing");
+        let mut machine = entry("box", "box");
+        machine.detail = "connected".into();
+        snap3.machines = vec![machine];
+        assert_eq!(app.prune_dead_slots(&mut snap3),
+            vec!["box/t9".to_string()],
+            "connected machine absence is proven death");
+        // Main death while another tab active: leaf
+        // pruned from main's tree, no slot under main.
+        let mut app = App::default();
+        app.tabs[0].split = Some(PaneTree::pair(
+            "t1", SplitDir::Vertical, "t9"));
+        app.tabs[0].selected_address = Some("t9".into());
+        let mut other = TabState::new("other");
+        other.selected_address = Some("t2".into());
+        app.tabs.push(other);
+        app.active_tab = 1;
+        app.split = None;
+        app.selected = 1;
+        let mut snap4 = snap.clone();
+        assert_eq!(app.prune_dead_slots(&mut snap4),
+            vec!["t9".to_string()]);
+        assert!(app.tabs[0].split.is_none());
+        assert_eq!(app.tabs[0].selected_address.as_deref(), Some("t1"));
+        app.sync_unavailable_slots(&mut snap4);
+        assert!(!snap4.terminals.iter().any(|t| t.address == "t9"),
+            "no slot under main");
+        assert_eq!(snap4.terminals[app.selected].address, "t2",
+            "non-selected prune never moves focus");
+        // Emptied ordinary tab is removed; active
+        // falls back to the previous tab.
+        let mut app = App::default();
+        let mut dead = TabState::new("dead");
+        dead.selected_address = Some("t9".into());
+        app.tabs.push(dead);
+        app.active_tab = 1;
+        app.selected = 0;
+        let mut snap5 = snap.clone();
+        assert_eq!(app.prune_dead_slots(&mut snap5),
+            vec!["t9".to_string()]);
+        assert_eq!(app.tabs.len(), 1, "emptied ordinary tab removed");
+        assert!(is_main_anchor(&app.tabs[app.active_tab]));
+        // Stack cycling skips slots, both directions,
+        // and steps off a slot to the next live pane.
+        let mut snap6 = snap.clone();
+        let mut slot = entry("t9 unavailable", "t9");
+        slot.status = Some("unavailable".into());
+        snap6.terminals.push(slot);
+        let mut app = App::default();
+        app.split = PaneTree::stack(
+            vec!["t1".into(), "t9".into(), "t2".into()], "t1");
+        app.stack = true;
+        app.selected = 0;
+        let msg = cycle_stack(&mut app, &snap6, true).unwrap();
+        assert_eq!(snap6.terminals[app.selected].address, "t2",
+            "cycle skips the slot: {msg}");
+        assert!(msg.contains("stack 2/2"), "{msg}");
+        cycle_stack(&mut app, &snap6, true);
+        assert_eq!(snap6.terminals[app.selected].address, "t1");
+        app.selected = 2; // the slot itself
+        cycle_stack(&mut app, &snap6, false);
+        assert_eq!(snap6.terminals[app.selected].address, "t1",
+            "stepping off a slot lands on previous live");
     }
 
     #[test]

@@ -180,6 +180,15 @@ pub(crate) fn run_tui(mut args: Args) -> Result<(), String> {
     }
     let mut app = App::default();
     app.restore_layout_tabs(&args.cfg);
+    // Auto-prune provably-dead leaves from main +
+    // ordinary tabs before slot sync (refs #754):
+    // startup-dead panes stop re-synthesizing as
+    // unavailable slots; flagged/pin keep theirs.
+    // Status names the prune once, below.
+    let pruned = app.prune_dead_slots(&mut snap);
+    let prune_notice = (!pruned.is_empty()).then(|| {
+        format!("pruned {} unavailable", pruned.len())
+    });
     // Restart lands the last active tab (refs #645):
     // sync its dead-pane slot first, then load it so
     // selection/stack/tree are that tab's, never an
@@ -289,6 +298,7 @@ pub(crate) fn run_tui(mut args: Args) -> Result<(), String> {
     // start_*) surface in the status bar at startup, not
     // only in --check (#163 PR2).
     let mut last_action: Option<String> = overlay_notice
+        .or(prune_notice)
         .or_else(|| {
             // Tab-restore repairs (refs #645) surface
             // at startup, like config errors below.
@@ -1333,6 +1343,13 @@ pub(crate) fn run_tui(mut args: Args) -> Result<(), String> {
                     | ChromeKind::CloseUnavailable(i) => {
                         pending_actions
                             .push_back(config::Action::KillPane(i));
+                    }
+                    ChromeKind::RemoveAllUnavailable => {
+                        app.menu = None;
+                        last_action = Some(
+                            app.remove_all_unavailable_slots(&mut snap),
+                        );
+                        watcher.set_data(herdr_data(&snap, &app, &args));
                     }
                     ChromeKind::ToggleSidebar => pending_actions
                         .push_back(config::Action::ToggleSidebar),
@@ -3257,7 +3274,19 @@ pub(crate) fn run_tui(mut args: Args) -> Result<(), String> {
             }
             // Persisted tabs/layouts (refs #497 slice 3):
             // write on change; unavailable slots sync.
+            // Auto-prune first (refs #754): a pane that
+            // died while another tab was active leaves
+            // main/ordinary trees here, and the persist
+            // below writes the cleaned layout.
             {
+                let pruned = app.prune_dead_slots(&mut snap);
+                if !pruned.is_empty() {
+                    last_action = Some(format!(
+                        "pruned {} unavailable",
+                        pruned.len()
+                    ));
+                    frame_dirty = true;
+                }
                 let terminals_before = snap.terminals.len();
                 app.sync_unavailable_slots(&mut snap);
                 if snap.terminals.len() != terminals_before {
@@ -6815,7 +6844,6 @@ report_issue_effects(&args, &snap),
                                                 // (refs #723); split
                                                 // lands beside the
                                                 // focused node/stack.
-                                                app.normalize_legacy_stack(prev);
                                                 let placed = match &mut app.split {
                                                     Some(tree) if stack_pane => {
                                                         tree.stack_new(prev, &new_addr)
