@@ -813,10 +813,20 @@ fn fill_entropy(buf: &mut [u8; 32]) -> Result<(), ShareError> {
         .map_err(|_| ShareError::EntropyUnavailable)
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn fill_entropy(buf: &mut [u8; 32]) -> Result<(), ShareError> {
+    // RtlGenRandom (advapi32 SystemFunction036): OS
+    // CSPRNG, no extra dependency (refs #723).
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn SystemFunction036(buf: *mut u8, len: u32) -> i32;
+    }
+    let ok = unsafe { SystemFunction036(buf.as_mut_ptr(), buf.len() as u32) };
+    if ok != 0 { Ok(()) } else { Err(ShareError::EntropyUnavailable) }
+}
+
+#[cfg(not(any(unix, windows)))]
 fn fill_entropy(_buf: &mut [u8; 32]) -> Result<(), ShareError> {
-    // Windows daemon transport is a later slice and
-    // UNVERIFIED; minting must fail honestly, not guess.
     Err(ShareError::EntropyUnavailable)
 }
 
