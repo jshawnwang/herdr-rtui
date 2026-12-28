@@ -907,7 +907,8 @@ pub fn measure(node: &UiNode) -> (u16, u16) {
             (text_w(t), t.lines().count().max(1) as u16)
         }
         // Button one row; image child capped (refs #465).
-        "button" => (text_w(&node.button_label()) + 4, 1),
+        // Plain word (#742) has no bracket cells.
+        "button" => (text_w(&node.button_label()) + if node.plain { 0 } else { 4 }, 1),
         "svg" | "image" => node.image_cells(ratatui_shell::FALLBACK_CELL_PX),
         "list" => (
             node.items.iter().map(|i| text_w(i)).max().unwrap_or(0),
