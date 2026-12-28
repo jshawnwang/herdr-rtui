@@ -1006,9 +1006,14 @@ pub(crate) fn split_refusal(
     // refusal (refs #723): pre-existing tiny leaves
     // elsewhere (home/main column, unavailable slots)
     // must not block splitting a huge visible pane.
+    // Collapsed stack target: its slot rect is the
+    // stack's active pane rect — include it so the
+    // title-block height check still applies.
+    let slot = tree.stack_for(target).map(|(_, active)| active.to_string());
     for (address, r) in tree.rects(output, bordered)
         .into_iter()
-        .filter(|(a, _)| a == target || a == "\u{0}new-pane") {
+        .filter(|(a, _)| a == target || a == "\u{0}new-pane"
+            || slot.as_deref() == Some(a.as_str())) {
         let title_block = match tree.stack_for(&address) {
             Some((panes, _)) => {
                 let n = panes.len().saturating_sub(1);

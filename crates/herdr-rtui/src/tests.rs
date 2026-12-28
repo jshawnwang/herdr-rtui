@@ -4282,6 +4282,18 @@
                 split_refusal(&app2, "s5", dir, Some(big), true, "Ctrl+B"),
                 None, "tiny leaves elsewhere do not block {dir:?}");
         }
+        // Collapsed stack target, tiny slot: split
+        // below must refuse after title block.
+        let tiny_stack = App {
+            selected: 0, focus_pane: FocusPane::Pane,
+            split: Some(PaneTree::stack(
+                (1..=5).map(|i| format!("s{i}")).collect(), "s5").unwrap()),
+            ..Default::default()
+        };
+        let short = ratatui::layout::Rect::new(0, 0, 100, 10);
+        assert!(split_refusal(&tiny_stack, "s1",
+            SplitDir::Horizontal, Some(short), true, "Ctrl+B").is_some(),
+            "collapsed target tiny slot refuses");
         app.normalize_legacy_stack("t10");
         assert_eq!(app.split.as_ref().unwrap().stack_state(), StackState::All);
         assert!(app.stack_restore.is_some(), "old tree kept for unstack");
