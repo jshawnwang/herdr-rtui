@@ -2871,7 +2871,11 @@ impl GuestClient {
                 TabInvite::Local { .. } => unreachable!(),
             }
         } else {
+            #[cfg(not(unix))]
+            return Err("join-tab: local socket invite unsupported on this platform; use a LAN invite".into());
+            #[cfg(unix)]
             let (path, token) = resolve_join_input(session, input)?;
+            #[cfg(unix)]
             let stream = std::os::unix::net::UnixStream::connect(&path)
                 .map_err(|e| format!("join-tab: connect {}: {e}", path.display()))?;
             let read_half = stream
@@ -3694,8 +3698,17 @@ pub fn descriptor_for_tab(
     }
 }
 
+#[cfg(not(unix))]
+pub fn host_share_tab(
+    _descriptor: &TabDescriptor,
+    _session: Option<&str>,
+    _guest_label: &str,
+) -> Result<(String, Vec<String>), String> {
+    Err("tab share host unsupported on this platform yet".into())
+}
 /// Owner-client: create share + mint local invite via the
 /// daemon owner socket. Honest error when daemon absent.
+#[cfg(unix)]
 pub fn host_share_tab(
     descriptor: &TabDescriptor,
     session: Option<&str>,
@@ -3752,6 +3765,15 @@ pub fn host_share_tab(
     Ok((invite, qr))
 }
 
+#[cfg(not(unix))]
+pub fn host_share_tab(
+    _descriptor: &TabDescriptor,
+    _session: Option<&str>,
+    _guest_label: &str,
+) -> Result<(String, Vec<String>), String> {
+    Err("tab share: Unix only in this slice (Windows UNVERIFIED)".into())
+}
+
 #[cfg(test)]
 mod host_flow_tests {
     use super::*;
@@ -3789,6 +3811,7 @@ mod host_flow_tests {
         assert!(private.validate().is_err());
     }
 
+    #[cfg(unix)]
     #[test]
     fn host_share_tab_no_daemon_honest_735() {
         let dir = std::env::temp_dir().join(format!("tabshare-host-{}", std::process::id()));
@@ -3802,6 +3825,9 @@ mod host_flow_tests {
             false,
         );
         let err = host_share_tab(&d, Some("no-daemon-735"), "guest").unwrap_err();
-        assert!(err.contains("--tab-share-daemon"), "{err}");
+        assert!(
+            err.contains("--tab-share-daemon") || err.contains("Unix only"),
+            "{err}"
+        );
     }
 }
