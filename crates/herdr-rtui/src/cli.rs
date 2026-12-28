@@ -1434,6 +1434,15 @@ pub(crate) fn check(args: &Args) -> Result<(), String> {
     let mut snap = args.snapshot();
     let mut app = App::default();
     app.restore_layout_tabs(&args.cfg);
+    // Same auto-prune as TUI startup (refs #754);
+    // --check names it, persists nothing.
+    let pruned = app.prune_dead_slots(&mut snap);
+    if !pruned.is_empty() {
+        app.restore_notices.push(format!(
+            "pruned {} unavailable (main/ordinary; flagged/pin kept)",
+            pruned.len()
+        ));
+    }
     app.sync_unavailable_slots(&mut snap);
     app.load_tab(&snap);
     app.apply_space_fold_cfg(&args.cfg, &snap);
@@ -1874,6 +1883,7 @@ pub(crate) fn snapshot(args: &Args) -> Result<(), String> {
     let mut snap = args.snapshot();
     let mut app = App::default();
     app.restore_layout_tabs(&args.cfg);
+    app.prune_dead_slots(&mut snap);
     app.sync_unavailable_slots(&mut snap);
     app.load_tab(&snap);
     app.apply_space_fold_cfg(&args.cfg, &snap);
