@@ -3765,15 +3765,6 @@ pub fn host_share_tab(
     Ok((invite, qr))
 }
 
-#[cfg(not(unix))]
-pub fn host_share_tab(
-    _descriptor: &TabDescriptor,
-    _session: Option<&str>,
-    _guest_label: &str,
-) -> Result<(String, Vec<String>), String> {
-    Err("tab share: Unix only in this slice (Windows UNVERIFIED)".into())
-}
-
 #[cfg(test)]
 mod host_flow_tests {
     use super::*;
