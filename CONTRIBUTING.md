@@ -15,6 +15,9 @@ structure where the shape is shared — see
   or `changelog.d/<issue>.skip.md` with a reason — never hand-edit
   the `CHANGELOG.md` Unreleased section. See `changelog.d/README.md`.
 - **Squash merge** after CI is green: one PR = one commit on `main`.
+  The squash title must end `(refs #issue) (#PR)` — check it in
+  the merge box before confirming (refs #751); the dev build
+  stamp is traced by that PR number.
 - Before closing an issue, comment **how and why** it was done, with
   evidence (tests, CI, snapshot, asciinema cast).
 
