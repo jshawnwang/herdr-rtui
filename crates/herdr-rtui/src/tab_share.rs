@@ -813,10 +813,20 @@ fn fill_entropy(buf: &mut [u8; 32]) -> Result<(), ShareError> {
         .map_err(|_| ShareError::EntropyUnavailable)
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn fill_entropy(buf: &mut [u8; 32]) -> Result<(), ShareError> {
+    // RtlGenRandom (advapi32 SystemFunction036): OS
+    // CSPRNG, no extra dependency (refs #723).
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn SystemFunction036(buf: *mut u8, len: u32) -> u8;
+    }
+    let ok = unsafe { SystemFunction036(buf.as_mut_ptr(), buf.len() as u32) };
+    if ok != 0 { Ok(()) } else { Err(ShareError::EntropyUnavailable) }
+}
+
+#[cfg(not(any(unix, windows)))]
 fn fill_entropy(_buf: &mut [u8; 32]) -> Result<(), ShareError> {
-    // Windows daemon transport is a later slice and
-    // UNVERIFIED; minting must fail honestly, not guess.
     Err(ShareError::EntropyUnavailable)
 }
 
@@ -1142,7 +1152,7 @@ mod tests {
         assert!(ShareStore::check_hello_version(99).is_err());
     }
 
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     #[test]
     fn minted_tokens_are_random_and_hash_only_735() {
         let mut store = ShareStore::new();
@@ -3763,15 +3773,6 @@ pub fn host_share_tab(
         })
         .unwrap_or_default();
     Ok((invite, qr))
-}
-
-#[cfg(not(unix))]
-pub fn host_share_tab(
-    _descriptor: &TabDescriptor,
-    _session: Option<&str>,
-    _guest_label: &str,
-) -> Result<(String, Vec<String>), String> {
-    Err("tab share: Unix only in this slice (Windows UNVERIFIED)".into())
 }
 
 #[cfg(test)]
