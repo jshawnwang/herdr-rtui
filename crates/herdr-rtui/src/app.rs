@@ -3621,14 +3621,13 @@ impl App {
     }
     /// Remove `addr` from every layout (refs #638):
     /// all tab trees (active mirror included) and
-    /// stale selected addresses. Pin tabs stay: a
-    /// pinned pane that is gone remains an honest
-    /// unavailable pin, never silently dropped.
+    /// stale selected addresses. Explicit removal
+    /// only — pin tabs included (refs #754 follow-up:
+    /// their trees hold real dead slots); auto-prune
+    /// never calls this and never touches pin tabs.
     pub(crate) fn remove_pane_from_every_layout(&mut self, addr: &str) {
         for tab in &mut self.tabs {
-            if tab.pin.is_none() {
-                Self::remove_from_tab(tab, addr);
-            }
+            Self::remove_from_tab(tab, addr);
         }
         if let Some(tree) = &mut self.split {
             tree.remove(addr);
@@ -3645,11 +3644,18 @@ impl App {
         }
         self.sync_stack_flag();
     }
-    /// Remove one address from a non-pin tab: split
+    /// Remove one address from a tab: split
     /// tree, unstack-restore tree (a dead leaf left
     /// there would resurrect on unstack, refs #754),
     /// saved selection/focus, and float.
     fn remove_from_tab(tab: &mut TabState, addr: &str) {
+        // A lone unavailable pin stays (refs #754):
+        // unpin/close-tab is its removal, not slot
+        // removal. Dead leaves in a pin tab's tree
+        // are removable like any layout's.
+        let lone_pin = tab.split.is_none()
+            && tab.pin.as_ref()
+                .is_some_and(|pin| pin.address == addr);
         if let Some(tree) = &mut tab.split {
             tree.remove(addr);
             if tree.pane_count() <= 1 {
@@ -3670,7 +3676,9 @@ impl App {
                 .filter(|t| t.pane_count() >= 2);
         }
         tab.sync_stack_flag();
-        if tab.selected_address.as_deref() == Some(addr) {
+        if !lone_pin
+            && tab.selected_address.as_deref() == Some(addr)
+        {
             tab.selected_address = None;
         }
         if tab.tree_focus.as_deref() == Some(addr) {
@@ -3925,10 +3933,12 @@ impl App {
         dead
     }
     /// Visible unavailable slots (refs #754): dead
-    /// leaves / saved panes in non-pin layouts with
-    /// no live entry. Pins excluded — an unavailable
-    /// pin is its own honest state. This is the
-    /// `?N` in the menu's remove-all row.
+    /// leaves in every layout — pin tabs included,
+    /// their trees hold real dead slots — plus a
+    /// dead saved pane in a non-pin tab. A lone
+    /// unavailable pin (no tree) stays: unpin/close
+    /// is its removal. This is the `?N` in the
+    /// menu's remove-all row.
     pub(crate) fn unavailable_slot_addresses(
         &self,
         snap: &hc::Snapshot,
@@ -3946,18 +3956,18 @@ impl App {
                 out.push(addr.to_string());
             }
         };
-        for tab in self.tabs.iter().filter(|t| t.pin.is_none()) {
+        for tab in &self.tabs {
             if let Some(tree) = &tab.split {
                 for addr in tree.terminals() {
                     consider(&addr, &mut out);
                 }
-            } else if let Some(addr) = &tab.selected_address {
-                consider(addr, &mut out);
+            } else if tab.pin.is_none() {
+                if let Some(addr) = &tab.selected_address {
+                    consider(addr, &mut out);
+                }
             }
         }
-        if self.tabs.get(self.active_tab)
-            .is_some_and(|t| t.pin.is_none())
-        {
+        if self.tabs.get(self.active_tab).is_some() {
             if let Some(tree) = &self.split {
                 for addr in tree.terminals() {
                     consider(&addr, &mut out);
@@ -3967,10 +3977,12 @@ impl App {
         out
     }
     /// One-click remove-all unavailable (refs #754,
-    /// pick B): every slot leaves every non-pin
-    /// layout (flagged included) in one explicit
-    /// action; kills nothing, pins untouched.
-    /// Focus follows the per-slot neighbour rule.
+    /// pick B + pin-tab follow-up): every slot leaves
+    /// every layout (flagged and pin tabs included)
+    /// in one explicit action; kills nothing, a lone
+    /// unavailable pin stays. Auto-prune still never
+    /// touches pin tabs. Focus follows the per-slot
+    /// neighbour rule.
     pub(crate) fn remove_all_unavailable_slots(
         &mut self,
         snap: &mut hc::Snapshot,
@@ -3979,7 +3991,7 @@ impl App {
         // Restore-only dead leaves have no visible
         // slot, but unstack would resurrect them;
         // the same explicit action clears them.
-        for tab in self.tabs.iter().filter(|t| t.pin.is_none()) {
+        for tab in &self.tabs {
             if let Some(tree) = &tab.stack_restore {
                 for addr in tree.terminals() {
                     if !addrs.contains(&addr)
@@ -4068,7 +4080,7 @@ impl App {
         // Other layouts first; the active tree stays
         // for reconcile's neighbour rule below.
         for (idx, tab) in self.tabs.iter_mut().enumerate() {
-            if idx != self.active_tab && tab.pin.is_none() {
+            if idx != self.active_tab {
                 Self::remove_from_tab(tab, addr);
             }
         }

@@ -6773,7 +6773,8 @@
         // Pick A+B (refs #754): startup auto-prune of
         // provably-dead leaves from main/ordinary only,
         // flagged/pin keep honest slots, one-click
-        // remove-all clears non-pin layouts, offline
+        // remove-all clears flagged + pin-tab trees,
+        // offline
         // proves nothing, stack cycling skips slots.
         let row = |name: &str, selected: &str,
                    split: Option<PaneTree>, flagged: bool| {
@@ -6858,6 +6859,55 @@
         assert!(app.tabs.iter().any(|t| t.pin.is_some()),
             "pin still untouched after remove-all");
         assert_eq!(app.remove_all_unavailable_slots(&mut snap2),
+            "no unavailable slots");
+        // Pin-tab tree (refs #754 follow-up, real-run
+        // shape): dead leaves inside a pin tab are
+        // NOT auto-pruned, but explicit remove-all
+        // clears them; a lone unavailable pin stays.
+        let mut app = App::default();
+        let mut pintab = TabState::new("local\u{b7}f");
+        pintab.pin = Some(config::PinnedTab {
+            machine: "local".into(), space: "main".into(),
+            address: "t1".into(), name: "f".into(),
+        });
+        pintab.split = Some(PaneTree::pair(
+            "t1", SplitDir::Vertical, "t7"));
+        pintab.selected_address = Some("t7".into());
+        app.tabs.push(pintab);
+        let mut lone = TabState::new("local\u{b7}g");
+        lone.pin = Some(config::PinnedTab {
+            machine: "local".into(), space: "main".into(),
+            address: "t6".into(), name: "g".into(),
+        });
+        lone.selected_address = Some("t6".into());
+        app.tabs.push(lone);
+        let mut snap6 = snap.clone();
+        assert!(app.prune_dead_slots(&mut snap6).is_empty(),
+            "auto-prune never touches pin tabs");
+        app.sync_unavailable_slots(&mut snap6);
+        assert!(snap6.terminals.iter().any(|t| t.address == "t7"),
+            "pin-tab dead leaf shows its slot");
+        let menu = menu_items(&config::Config::default(), &app,
+            &snap6, &LayoutState::from_cfg(&config::Config::default()));
+        let row_all = menu.iter()
+            .find(|(_, _, kind, _)| *kind == ChromeKind::RemoveAllUnavailable)
+            .expect("remove-all row for pin-tab slot");
+        assert_eq!(row_all.0, "?1 unavailable \u{b7} remove all",
+            "lone pin not counted");
+        assert_eq!(app.remove_all_unavailable_slots(&mut snap6),
+            "removed 1 unavailable slot");
+        let pintab = app.tabs.iter()
+            .find(|t| t.pin.as_ref().is_some_and(|p| p.name == "f"))
+            .unwrap();
+        assert!(pintab.split.is_none(), "pin tree collapsed");
+        assert_eq!(pintab.selected_address.as_deref(), Some("t1"),
+            "live pin pane is the survivor");
+        let lone = app.tabs.iter()
+            .find(|t| t.pin.as_ref().is_some_and(|p| p.name == "g"))
+            .unwrap();
+        assert_eq!(lone.selected_address.as_deref(), Some("t6"),
+            "lone unavailable pin stays");
+        assert_eq!(app.remove_all_unavailable_slots(&mut snap6),
             "no unavailable slots");
         // Offline / not live: nothing pruned.
         let mut app = App::default();

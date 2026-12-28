@@ -2211,7 +2211,7 @@ pub(crate) fn menu_items(
     // Remove-all unavailable (refs #754): only when
     // slots exist, right after close pane so the
     // cleanup sits beside the per-slot route. Kills
-    // nothing; pins untouched.
+    // nothing; a lone unavailable pin stays.
     {
         let slots = app.unavailable_slot_addresses(snap).len();
         if slots > 0 {
@@ -2226,7 +2226,7 @@ pub(crate) fn menu_items(
                 at,
                 (
                     format!("?{slots} unavailable \u{b7} remove all"),
-                    "kills nothing \u{b7} pins stay".into(),
+                    "kills nothing \u{b7} lone pin stays".into(),
                     ChromeKind::RemoveAllUnavailable,
                     true,
                 ),
