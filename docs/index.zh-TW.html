@@ -214,6 +214,7 @@ mkdir -p herdr-rtui-dev &amp;&amp; tar xzf herdr-rtui-dev.tar.gz -C herdr-rtui-d
       <li>在 legacy stacked tab（stack flag + plain split tree）旁／下方分割不再因 raw leaf rect 太小而拒絕「pane too small」：split 幾何／放置前先遷移成 root stack node，由可見 pane 決定（refs #723）。</li>
       <li>Windows dev build 恢復可編譯：tab-share local-socket 路徑加上 unix gate 與誠實的 non-unix 錯誤，解除 pr753 dev stamp 阻塞（refs #723）。</li>
       <li>移除重疊 merge 後重複的 Windows tab-share stub，恢復 dev release build（refs #723）。</li>
+      <li>Windows guest-token entropy 改用 OS CSPRNG（RtlGenRandom），修復阻塞 dev stamp 的 Windows test 失敗（refs #723）。</li>
       <li>Pane 縮小/split 時，寬字元（CJK）落在新的最後一欄不再 panic（refs #727）：resize 前先清除 normal 與 alternate 兩個 grid 中卡住的字元，之後的 erase/delete/overwrite 不會索引超出該列。Split 無法放置新 pane 時，狀態列會明說，不再默默單獨顯示。UNVERIFIED：Windows 實機重測。</li>
       <li>Focused pane 不再把 tmux/screen window-title 的 payload（<code>ESC k … ESC \</code>）印成文字（refs #729）：會發出此序列的 prompt（例如 tmux 下的 Cloud Shell）曾在 <code>$ </code> 後多出一段碎片並讓輸入位置偏移。Attach grid 現在會剝除此序列，包含跨 chunk 與過長 title；即使 herdr-core 未修或為 stock 版，focused pane 也保持乾淨。UNVERIFIED：Google Cloud Shell 實機重測；non-selected pane 經 <code>terminal.read</code> 呈現，需要 herdr-core 的修復。</li>
       <li>Dev build stamp 不再於 squash title 以 <code>(refs #issue)</code> 結尾、缺少 <code>(#PR)</code> 時退回 <code>pr0</code>：release workflow 改由 HEAD commit 解析 PR，直接 commit 則 stamp <code>g&lt;shortsha&gt;</code>（refs #751）。UNVERIFIED: merge 後第一個真實 dev stamp。</li>
