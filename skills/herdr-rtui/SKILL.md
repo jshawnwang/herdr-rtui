@@ -200,7 +200,7 @@ says otherwise — `docs/compat-test-report.md`, user guide):
 | Feature | upstream (herdr-app / hc) | rtui (ours) |
 |---|---|---|
 | Config/keys/themes | shared `settings.json`/`keys.json`/themes/layouts/mods format + settings mod (herdr-app GUI UNVERIFIED); font/sounds/zoom/telemetry keys have no cell equivalent (reported, not applied) | same format + rtui-extension keys (gate-checked list below), ASCII icon/motion escape hatches, `/config` Settings\|Keys hub (#636) |
-| JS mods | gpui-style mods, `main.js`; gallery `yes*` = code-compatible, GUI UNVERIFIED | `mod.js` (rename to install upstream) + host extensions: pinned/dir/project mods (project `"primary": true` chooses the badge, #598), `herdr.bundle`, canvas/`svg()`/inline image regions, `flowchart()` cell node (#690) |
+| JS mods | gpui-style mods, `main.js`; gallery `yes*` = code-compatible, GUI UNVERIFIED | `mod.js` (rename to install upstream) + host extensions: pinned/dir/project mods (project `"primary": true` chooses the badge, #598), `herdr.bundle`, `herdr.username()` (#766), canvas/`svg()`/inline image regions, `flowchart()` cell node (#690) |
 | Input | prefix + hotkeys, `layout.switch` | modal TYPE/COMMAND/HANDOVER, `?ask`/`@`, `/commands`, Smart Esc, Alt layers; no equivalent in in-repo upstream docs (GUI UNVERIFIED) |
 | Layout | layout presets + switch | tab = pin + flagged layout (#631), active-tab restore (#639), pin-leave lands owning tab/main (#642), space = machine + repo, partial/multi-stack tree node (#723), space stack, bookmarks, split follows visible pane, main anchor unremovable/unrenamable, mod addressed close/select/pin resolves owning tab, stack persisted per layout/flagged tab (main session-only) + restart last active, inactive close keeps place, move/drag pin-safe, space-stack exit uniform across tab/Alt/prefix/menu/mod paths, tab-bar `+N` overflow + ≡ menu tab rows, split divider mouse resize, provably-dead auto-prune main/ordinary + remove-all unavailable (#630/#640/#641/#643/#644/#645/#646/#300/#754) |
 | Mouse | mod `.hover()`/`.cursor_pointer()` APIs (compat report) | clickable chrome, X-style hover/halo/tooltip, host button hover/pressed/active by default, bracket-free plain clickable words (#742) |
@@ -468,7 +468,13 @@ upstream-shaped (#353): argv only, real env, resolves
 `{code,stdout,stderr,truncated}`, 8 MiB/stream, timeout
 30 s default/600 s cap, max 4 concurrent, `options.on`
 rejected (#71), demo/check/snapshot reject and never spawn;
-installed mods are trusted code. `herdr.notify({title,body})` queues gesture-free, status +
+installed mods are trusted code. `herdr.username()` is an
+rtui extension (refs #766; upstream `api/herdr.d.ts` has
+`home()` only): bare OS account name from the OS account
+database, never `$USER`/`%USERNAME%` env, no Windows
+`DOMAIN\` prefix; real in live/demo/`--check`/`--snapshot`/
+headless `--run-mod`, `""` when unknown.
+`herdr.notify({title,body})` queues gesture-free, status +
 bell/OSC 9, rate-limited. Unsupported host APIs (`run`,
 file IO/pickers, `watchFolder`, `terminalRows`,
 `child_process`) throw clearly.
