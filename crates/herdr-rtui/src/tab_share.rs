@@ -3802,6 +3802,7 @@ mod host_flow_tests {
         assert!(private.validate().is_err());
     }
 
+    #[cfg(unix)]
     #[test]
     fn host_share_tab_no_daemon_honest_735() {
         let dir = std::env::temp_dir().join(format!("tabshare-host-{}", std::process::id()));
