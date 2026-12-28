@@ -3696,6 +3696,7 @@ pub fn descriptor_for_tab(
 
 /// Owner-client: create share + mint local invite via the
 /// daemon owner socket. Honest error when daemon absent.
+#[cfg(unix)]
 pub fn host_share_tab(
     descriptor: &TabDescriptor,
     session: Option<&str>,
@@ -3752,6 +3753,15 @@ pub fn host_share_tab(
     Ok((invite, qr))
 }
 
+#[cfg(not(unix))]
+pub fn host_share_tab(
+    _descriptor: &TabDescriptor,
+    _session: Option<&str>,
+    _guest_label: &str,
+) -> Result<(String, Vec<String>), String> {
+    Err("tab share: Unix only in this slice (Windows UNVERIFIED)".into())
+}
+
 #[cfg(test)]
 mod host_flow_tests {
     use super::*;
@@ -3802,6 +3812,9 @@ mod host_flow_tests {
             false,
         );
         let err = host_share_tab(&d, Some("no-daemon-735"), "guest").unwrap_err();
-        assert!(err.contains("--tab-share-daemon"), "{err}");
+        assert!(
+            err.contains("--tab-share-daemon") || err.contains("Unix only"),
+            "{err}"
+        );
     }
 }
