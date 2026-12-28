@@ -8,9 +8,12 @@ name: release
 #   PR #111 merged -> 0.2.10-pr111-12122229; semver: a
 #   prerelease of the NEXT patch sorts after 0.2.9 and
 #   before 0.2.10, whereas 0.2.9-pr111-... would sort
-#   before the already-released 0.2.9. PR number from the squash-merge
-#   subject "(#111)" / merge commit, pr0 when none is found,
-#   or the pr_number input on a manual run), and
+#   before the already-released 0.2.9. PR number resolved from
+#   the HEAD commit via the GitHub API (refs #751; the squash
+#   subject alone is not trusted — a title ending "(refs #742)"
+#   names the issue, not the PR), g<shortsha> when no PR is
+#   associated (direct commit), never pr0; the pr_number input
+#   overrides on a manual run), and
 #   publishes it to the rolling `dev` prerelease (fixed tag +
 #   fixed asset name, replaced each merge) so it downloads
 #   anonymously with wget — Actions artifacts need a signed-in
@@ -64,6 +67,11 @@ concurrency:
 jobs:
   setup:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # Minimum extra permission for the commit->PRs lookup
+      # that stamps the dev version (refs #751).
+      pull-requests: read
     outputs:
       full: ${{ steps.plan.outputs.full }}
       version: ${{ steps.plan.outputs.version }}
@@ -83,6 +91,8 @@ jobs:
           INPUT_PR: ${{ inputs.pr_number }}
           REF_NAME: ${{ github.ref_name }}
           REF_TYPE: ${{ github.ref_type }}
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
           if { [ "$EVENT" = "push" ] && [ "$REF_TYPE" = "tag" ]; } || [ "$INPUT_FULL" = "true" ]; then
@@ -127,27 +137,34 @@ jobs:
             patch=$((10#$patch + 1))
             base="$((10#$major)).$((10#$minor)).${patch}"
             stamp="$(TZ=Asia/Taipei date +%m%d%H%M)"
-            # PR number for traceability: manual override, else
-            # the squash-merge subject "... (#111)" (last, at
-            # end) or a merge commit "Merge pull request #111".
-            # Issue refs in the body never count. No PR found
-            # (direct commit) -> pr0, never a guessed number.
-            pr="${INPUT_PR:-}"
-            case "$pr" in
-              ''|*[!0-9]*)
-                if [ -n "$pr" ]; then
-                  echo "::error::pr_number must be numeric, got: $pr"
-                  exit 1
-                fi
-                subject="$(git log -1 --format=%s 2>/dev/null || true)"
-                pr="$(printf '%s' "$subject" | sed -nE 's/.*\(#([0-9]+)\)[[:space:]]*$/\1/p')"
-                if [ -z "$pr" ]; then
-                  pr="$(printf '%s' "$subject" | sed -nE 's/^Merge pull request #([0-9]+).*/\1/p')"
-                fi
-                ;;
-            esac
-            pr="${pr:-0}"
-            version="${base}-pr${pr}-${stamp}"
+            # PR number for traceability (refs #751): manual
+            # override wins; else resolve the PR associated
+            # with the HEAD commit via the API — trusting the
+            # subject alone stamped pr0 whenever a squash title
+            # ended "(refs #issue)" with no "(#PR)" suffix, and
+            # the issue number must never be stamped as the PR.
+            # Prefer a merged PR if several are associated.
+            # Lookup failure is not fatal: dev-stamp.sh falls
+            # back to a trailing "(#PR)" / merge-commit subject,
+            # then g<shortsha> for a direct commit. Never pr0.
+            associated=""
+            if [ -z "${INPUT_PR:-}" ]; then
+              associated="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${HEAD_SHA}/pulls" \
+                --jq '([.[] | select(.merged_at != null)] + .)[0].number // empty' \
+                2>/dev/null || true)"
+              case "$associated" in
+                ''|*[!0-9]*)
+                  echo "::warning::commit->PR lookup for ${HEAD_SHA} gave '${associated}'; falling back to subject / g<shortsha> stamp"
+                  associated=""
+                  ;;
+              esac
+            fi
+            subject="$(git log -1 --format=%s 2>/dev/null || true)"
+            version="$(sh scripts/dev-stamp.sh \
+              --base "$base" --stamp "$stamp" \
+              --subject "$subject" --sha "$HEAD_SHA" \
+              --associated-pr "$associated" \
+              --override "${INPUT_PR:-}")"
             tag="v${version}"
           fi
           if [ "$full" = "true" ]; then
