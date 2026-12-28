@@ -819,7 +819,7 @@ fn fill_entropy(buf: &mut [u8; 32]) -> Result<(), ShareError> {
     // CSPRNG, no extra dependency (refs #723).
     #[link(name = "advapi32")]
     extern "system" {
-        fn SystemFunction036(buf: *mut u8, len: u32) -> i32;
+        fn SystemFunction036(buf: *mut u8, len: u32) -> u8;
     }
     let ok = unsafe { SystemFunction036(buf.as_mut_ptr(), buf.len() as u32) };
     if ok != 0 { Ok(()) } else { Err(ShareError::EntropyUnavailable) }
@@ -1152,7 +1152,7 @@ mod tests {
         assert!(ShareStore::check_hello_version(99).is_err());
     }
 
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     #[test]
     fn minted_tokens_are_random_and_hash_only_735() {
         let mut store = ShareStore::new();
