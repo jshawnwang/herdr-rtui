@@ -7,8 +7,10 @@ Exit 0 = all pass. Isolated HOME/session; real hc + sh.
 
 Three shells seed in one space; the third is killed in hc
 before rtui starts, while persisted layout tabs still
-reference it — rtui restores it as an honest `unavailable`
-slot row under the space, outside the active work tab's
+reference it — the flagged layout keeps it as an honest
+`unavailable` slot row grouped under that layout (refs
+#754: main/ordinary leaves auto-prune, flagged keep), outside
+the active work tab's
 tree, with another tab open (the reported trap state).
 Phase 1 closes it via the sidebar row `x` (selected row,
 right edge). Phase 2 re-seeds and closes via `prefix+x`.
@@ -127,7 +129,7 @@ def seed_settings():
             {"name": "shared", "selected": live[1], "stack": False,
              "split": {"row": [[0.5, {"leaf": live[1]}],
                                 [0.5, {"leaf": dead}]]},
-             "pin": None, "flagged": False},
+             "pin": None, "flagged": True},
         ],
     }
     (RTUI_HOME / "settings.json").write_text(json.dumps(settings))
@@ -197,9 +199,9 @@ def run_phase(label, close):
           "unavailable" in text)
     check(f"{label}: work tab 2p", "2p" in text)
     # Select the slot row: sidebar rows machine/alpha/
-    # a1/a2/main/slot at y=1..6 (0-based), click (5,6).
-    # The synthesized slot groups under main, as in the
-    # reported photo.
+    # a1/a2/shared/slot at y=1..6 (0-based), click (5,6).
+    # The synthesized slot groups under its owning
+    # flagged layout (refs #754), not fake main.
     def click(x, y):
         send(f"\x1b[<0;{x + 1};{y + 1}M".encode(), 0.4)
         send(f"\x1b[<0;{x + 1};{y + 1}m".encode(), 0.6)
