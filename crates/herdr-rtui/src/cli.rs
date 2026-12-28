@@ -125,6 +125,29 @@ RUN:
                     $XDG_RUNTIME_DIR/herdr-rtui/<session>.sock,
                     else ${XDG_STATE_HOME:-~/.local/state}/
                     herdr-rtui/<session>.sock; 0600)
+  --tab-share-daemon
+                    serve layout tab sharing (refs #735):
+                    owner + guest sockets beside the
+                    headless socket, pane text from hc
+                    terminal.read. Viewer guests only;
+                    local endpoint (LAN/tailnet invite
+                    later, never public by default)
+  --join-tab <token>
+                    join a shared layout tab as Viewer
+                    with a guest token and print its
+                    snapshot (local guest socket);
+                    add --watch for the live guest view
+                    (q quits, mouse points, typing is
+                    never sent to host panes)
+  --tab-share-listen <addr>
+                    with --tab-share-daemon: also serve
+                    LAN/tailnet guests over TLS on this
+                    private address (never public)
+  --join-tab-file <path>
+                    join from an invite/token file
+                    (token off argv; preferred)
+  --join-tab-env <var>
+                    join from an invite/token env var
 
 MODS:
   --install-mod <path|name>
@@ -447,6 +470,12 @@ pub(crate) struct Args {
     pub(crate) headless: bool,
     /// --headless-socket `<path>`: headless socket override.
     pub(crate) headless_socket: Option<PathBuf>,
+    /// --tab-share-daemon (refs #735).
+    pub(crate) tab_share_daemon: bool,
+    pub(crate) tab_share_listen: Option<std::net::SocketAddr>,
+    /// --join-tab `<token>` (refs #735).
+    pub(crate) join_tab: Option<String>,
+    pub(crate) join_tab_watch: bool,
     pub(crate) report_issue: bool,
     /// --join `<invite>`: start in guest view (refs #472).
     pub(crate) join_invite: Option<String>,
@@ -816,6 +845,10 @@ pub(crate) fn parse_args() -> Result<Option<Args>, String> {
         snapshot: false,
         headless: false,
         headless_socket: None,
+        tab_share_daemon: false,
+        tab_share_listen: None,
+        join_tab: None,
+        join_tab_watch: false,
         report_issue: false,
         join_invite: None,
         install_mod: None,
@@ -890,6 +923,40 @@ pub(crate) fn parse_args() -> Result<Option<Args>, String> {
             "--force" => a.force = true,
             "--dry-run" => a.dry_run = true,
             "--demo" => a.demo = true,
+            "--tab-share-daemon" => a.tab_share_daemon = true,
+            "--tab-share-listen" => {
+                let addr = it.next().ok_or("--tab-share-listen needs host:port")?;
+                a.tab_share_listen = Some(
+                    addr.parse()
+                        .map_err(|_| format!("--tab-share-listen {addr}: not host:port"))?,
+                );
+            }
+            "--join-tab" => {
+                a.join_tab = Some(
+                    it.next()
+                        .ok_or("--join-tab needs a guest token")?
+                        .to_string(),
+                );
+            }
+            "--watch" => a.join_tab_watch = true,
+            "--join-tab-file" => {
+                let path = it.next().ok_or("--join-tab-file needs a path")?;
+                a.join_tab = Some(
+                    std::fs::read_to_string(&path)
+                        .map_err(|e| format!("--join-tab-file {path}: {e}"))?
+                        .trim()
+                        .to_string(),
+                );
+            }
+            "--join-tab-env" => {
+                let var = it.next().ok_or("--join-tab-env needs a variable name")?;
+                a.join_tab = Some(
+                    std::env::var(&var)
+                        .map_err(|_| format!("--join-tab-env {var}: not set"))?
+                        .trim()
+                        .to_string(),
+                );
+            }
             "--join" => {
                 a.join_invite = Some(it.next().ok_or("--join needs a share invite")?);
             }
@@ -1270,7 +1337,7 @@ pub(crate) fn debug_cmd(args: &Args) -> Result<(), String> {
         "HERDR_RTUI_HOME",
         "HERDR_APP_HOME",
     ] {
-        match std::env::var(var) {
+        match std::env::var(&var) {
             Ok(v) if !v.is_empty() => {
                 let _ = writeln!(out, "  {var}={v}");
             }

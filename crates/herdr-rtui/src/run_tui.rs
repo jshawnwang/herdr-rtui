@@ -1392,6 +1392,59 @@ pub(crate) fn run_tui(mut args: Args) -> Result<(), String> {
                             );
                         }
                     }
+                    ChromeKind::ShareTab => {
+                        app.menu = None;
+                        let tab = &app.tabs[app.active_tab];
+                        if is_main_anchor(tab) {
+                            last_action = Some(
+                                "share tab: main follows the sidebar — flag/copy it to a named tab first".into(),
+                            );
+                        } else {
+                            let tree = tab.split.clone().or_else(|| {
+                                tab.selected_address
+                                    .clone()
+                                    .map(|a| crate::layout::PaneTree::leaf(&a))
+                            });
+                            match tree {
+                                None => {
+                                    last_action =
+                                        Some("share tab: no pane in this tab".into());
+                                }
+                                Some(tree) => {
+                                    let descriptor = crate::tab_share::descriptor_for_tab(
+                                        &format!("tab-{}", app.active_tab),
+                                        &tab.name,
+                                        tree,
+                                        tab.float.as_ref().map(|f| f.address.clone()),
+                                        None,
+                                        false,
+                                    );
+                                    match crate::tab_share::host_share_tab(
+                                        &descriptor,
+                                        args.cfg.session.as_deref(),
+                                        "guest",
+                                    ) {
+                                        Ok((invite, qr)) => {
+                                            app.sharing.dialog =
+                                                Some(sharing::Dialog::Created {
+                                                    invite,
+                                                    qr,
+                                                    summary: format!(
+                                                        "tab {} · viewer · 1h · dock mod not included",
+                                                        descriptor.name
+                                                    ),
+                                                    scroll: 0,
+                                                });
+                                            last_action = Some(
+                                                "share tab: invite shown once — c copies, Esc closes".into(),
+                                            );
+                                        }
+                                        Err(e) => last_action = Some(e),
+                                    }
+                                }
+                            }
+                        }
+                    }
                     ChromeKind::JoinShare => {
                         app.menu = None;
                         app.sharing.dialog = Some(sharing::Dialog::Join {

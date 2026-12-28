@@ -183,6 +183,8 @@ mod pane_io;
 mod picker;
 mod run_tui;
 mod sharing;
+// Layout tab sharing daemon share state (refs #735).
+mod tab_share;
 mod sidebar;
 mod space;
 mod status;
@@ -240,6 +242,16 @@ fn main() {
             || !args.pinned_cli.is_empty())
     {
         Err("--headless cannot combine with --demo/--check/--snapshot/--debug/--report-issue/--install-mod/--list-mods/--run-mod/--join/--x-window/--mod/--pinned-mod".to_string())
+    } else if args.tab_share_daemon && args.join_tab.is_some() {
+        Err("--tab-share-daemon cannot combine with --join-tab".to_string())
+    } else if args.tab_share_daemon {
+        tab_share::run_daemon(&args.cfg.session, args.cfg.socket.clone(), args.tab_share_listen)
+    } else if let Some(token) = &args.join_tab {
+        if args.join_tab_watch {
+            tab_share::join_tab_watch(&args.cfg.session, token)
+        } else {
+            tab_share::join_tab_print(&args.cfg.session, token)
+        }
     } else if args.headless {
         headless::run(headless::HeadlessOpts {
             socket: args.headless_socket.clone(),
