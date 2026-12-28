@@ -8,11 +8,11 @@ Exit 0 = all pass. Isolated HOME/session; real hc + sh.
 Two live shells and two panes killed in hc before rtui
 starts. Persisted layouts reference the dead panes from an
 ordinary tab (both), a flagged layout (one), and a pin
-(the other). Startup must auto-prune the ordinary leaves
-(status `pruned 2 unavailable`, persisted layout clean),
-keep the flagged slot grouped under its layout and the
-unavailable pin, then the menu `?1 unavailable · remove
-all` row clears the flagged slot in one action.
+tab's tree (the other). Startup must auto-prune the
+ordinary leaves (status `pruned 2 unavailable`, persisted
+layout clean) and keep the flagged + pin-tab slots, then
+the menu `?2 unavailable · remove all` row clears both
+in one explicit action; the pin tab and live panes stay.
 """
 import fcntl
 import json
@@ -125,10 +125,13 @@ settings = {
          "split": {"row": [[0.5, {"leaf": live[1]}],
                             [0.5, {"leaf": dead[0]}]]},
          "pin": None, "flagged": True},
-    ],
-    "pinned_tabs": [
-        {"machine": "local", "space": "alpha",
-         "address": dead[1], "name": "deadpin"},
+        {"name": "local\u00b7deadpin", "selected": dead[1],
+         "stack": False,
+         "split": {"row": [[0.5, {"leaf": live[0]}],
+                            [0.5, {"leaf": dead[1]}]]},
+         "pin": {"machine": "local", "space": "alpha",
+                 "address": live[0], "name": "deadpin"},
+         "flagged": False},
     ],
 }
 (RTUI_HOME / "settings.json").write_text(json.dumps(settings))
@@ -212,26 +215,32 @@ check("persisted ordinary clean",
       json.dumps(work))
 check("persisted flagged keeps dead leaf",
       dead[0] in json.dumps(bronco), json.dumps(bronco))
-check("pin persisted", dead[1] in json.dumps(saved().get("pinned_tabs", [])))
+pinrow = next((r for r in rows if r.get("pin")), {})
+check("pin tab tree keeps dead leaf before remove-all",
+      dead[1] in json.dumps(pinrow), json.dumps(pinrow))
 
 # Menu remove-all: prefix+= opens the menu; the row sits
 # after close pane (19 j presses with 4 tab rows).
 send(b"\x02=", 0.8)
 text = frame_wait(lambda t: "remove all" in t)
-check("menu shows ?1 unavailable remove all",
-      "?1 unavailable" in text and "remove all" in text, text[-600:])
+check("menu shows ?2 unavailable remove all",
+      "?2 unavailable" in text and "remove all" in text, text[-600:])
 send(b"j" * 19, 0.5)
 send(b"\r", 0.9)
-text = frame_wait(lambda t: "removed 1 unavailable slot" in t)
-check("status says removed 1", "removed 1 unavailable slot" in text,
+text = frame_wait(lambda t: "removed 2 unavailable slots" in t)
+check("status says removed 2", "removed 2 unavailable slots" in text,
       text[-400:])
 rows = wait_for(lambda: [r for r in saved().get("layout_tabs", [])
                          if r.get("name") == "bronco"
                          and dead[0] not in json.dumps(r)] or None) or []
 check("flagged tree clean after remove-all", bool(rows),
       json.dumps(saved().get("layout_tabs", [])))
-check("pin still persisted after remove-all",
-      dead[1] in json.dumps(saved().get("pinned_tabs", [])))
+rows = wait_for(lambda: [r for r in saved().get("layout_tabs", [])
+                         if r.get("pin")
+                         and dead[1] not in json.dumps(r)] or None) or []
+check("pin tab tree clean after remove-all, pin stays",
+      bool(rows) and live[0] in json.dumps(rows),
+      json.dumps(saved().get("layout_tabs", [])))
 alive = {term_id(t) for t in terminals()}
 check("live panes untouched in hc", all(a in alive for a in live),
       f"alive={sorted(alive)}")
