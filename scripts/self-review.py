@@ -302,18 +302,26 @@ def check_demo_labelled(binary, outdir):
     # NEXT patch (<next-patch>-pr<PR>-<MMDDHHMM>, e.g. last
     # release 0.2.9 -> 0.2.10-pr111-12122229): semver sorts
     # 0.2.9-pr... BEFORE released 0.2.9, so stamping the
-    # released base is wrong. PR derived from the merge
-    # commit, pr0 fallback, never the old bare timestamp.
+    # released base is wrong. PR resolved from the HEAD commit
+    # via the API (refs #751), g<shortsha> for a direct commit,
+    # never pr0 and never the issue number as the PR.
     release_yml = read(".github/workflows/release.yml")
-    if 'version="${base}-pr${pr}-${stamp}"' in release_yml \
-            and 'patch=$((10#$patch + 1))' in release_yml \
-            and "Merge pull request" in release_yml \
-            and 'pr="${pr:-0}"' in release_yml:
+    stamp_rc, stamp_out, stamp_err = run(
+        ["sh", "scripts/test-dev-stamp.sh"])
+    if 'patch=$((10#$patch + 1))' in release_yml \
+            and "commits/${HEAD_SHA}/pulls" in release_yml \
+            and "pull-requests: read" in release_yml \
+            and "scripts/dev-stamp.sh" in release_yml \
+            and 'pr="${pr:-0}"' not in release_yml \
+            and stamp_rc == 0:
         report("PASS", "dev/version-pr",
-               "dev version = next-patch prerelease, pr<PR> before timestamp")
+               "dev version = next-patch prerelease, PR from commit "
+               "lookup, g<shortsha> direct, never pr0 "
+               f"({stamp_out.strip().splitlines()[-1] if stamp_out.strip() else 'stamp cases pass'})")
     else:
         report("FAIL", "dev/version-pr",
-               "release.yml dev version lost next-patch/pr<PR> stamp")
+               "release.yml/dev-stamp.sh lost next-patch pr<PR>/"
+               f"g<shortsha> stamp (test rc={stamp_rc} {stamp_err.strip()})")
 
     # No dev Android (refs #415): APK builds only on v* tags +
     # manual dispatch; dev musl (x86_64 + aarch64) unchanged.
