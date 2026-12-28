@@ -4244,6 +4244,47 @@
         // No pane area (mod fills main).
         let msg = split_refusal(&app, "t4", SplitDir::Vertical, None, true, "Ctrl+B").unwrap();
         assert!(msg.contains("no terminal pane area"), "{msg}");
+        // Legacy stack flag + plain Column-10 tree
+        // (refs #723): renders as one stack block, so
+        // split beside AND below at 100x30 must not
+        // refuse on tiny raw leaf rects.
+        let legacy = PaneTree::Column((1..=10)
+            .map(|i| (0.1, PaneTree::leaf(&format!("t{i}")))).collect());
+        let mut app = App {
+            selected: 9,
+            focus_pane: FocusPane::Pane,
+            split: Some(legacy),
+            stack: true,
+            ..Default::default()
+        };
+        let big = ratatui::layout::Rect::new(0, 0, 100, 30);
+        for dir in [SplitDir::Vertical, SplitDir::Horizontal] {
+            assert_eq!(
+                split_refusal(&app, "t10", dir, Some(big), true, "Ctrl+B"),
+                None, "legacy stacked split allowed {dir:?}");
+        }
+        // Partial stack + tiny pre-existing column
+        // leaves elsewhere: splitting the huge visible
+        // pane still allowed both dirs (refs #723).
+        let partial = PaneTree::Row(vec![
+            (0.5, PaneTree::stack(
+                (1..=5).map(|i| format!("s{i}")).collect(), "s5").unwrap()),
+            (0.5, PaneTree::Column((1..=9)
+                .map(|i| (1.0 / 9.0, PaneTree::leaf(&format!("c{i}"))))
+                .collect())),
+        ]);
+        let app2 = App {
+            selected: 0, focus_pane: FocusPane::Pane,
+            split: Some(partial), ..Default::default()
+        };
+        for dir in [SplitDir::Vertical, SplitDir::Horizontal] {
+            assert_eq!(
+                split_refusal(&app2, "s5", dir, Some(big), true, "Ctrl+B"),
+                None, "tiny leaves elsewhere do not block {dir:?}");
+        }
+        app.normalize_legacy_stack("t10");
+        assert_eq!(app.split.as_ref().unwrap().stack_state(), StackState::All);
+        assert!(app.stack_restore.is_some(), "old tree kept for unstack");
         // Help states the tree model too.
         let cfg = config::Config::default();
         let help = help_lines(&cfg, &std::collections::BTreeMap::new()).join("\n");
