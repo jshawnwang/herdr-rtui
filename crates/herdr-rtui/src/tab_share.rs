@@ -2871,7 +2871,11 @@ impl GuestClient {
                 TabInvite::Local { .. } => unreachable!(),
             }
         } else {
+            #[cfg(not(unix))]
+            return Err("join-tab: local socket invite unsupported on this platform; use a LAN invite".into());
+            #[cfg(unix)]
             let (path, token) = resolve_join_input(session, input)?;
+            #[cfg(unix)]
             let stream = std::os::unix::net::UnixStream::connect(&path)
                 .map_err(|e| format!("join-tab: connect {}: {e}", path.display()))?;
             let read_half = stream
@@ -3694,6 +3698,14 @@ pub fn descriptor_for_tab(
     }
 }
 
+#[cfg(not(unix))]
+pub fn host_share_tab(
+    _descriptor: &TabDescriptor,
+    _session: Option<&str>,
+    _guest_label: &str,
+) -> Result<(String, Vec<String>), String> {
+    Err("tab share host unsupported on this platform yet".into())
+}
 /// Owner-client: create share + mint local invite via the
 /// daemon owner socket. Honest error when daemon absent.
 #[cfg(unix)]
@@ -3799,6 +3811,7 @@ mod host_flow_tests {
         assert!(private.validate().is_err());
     }
 
+    #[cfg(unix)]
     #[test]
     fn host_share_tab_no_daemon_honest_735() {
         let dir = std::env::temp_dir().join(format!("tabshare-host-{}", std::process::id()));
