@@ -1023,6 +1023,15 @@ pub struct HerdrData {
     /// not supply one; the binary always does ("/" fallback).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub home: String,
+    /// Bare OS account name (`herdr.username()`, rtui
+    /// extension refs #766; no upstream equivalent).
+    /// Host-supplied from the OS account database — never
+    /// $USER/%USERNAME% env — real in live, demo, --check,
+    /// snapshot and headless --run-mod alike (pure info
+    /// like `home`). Empty when the account is unknown or
+    /// a test/host did not supply one; never guessed.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub username: String,
     /// True only while `--check` loads the mod (upstream
     /// `herdr.checking()`): the mod runs for real there,
     /// `hc(args)` included, and may skip side effects.
