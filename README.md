@@ -199,7 +199,7 @@ in sync when a feature ships or changes (refs #595).
 | Feature | upstream (herdr-app / hc) | rtui (ours) |
 |---|---|---|
 | Config/keys/themes | shared `settings.json`/`keys.json`/themes/layouts/mods format + settings mod (herdr-app GUI UNVERIFIED); font/sounds/zoom/telemetry keys have no cell equivalent (reported, not applied) | same format + rtui-extension keys (listed in the guide), ASCII icon/motion escape hatches, `/config` Settings\|Keys hub: scalar keys editable live + saved, Keys effective table read-only (#636) |
-| JS mods | gpui-style mods, `main.js`; gallery `yes*` = code-compatible, GUI UNVERIFIED | `mod.js` (rename to install upstream) + host extensions: `herdr.bundle`, canvas/`svg()`/inline image regions, `flowchart()` cell node (#690), typed `herdr.hc`/`herdr.exec`/`herdr.llmComplete` |
+| JS mods | gpui-style mods, `main.js`; gallery `yes*` = code-compatible, GUI UNVERIFIED | `mod.js` (rename to install upstream) + host extensions: `herdr.bundle`, `herdr.username()` (#766), canvas/`svg()`/inline image regions, `flowchart()` cell node (#690), typed `herdr.hc`/`herdr.exec`/`herdr.llmComplete` |
 | Input | prefix + hotkeys, `layout.switch` | modal TYPE/COMMAND/HANDOVER, `?ask`/`@`, `/commands`, Smart Esc, Alt layers, per-agent `◆` colour + `◎`/`◉` reach indicator + `reach read/send` verb (#525/#526/#457/#592/#606); no equivalent in in-repo upstream docs (GUI UNVERIFIED) |
 | Layout | layout presets + switch | tab = pin + flagged layout (#631), space = machine + repo (worktree `↳` groups), partial/multi-stack layout-tree node with focused `prefix+c` + Stack all/Unstack toggle (#723), space stack, bookmarks, split follows visible pane to its tab, active-tab click/Alt+number restores its layout, leaving a pin lands on the pane's owning tab or main, main anchor unremovable/unrenamable, mod addressed close/select/pin resolves the owning tab, layout tree + expanded panes + restore tree persisted per layout/flagged tab (main session-only) + restart lands last active tab, inactive tab close keeps place, move/drag cannot break pins, space-stack exit uniform across tab/Alt/prefix/menu/mod paths, tab-bar `+N` overflow + ≡ menu tab rows, divider mouse resize incl. beside a stack, provably-dead leaves auto-pruned from main/ordinary tabs + `?N unavailable · remove all` for flagged/pin-tab slots (#723/#497/#553/#556/#630/#639/#640/#641/#642/#643/#644/#645/#646/#300/#754) |
 | Mouse | mod `.hover()`/`.cursor_pointer()` APIs (compat report) | clickable chrome, X-style hover/halo/tooltip, host button hover/pressed/active by default, bracket-free plain clickable words (#301/#486/#571/#742) |
@@ -734,7 +734,13 @@ capped at 64 KiB — see `mods/files-diff/`. Compat
 `herdr.home()` returns the user's home directory (upstream
 shape; `"/"` when none is known) — the real value in live,
 demo, `--check` and `--snapshot` alike, since it is pure
-information with no side effect.
+information with no side effect. Beside it,
+`herdr.username()` (rtui extension, refs #766; upstream
+`api/herdr.d.ts` has `home()` only) returns the bare OS
+account name from the OS account database — never
+`$USER`/`%USERNAME%` env, no Windows `DOMAIN\` prefix —
+real in live, demo, `--check`, `--snapshot` and headless
+`--run-mod` alike; `""` when the account is unknown.
 `herdr.hc(args[])` is the upstream form: it execs the
 discovered hc binary exactly like herdr-app — cwd = home,
 30 s, 8 MiB per stream (excess dropped), nonzero exit

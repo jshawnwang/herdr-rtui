@@ -110,6 +110,7 @@ pub(crate) fn herdr_data(snap: &hc::Snapshot, app: &App, args: &Args) -> HerdrDa
             .to_string_lossy()
             .into_owned(),
         home: config::user_home().to_string_lossy().into_owned(),
+        username: config::username(),
         checking: args.check,
         demo: args.demo,
         // #152: configured prefix + host help sections, so mods

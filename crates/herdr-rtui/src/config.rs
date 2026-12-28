@@ -2495,6 +2495,106 @@ pub fn user_home() -> PathBuf {
     }
 }
 
+/// Bare account name from a raw OS value (refs #766):
+/// trims whitespace/newline and strips a Windows
+/// `DOMAIN\` prefix. Unknown (`None`), empty, or a
+/// value still carrying whitespace/control characters
+/// after trimming is honest "" — never a guess.
+fn bare_username(raw: Option<&str>) -> String {
+    let Some(raw) = raw else { return String::new() };
+    let name = raw.trim().rsplit('\\').next().unwrap_or("");
+    if name.is_empty()
+        || name.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        String::new()
+    } else {
+        name.to_string()
+    }
+}
+
+/// OS account name for mods (`herdr.username()`, rtui
+/// extension refs #766; upstream herdr.d.ts has `home()`
+/// only): from the OS account database — `getpwuid_r`
+/// on the effective uid (Unix/macOS/Android), the
+/// Windows account name via `GetUserNameW` — never
+/// $USER/%USERNAME% env, which is spoofable and often
+/// inherited unchanged across sudo/shared sessions.
+/// Bare name on every platform; "" when the account
+/// cannot be resolved. Cached: herdr_data rebuilds per
+/// snapshot and NSS lookups are not free.
+pub fn username() -> String {
+    static CACHE: std::sync::OnceLock<String> =
+        std::sync::OnceLock::new();
+    CACHE.get_or_init(os_username).clone()
+}
+
+#[cfg(unix)]
+fn os_username() -> String {
+    // SAFETY: getpwuid_r writes into our pwd + buffer;
+    // pw_name is copied out before either is dropped.
+    // Buffer grows on ERANGE (large NSS records).
+    unsafe {
+        let uid = libc::geteuid();
+        let mut size = 1024usize;
+        loop {
+            let mut pwd: libc::passwd = std::mem::zeroed();
+            let mut buf = vec![0u8; size];
+            let mut result: *mut libc::passwd =
+                std::ptr::null_mut();
+            let rc = libc::getpwuid_r(
+                uid,
+                &mut pwd,
+                buf.as_mut_ptr() as *mut libc::c_char,
+                size,
+                &mut result,
+            );
+            if rc == libc::ERANGE && size < 64 * 1024 {
+                size *= 2;
+                continue;
+            }
+            if rc != 0 || result.is_null() || pwd.pw_name.is_null()
+            {
+                return String::new();
+            }
+            let name = std::ffi::CStr::from_ptr(pwd.pw_name)
+                .to_string_lossy()
+                .into_owned();
+            return bare_username(Some(&name));
+        }
+    }
+}
+
+#[cfg(windows)]
+fn os_username() -> String {
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn GetUserNameW(
+            buffer: *mut u16,
+            size: *mut u32,
+        ) -> i32;
+    }
+    // SAFETY: GetUserNameW writes at most `size` UTF-16
+    // units into our buffer and reports the count
+    // including the NUL terminator on success.
+    unsafe {
+        let mut buf = [0u16; 256];
+        let mut size = buf.len() as u32;
+        if GetUserNameW(buf.as_mut_ptr(), &mut size) == 0
+            || size == 0
+        {
+            return String::new();
+        }
+        let name =
+            String::from_utf16_lossy(&buf[..(size - 1) as usize]);
+        bare_username(Some(&name))
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
+fn os_username() -> String {
+    String::new()
+}
+
 fn config_base_from(get: &dyn Fn(&str) -> Option<String>) -> PathBuf {
     if let Some(p) = env_path_from(get, "XDG_CONFIG_HOME") {
         return p;
@@ -8086,6 +8186,24 @@ mod tests {
     // absolute on Windows (no drive prefix), so env_path_from
     // correctly ignores them there (#187). Windows home comes
     // from %USERPROFILE% instead.
+    #[test]
+    fn bare_username_strips_domain_and_rejects_unknown() {
+        // refs #766: pure function, so the Windows shape
+        // is tested on Linux CI too. Fake names only.
+        assert_eq!(bare_username(None), "");
+        assert_eq!(bare_username(Some("")), "");
+        assert_eq!(bare_username(Some("  \n")), "");
+        assert_eq!(bare_username(Some("alice")), "alice");
+        assert_eq!(bare_username(Some(" alice\n")), "alice");
+        assert_eq!(bare_username(Some("DOMAIN\\alice")), "alice");
+        assert_eq!(
+            bare_username(Some("DOMAIN\\alice\r\n")),
+            "alice"
+        );
+        assert_eq!(bare_username(Some("DOMAIN\\")), "");
+        assert_eq!(bare_username(Some("al ice")), "");
+    }
+
     #[cfg(unix)]
     #[test]
     fn termux_paths_from_prefix_and_home() {
