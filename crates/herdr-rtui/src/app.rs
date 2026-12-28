@@ -3759,7 +3759,7 @@ impl App {
         }
         let prunable = |tab: &TabState| tab.pin.is_none() && !tab.flagged;
         let mut candidates: Vec<String> = Vec::new();
-        let mut push = |addr: &str, out: &mut Vec<String>| {
+        let push = |addr: &str, out: &mut Vec<String>| {
             if !out.iter().any(|a| a == addr) {
                 out.push(addr.to_string());
             }
@@ -3934,7 +3934,7 @@ impl App {
         snap: &hc::Snapshot,
     ) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
-        let mut consider = |addr: &str, out: &mut Vec<String>| {
+        let consider = |addr: &str, out: &mut Vec<String>| {
             if !addr.trim().is_empty()
                 && !hc::is_pending_address(addr)
                 && !snap.terminals.iter().any(|t| {
