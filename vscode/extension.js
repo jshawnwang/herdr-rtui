@@ -1020,6 +1020,7 @@ function renderPanel(entry, panel, opts) {
     entry.panelHtmlRefusal = opts.panelHtmlRefusal || null;
   }
   const key = JSON.stringify(panel);
+  entry.lastPanel = panel;
   const ph = entry.panelHtml;
   const refusals = ph ? validatePanelHtml(ph.html) : [];
   if (ph && !refusals.length) {
@@ -1088,6 +1089,15 @@ async function showPanel(client, mod) {
     panelViews.set(viewKey, entry);
     webviewPanel.onDidDispose(() => panelViews.delete(viewKey));
     webviewPanel.webview.onDidReceiveMessage(async (msg) => {
+      if (msg && msg.type === 'panel-ready') {
+        // Host page loaded after the open-time snapshot
+        // post (dropped pre-load): push the latest tree.
+        if (entry.lastPanel) {
+          webviewPanel.webview.postMessage(
+            { type: 'snapshot', panel: entry.lastPanel });
+        }
+        return;
+      }
       if (!msg || !msg.id
         || (msg.type !== 'panel-action' && msg.type !== 'panel-input')) return;
       try {

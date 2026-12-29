@@ -105,13 +105,24 @@ function buildPanelHostHtml(panelHtml, sdkSource, nonce,
     + 'if(window.__herdrPost)window.__herdrPost(out);'
     + 'else if(window.__vscode)window.__vscode.postMessage(out);'
     + '});'
-    + 'window.__herdrSnapshot=pushSnapshot;';
+    + 'window.__herdrSnapshot=pushSnapshot;'
+    + 'if(vscodeApi)vscodeApi.postMessage({type:"panel-ready"});';
+  // Outer CSP must allow inline script/style: a srcdoc
+  // iframe inherits the embedder CSP on top of its own
+  // meta CSP, and author inline script/style is the
+  // panel.html feature (a nonce here blocks it — found
+  // in code-server, refs #770). Confinement is the
+  // sandbox (opaque origin) + inner default-src 'none';
+  // host-page markup is ours with author html escaped
+  // into the srcdoc attribute. `nonce` kept in the
+  // signature for callers; no longer emitted.
+  void nonce;
   return '<!DOCTYPE html><html><head><meta charset="utf-8">'
     + '<meta http-equiv="Content-Security-Policy" content="'
     + "default-src 'none'; frame-src 'self' data:; "
-    + "script-src 'nonce-" + nonce + "'; "
-    + "style-src 'nonce-" + nonce + "'\">"
-    + '<style nonce="' + nonce + '">'
+    + "script-src 'unsafe-inline'; "
+    + "style-src 'unsafe-inline'\">"
+    + '<style>'
     + 'html,body{margin:0;height:100%}'
     + 'body{display:flex;flex-direction:column}'
     + '.label{padding:6px 12px;opacity:.75;font-family:system-ui,sans-serif;font-size:12px}'
@@ -121,7 +132,7 @@ function buildPanelHostHtml(panelHtml, sdkSource, nonce,
       ? '<div class="label">' + escapeHtml(label) + '</div>' : '')
     + '<iframe id="panel" sandbox="allow-scripts" srcdoc="'
     + escapeHtml(inner) + '"></iframe>'
-    + '<script nonce="' + nonce + '">' + bridge
+    + '<script>' + bridge
     + '<\/script></body></html>';
 }
 
