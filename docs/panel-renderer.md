@@ -52,9 +52,26 @@ author maintains `panel.html`; hr maintains the host
   **Partial (webview-only, no declarative fallback)**, never
   universal Full.
 
-The host/SDK above are implemented; auto-serving `panel.html`
-from a mod package (loader wiring) is not yet wired, so a
-shipped `panel.html` is not picked up automatically today.
+Auto-serving (refs #770): the headless backend resolves the
+declaration beside the mod entry — sidecar
+`herdr.universal.json` wins, then a mod.json `universal`
+object, then the legacy mod.json `"panel": "panel.html"`
+string — and carries it once on the `mod panel` reply as
+`panel_html: {html, label, hash}` (sha256 hex), or
+`panel_html: null` plus a named `panel_html_refusal`
+(missing / oversize / escape / invalid declaration) so the
+frontend falls back to the declarative tree with the
+refusal shown, never blank. The path must stay inside the
+mod dir (canonicalize + prefix check; a symlink escape
+refuses), html is capped at 256 KiB with FIFO-safe capped
+reads, and project mods serve nothing until trusted.
+`panel.changed` stays snapshot-only: the extension pushes
+snapshots into the iframe via webview `postMessage`
+without rebuilding the host html (rebuild only when the
+html hash or dispatchable-id set changes), so panel
+state/focus survive ticks. A Partial (webview-only) label
+is shown in the panel when there is no declarative
+fallback.
 
 ## Multi-client rule
 
@@ -65,4 +82,4 @@ named read-only refusal naming the writer. Replies carry
 `writer` / `writer_owner`. The lease releases on disconnect.
 All frontends still receive `panel.changed` broadcasts.
 
-UNVERIFIED: upstream mod.json parser strictness, real browser / VS Code GUI rendering, Android WebView, panel.html auto-serving/loader wiring, live multi-client session, run/exec partial policy, live hc, gesture/action/input paths, upstream shipped corpus, canvas live frame under load, live pty input/stream (read-only snapshot only).
+UNVERIFIED: upstream mod.json parser strictness, real browser / VS Code GUI rendering, Android WebView, herdr-app GUI panel.html, live multi-client session, run/exec partial policy, live hc, gesture/action/input paths, upstream shipped corpus, canvas live frame under load, live pty input/stream (read-only snapshot only).

@@ -637,9 +637,9 @@ Caps：rows 200、text 500 chars、input 4096 chars、group depth 4、image 2621
 | `text` | kind, text, bold?, dim? |
 | `unsupported` | kind, node, text, note |
 
-Verb：`mod` open / panel / panel-action（`button` id）/ panel-input（`input` id + `value`）；event：`panel.changed`、`snapshot.invalidated`、`notify`。未知 kind/id 一律 explicit error 或 unsupported row，絕不 silent no-op。`panel.html` escape hatch 的 host/SDK 已實作（auto-serving/loader wiring 尚未接上）；它必須有本詞彙的 declarative fallback，否則誠實標 Partial/webview-only；它本身不升級 verdict。
+Verb：`mod` open / panel / panel-action（`button` id）/ panel-input（`input` id + `value`）；event：`panel.changed`、`snapshot.invalidated`、`notify`。未知 kind/id 一律 explicit error 或 unsupported row，絕不 silent no-op。`panel.html` escape hatch 的 host/SDK 已實作，backend auto-serving 已接上（refs #770）；它必須有本詞彙的 declarative fallback，否則誠實標 Partial/webview-only；它本身不升級 verdict。
 
-UNVERIFIED：upstream mod.json parser strictness、真實 browser / VS Code GUI 渲染、Android WebView、panel.html auto-serving/loader wiring、live multi-client session、run/exec partial policy、live hc、gesture/action/input 路徑、upstream shipped corpus、canvas live frame（load 下）、live pty input/stream（僅 read-only snapshot）。
+UNVERIFIED：upstream mod.json parser strictness、真實 browser / VS Code GUI 渲染、Android WebView、herdr-app GUI panel.html、live multi-client session、run/exec partial policy、live hc、gesture/action/input 路徑、upstream shipped corpus、canvas live frame（load 下）、live pty input/stream（僅 read-only snapshot）。
 
 ## Trace harness 與 universal verdict（refs #692 slice 3）
 

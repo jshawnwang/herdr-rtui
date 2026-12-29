@@ -48,9 +48,23 @@ Mod 可在 declarative `render()` tree 旁附 `panel.html`
   沒有時標示 **Partial (webview-only, no declarative
   fallback)**，絕不 universal Full。
 
-上述 host/SDK 已實作；由 mod package auto-serving
-`panel.html`（loader wiring）尚未接上，所以今天 shipped
-`panel.html` 不會被自動載入。
+Auto-serving（refs #770）：headless backend 在 mod entry
+旁解析宣告 — sidecar `herdr.universal.json` 優先，其次
+mod.json `universal` object，最後 legacy mod.json
+`"panel": "panel.html"` 字串 — 並在 `mod panel` reply
+帶一次 `panel_html: {html, label, hash}`（sha256 hex），
+或 `panel_html: null` 加具名 `panel_html_refusal`
+（missing / oversize / escape / invalid declaration），
+frontend 因此 fallback 到 declarative tree 並顯示拒絕
+原因，絕不空白。路徑必須留在 mod dir 內（canonicalize
++ prefix check；symlink escape 拒絕），html 上限
+256 KiB 且以 FIFO-safe capped read 讀取，project mod
+未 trusted 前不 serve 任何東西。`panel.changed` 維持
+snapshot-only：extension 以 webview `postMessage` 把
+snapshot push 進 iframe，不重建 host html（只在 html
+hash 或 dispatchable-id set 改變時重建），panel
+state/focus 在 tick 間保留。沒有 declarative fallback
+時，panel 內顯示 Partial (webview-only) label。
 
 ## Multi-client rule
 
@@ -61,4 +75,4 @@ writer。Reply 帶 `writer` / `writer_owner`。Lease 在
 disconnect 時釋放。所有 frontend 仍收到 `panel.changed`
 broadcast。
 
-UNVERIFIED：upstream mod.json parser strictness、真實 browser / VS Code GUI 渲染、Android WebView、panel.html auto-serving/loader wiring、live multi-client session、run/exec partial policy、live hc、gesture/action/input 路徑、upstream shipped corpus、canvas live frame（load 下）、live pty input/stream（僅 read-only snapshot）。
+UNVERIFIED：upstream mod.json parser strictness、真實 browser / VS Code GUI 渲染、Android WebView、herdr-app GUI panel.html、live multi-client session、run/exec partial policy、live hc、gesture/action/input 路徑、upstream shipped corpus、canvas live frame（load 下）、live pty input/stream（僅 read-only snapshot）。
