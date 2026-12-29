@@ -149,6 +149,101 @@ function panelCanvasHtml(row) {
     + '</svg>' + dropped;
 }
 
+/**
+ * Flowchart row -> inline SVG (refs #690): deterministic
+ * layered layout (column = longest path depth, row = order
+ * within the layer), escaped labels, no mod JS. Over the
+ * node/edge caps, or with no usable nodes, honest text
+ * fallback instead of a partial painting. Pure; exported.
+ */
+function panelFlowchartHtml(row) {
+  const nodesIn = Array.isArray(row.nodes) ? row.nodes : [];
+  const edgesIn = Array.isArray(row.edges) ? row.edges : [];
+  const fallback = () => {
+    const labels = nodesIn
+      .map((n) => (n && n.label) || '').filter(Boolean)
+      .join(' \u00b7 ');
+    return '<p class="dim">' + escapeHtml(row.text || 'flowchart')
+      + (labels ? '<br>' + escapeHtml(labels) : '') + '</p>';
+  };
+  if (!nodesIn.length || nodesIn.length > 64
+      || edgesIn.length > 128) return fallback();
+  const nodes = [];
+  const byId = new Map();
+  for (const n of nodesIn) {
+    if (!n || typeof n !== 'object') continue;
+    const id = String(n.id == null ? nodes.length : n.id);
+    if (byId.has(id)) continue;
+    const node = { id, label: String(n.label || id).slice(0, 80),
+      depth: 0, row: 0 };
+    byId.set(id, node); nodes.push(node);
+  }
+  if (!nodes.length) return fallback();
+  const edges = [];
+  for (const e of edgesIn) {
+    if (!e || typeof e !== 'object') continue;
+    const from = byId.get(String(e.from));
+    const to = byId.get(String(e.to));
+    if (!from || !to || from === to) continue;
+    edges.push({ from, to,
+      label: String(e.label || '').slice(0, 40) });
+  }
+  // Longest-path layering, bounded so cycles cannot loop.
+  for (let i = 0; i < nodes.length; i++) {
+    let changed = false;
+    for (const e of edges) {
+      if (e.to.depth < e.from.depth + 1
+          && e.from.depth + 1 < nodes.length) {
+        e.to.depth = e.from.depth + 1; changed = true;
+      }
+    }
+    if (!changed) break;
+  }
+  const layers = new Map();
+  for (const n of nodes) {
+    if (!layers.has(n.depth)) layers.set(n.depth, []);
+    n.row = layers.get(n.depth).length;
+    layers.get(n.depth).push(n);
+  }
+  const boxW = 150, boxH = 36, gapX = 56, gapY = 18, pad = 10;
+  const cols = Math.max(...nodes.map((n) => n.depth)) + 1;
+  const rows = Math.max(...[...layers.values()]
+    .map((l) => l.length));
+  const W = pad * 2 + cols * boxW + (cols - 1) * gapX;
+  const H = pad * 2 + rows * boxH + (rows - 1) * gapY;
+  const x = (n) => pad + n.depth * (boxW + gapX);
+  const y = (n) => pad + n.row * (boxH + gapY);
+  let body = '';
+  for (const e of edges) {
+    const x1 = x(e.from) + boxW, y1 = y(e.from) + boxH / 2;
+    const x2 = x(e.to), y2 = y(e.to) + boxH / 2;
+    body += '<line x1="' + x1 + '" y1="' + y1 + '" x2="' + x2
+      + '" y2="' + y2 + '" stroke="currentColor" '
+      + 'stroke-width="1.2"/>';
+    body += '<polygon points="' + x2 + ',' + y2 + ' '
+      + (x2 - 7) + ',' + (y2 - 4) + ' ' + (x2 - 7) + ','
+      + (y2 + 4) + '" fill="currentColor"/>';
+    if (e.label) {
+      body += '<text x="' + ((x1 + x2) / 2) + '" y="'
+        + ((y1 + y2) / 2 - 4) + '" text-anchor="middle" '
+        + 'font-size="11" fill="currentColor">'
+        + escapeHtml(e.label) + '</text>';
+    }
+  }
+  for (const n of nodes) {
+    body += '<rect x="' + x(n) + '" y="' + y(n) + '" width="'
+      + boxW + '" height="' + boxH + '" rx="6" fill="none" '
+      + 'stroke="currentColor"/>'
+      + '<text x="' + (x(n) + boxW / 2) + '" y="'
+      + (y(n) + boxH / 2 + 4) + '" text-anchor="middle" '
+      + 'font-size="12" fill="currentColor">'
+      + escapeHtml(n.label) + '</text>';
+  }
+  return '<svg class="flowchart" viewBox="0 0 ' + W + ' ' + H
+    + '" role="img" aria-label="'
+    + escapeHtml(row.text || 'flowchart') + '">' + body + '</svg>';
+}
+
 function panelRowHtml(row) {
   if (!row || typeof row !== 'object') return '';
   if (row.kind === 'group') {
@@ -208,14 +303,7 @@ function panelRowHtml(row) {
         || 'read-only snapshot \u2014 open the terminal to type')
       + '</p></section>';
   }
-  if (row.kind === 'flowchart') {
-    // Declarative nodes/edges (refs #690): painting them
-    // here is #686; until then honest text, never blank.
-    const labels = (row.nodes || [])
-      .map((n) => (n && n.label) || '').filter(Boolean).join(' \u00b7 ');
-    return '<p class="dim">' + escapeHtml(row.text || 'flowchart')
-      + (labels ? '<br>' + escapeHtml(labels) : '') + '</p>';
-  }
+  if (row.kind === 'flowchart') return panelFlowchartHtml(row);
   if (row.kind === 'unsupported') {
     const label = row.text ? row.text + ' \u2014 ' : '';
     return '<p class="dim">' + escapeHtml(label + (row.note || row.node || 'unsupported')) + '</p>';
@@ -326,7 +414,8 @@ function dispatchableIds(rows) {
 }
 
 return {
-  escapeHtml, panelRowHtml, panelCanvasHtml, buildPanelHtml,
+  escapeHtml, panelRowHtml, panelCanvasHtml, panelFlowchartHtml,
+  buildPanelHtml,
   ROW_KINDS, panelIdOk, validatePanelMessage,
   dispatchableIds,
 };

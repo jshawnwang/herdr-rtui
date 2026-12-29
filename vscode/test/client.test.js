@@ -685,16 +685,17 @@ test('buildPanelHtml input/image/group rows, data-uri only', () => {
   assert.ok(html.includes('panel-input'));
 });
 
-test('buildPanelHtml flowchart row honest text (refs #690)', () => {
+test('buildPanelHtml flowchart row painted SVG (refs #690)', () => {
   const html = buildPanelHtml({
     title: 'Panel',
     rows: [
-      { kind: 'flowchart', text: 'flowchart: 2 nodes, 1 edges (cells in the TUI dock; panel painting not yet)',
+      { kind: 'flowchart', text: 'flowchart: 2 nodes, 1 edges',
         nodes: [{ id: 'a', label: '<Start>' }, { id: 'b', label: 'End' }],
         edges: [{ from: 'a', to: 'b', label: 'go' }] },
     ],
   }, 'NONCE123');
-  assert.ok(html.includes('flowchart: 2 nodes, 1 edges'));
+  assert.ok(html.includes('<svg class="flowchart"'));
+  assert.ok(html.includes('aria-label="flowchart: 2 nodes, 1 edges"'));
   assert.ok(html.includes('&lt;Start&gt;'));
   assert.ok(!html.includes('<Start>'));
 });
