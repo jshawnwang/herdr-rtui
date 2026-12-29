@@ -28,6 +28,7 @@
   "space_color": "auto",
   "space_colors": {},
   "space_fold": "manual",
+  "sidebar_idle_panes": "collapse",
   "stack_default": true,
   "start_mode": "command",
   "motion": true,
