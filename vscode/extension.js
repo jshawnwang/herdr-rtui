@@ -20,6 +20,7 @@
 // tested with a fake socket server; `vscode` is required lazily so the
 // module loads under plain Node.
 
+const fs = require('fs');
 const net = require('net');
 const os = require('os');
 const path = require('path');
@@ -189,7 +190,19 @@ function paneAddress(pane) {
 // renderer (refs #692 slice 5): same code path for the
 // VS Code webview and the standalone browser client.
 const { escapeHtml, panelRowHtml, panelCanvasHtml,
-  buildPanelHtml } = require('./renderer.js');
+  buildPanelHtml, dispatchableIds } = require('./renderer.js');
+const { buildPanelHostHtml, validatePanelHtml } =
+  require('./panel-host.js');
+
+let panelSdkSourceCache = null;
+/** panel-sdk.js beside extension.js (packaged in vsix). */
+function panelSdkSource() {
+  if (panelSdkSourceCache == null) {
+    panelSdkSourceCache = fs.readFileSync(
+      path.join(__dirname, 'panel-sdk.js'), 'utf8');
+  }
+  return panelSdkSourceCache;
+}
 
 class HeadlessClient {
   constructor(options) {
@@ -984,17 +997,74 @@ function panelNonce() {
 }
 
 /**
- * Render one panel tree into its webview, skipping an
- * identical tree (refs #686 slice 0: ticker/data push
- * can arrive several times a second; re-setting html
- * would drop input focus/value for no visual change).
- * Returns true when it actually re-rendered.
+ * Render one panel tree into its webview (refs #770):
+ * when the backend served a valid panel.html on open,
+ * render it in the sandboxed host and push later
+ * snapshots into the iframe via webview postMessage —
+ * the host html rebuilds only when the html hash or the
+ * dispatchable-id set changes, so panel state/focus
+ * survive snapshot ticks. Refused html (backend refusal
+ * or host validation) falls back to the declarative
+ * tree with the refusal named, never blank. Without
+ * panel.html, declarative rendering skips an identical
+ * tree (refs #686). `opts.panelHtml` /
+ * `opts.panelHtmlRefusal` come from the `mod panel`
+ * reply; omitting opts (action / panel.changed) keeps
+ * the open-time state. Returns true when it rendered
+ * or pushed a snapshot.
  */
-function renderPanel(entry, panel) {
+function renderPanel(entry, panel, opts) {
+  if (opts && ('panelHtml' in opts
+      || 'panelHtmlRefusal' in opts)) {
+    entry.panelHtml = opts.panelHtml || null;
+    entry.panelHtmlRefusal = opts.panelHtmlRefusal || null;
+  }
   const key = JSON.stringify(panel);
-  if (entry.lastPanelJson === key) return false;
-  entry.lastPanelJson = key;
-  entry.panel.webview.html = buildPanelHtml(panel, panelNonce());
+  const ph = entry.panelHtml;
+  const refusals = ph ? validatePanelHtml(ph.html) : [];
+  if (ph && !refusals.length) {
+    let sdk = null;
+    try {
+      sdk = panelSdkSource();
+    } catch (_) {
+      sdk = null;
+    }
+    if (sdk != null) {
+      const ids = dispatchableIds(panel && panel.rows);
+      const hostKey = String(ph.hash || '') + '\0'
+        + ids.join(',') + '\0' + String(ph.label || '');
+      if (entry.hostKey !== hostKey) {
+        entry.hostKey = hostKey;
+        entry.lastPanelJson = key;
+        entry.panel.webview.html = buildPanelHostHtml(
+          ph.html, sdk, panelNonce(), ids,
+          { label: ph.label });
+        if (entry.panel.webview.postMessage) {
+          entry.panel.webview.postMessage(
+            { type: 'snapshot', panel });
+        }
+        return true;
+      }
+      if (entry.lastPanelJson === key) return false;
+      entry.lastPanelJson = key;
+      if (entry.panel.webview.postMessage) {
+        entry.panel.webview.postMessage(
+          { type: 'snapshot', panel });
+      }
+      return true;
+    }
+    refusals.push('panel SDK unavailable in extension package');
+  }
+  entry.hostKey = null;
+  const notice = entry.panelHtmlRefusal
+    || (refusals.length
+      ? 'panel.html refused: ' + refusals.join(', ')
+      : null);
+  const declKey = key + '\0' + String(notice || '');
+  if (entry.lastPanelJson === declKey) return false;
+  entry.lastPanelJson = declKey;
+  entry.panel.webview.html = buildPanelHtml(
+    panel, panelNonce(), { notice });
   return true;
 }
 
@@ -1042,7 +1112,10 @@ async function showPanel(client, mod) {
       }
     });
   }
-  renderPanel(entry, reply.panel);
+  renderPanel(entry, reply.panel, {
+    panelHtml: reply.panel_html || null,
+    panelHtmlRefusal: reply.panel_html_refusal || null,
+  });
   entry.panel.reveal();
 }
 
