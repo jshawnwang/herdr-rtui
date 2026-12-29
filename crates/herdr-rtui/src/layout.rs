@@ -7,7 +7,7 @@
 //! Stock upstream: works — rtui layout model over upstream terminals.
 
 use crate::{
-    config, exit_space_stack, hc, space_member_indices, terminal_row_text,
+    config, exit_space_stack, hc, stack_member_indices, terminal_row_text,
     terminal_space_id, visible_panes, pane_rects, App, FocusPane,
 };
 use ratatui::layout::{Constraint, Direction, Layout};
@@ -1257,7 +1257,7 @@ pub(crate) fn pin_of(snap: &hc::Snapshot, t: &hc::Entry) -> config::PinnedTab {
 /// outside the tree (shown alone; typing first).
 pub(crate) fn stack_indices(app: &App, snap: &hc::Snapshot) -> Option<Vec<usize>> {
     if let Some(st) = &app.space_stack {
-        let members = space_member_indices(app, snap, &st.space);
+        let members = stack_member_indices(app, snap, st);
         return members.contains(&app.selected).then_some(members);
     }
     let tree = app.split.as_ref()?;
@@ -1456,7 +1456,7 @@ pub(crate) fn stack_layouts(
         return Vec::new();
     }
     if let Some(st) = &app.space_stack {
-        let members = space_member_indices(app, snap, &st.space);
+        let members = stack_member_indices(app, snap, st);
         if !members.contains(&app.selected) {
             return Vec::new();
         }

@@ -10,7 +10,7 @@
 
 use crate::{config, hc, App, Frame};
 use crate::draw_config_panel;
-use crate::{AskKind, BadgeDoor, Hitbox, List, Margin, ModDock, PaneStyle, Selection, SelectionWrap, SidebarHit, SidebarRow, agent_color_hex, agent_colors, agent_identity_style, ask_is_agent, attach, badge_kind, badge_layout, badge_style, chrome_compact, cm_active, cm_indicator, cm_state, cm_style, current_space_color, door_layout, draw_ask_line, draw_input_row, draw_picker, draw_tab_bar, group_row_line, handover_writer_label, highlight_selection, input_row_y, machine_row_line, merged_suffix_text, merged_top_row, mod_short_name, overlay, pane_at, pane_geometry_strips, pane_icon_span, pane_short_id, pin_label, pinned_layout, pinned_warning, pulse_style, reach_pill, ripple_step, shell_prompt, sidebar_inner_height, sidebar_rows, sidebar_status_line, sidebar_title_rows, sidebar_window_start, space_row_line_rename, stack_active, stack_layouts, tab_stack_state, StackState, status_chrome_reserve, status_kind, status_span, status_symbol, status_word, strip_lines_mod, terminal_git, terminal_row_text, visible_panes, windowed_sidebar_rows, zoomed_geometry_strips};
+use crate::{AskKind, BadgeDoor, Hitbox, List, Margin, ModDock, PaneStyle, Selection, SelectionWrap, SidebarHit, SidebarRow, agent_color_hex, agent_colors, agent_identity_style, ask_is_agent, attach, badge_kind, badge_layout, bucket_counts, badge_style, chrome_compact, cm_active, cm_indicator, cm_state, cm_style, current_space_color, door_layout, draw_ask_line, draw_input_row, draw_picker, draw_tab_bar, group_row_line, handover_writer_label, highlight_selection, input_row_y, machine_row_line, merged_suffix_text, merged_top_row, mod_short_name, overlay, pane_at, pane_geometry_strips, pane_icon_span, pane_short_id, pin_label, pinned_layout, pinned_warning, pulse_style, reach_pill, ripple_step, shell_prompt, sidebar_inner_height, sidebar_rows, sidebar_status_line, sidebar_title_rows, sidebar_window_start, space_row_line_rename, stack_active, stack_layouts, tab_stack_state, StackState, status_chrome_reserve, status_kind, status_span, status_symbol, status_word, strip_lines_mod, terminal_git, terminal_row_text, visible_panes, windowed_sidebar_rows, zoomed_geometry_strips};
 use crate::{FocusPane, HelpSection, InputMode, ModWatcher, Path, PathBuf, VERSION, agent_marker, char_width, chord_label, mod_graphics, pane_title_name, prefix_label, prefix_short_label, selected_pane_inner, space_color_hex, space_color_hex_id, terminal_machine_id};
 use crate::{Block, Borders, ChromeKind, ChromeTarget, Clear, Color, Duration, HOVER_GRACE_MS, HoverPhase, LayoutState, Line, Modifier, Paragraph, RenameTarget, Span, StatusKind, Style, badge_display, blend_color, chrome_glyph, chrome_halo, chrome_hover_glyph, chrome_targets, chrome_vivid, color, dir_badge_text, display_width, ellipsize, fg_on, hover_phase, menu_items, menu_rect, menu_window_start, tab_number, pinned_button_text, project_badge_text, project_mods_here, sharing, status_style};
 
@@ -333,6 +333,20 @@ pub(crate) fn hover_tooltip_glyph(
             }
         }
         ChromeKind::TabOverflow => "+".into(),
+        ChromeKind::SidebarGroup(..) => {
+            if cfg.icons == config::IconSet::Ascii {
+                "S".into()
+            } else {
+                "\u{25a4}".into()
+            }
+        }
+        ChromeKind::SidebarCounts(..) => {
+            if cfg.icons == config::IconSet::Ascii {
+                "o".into()
+            } else {
+                "\u{25cb}".into()
+            }
+        }
         ChromeKind::Cm => "CM".into(),
         _ => "\u{25c6}".into(),
     }
@@ -351,7 +365,7 @@ pub(crate) fn hover_tooltip_icon_name(kind: ChromeKind) -> &'static str {
         ChromeKind::SplitBeside(_) => "split-beside",
         ChromeKind::SplitBelow(_) => "split-below",
         ChromeKind::ZoomPane(_) => "zoom",
-        ChromeKind::StackPane(_) => "stack",
+        ChromeKind::StackPane(_) | ChromeKind::SidebarGroup(..) => "stack",
         ChromeKind::PinPane(_) | ChromeKind::PinTab(_)
         | ChromeKind::FlagTab(_) => "pin",
         ChromeKind::ToggleSidebar => "sidebar",
@@ -1569,8 +1583,8 @@ pub(crate) fn help_sections(
                     &[],
                 ),
                 g(
-                    "~ / click space name",
-                    "space stack: that space's panes as titles, one expanded (~ again / any tab press exits restoring tab+pane; TYPE ~ is program's; icon folds only)",
+                    "~ / click name",
+                    "space/branch stack: click a space or branch name to stack its panes as titles, one expanded (~ again / any tab press exits restoring tab+pane; TYPE ~ is program's; fold marker folds only; branch click never checks out)",
                     &[e("~", "~", "space stack enter/exit (COMMAND)", "")],
                 ),
                 g(
@@ -1588,7 +1602,7 @@ pub(crate) fn help_sections(
                 ),
                 g(
                     "j/k or Down/Up",
-                    "select terminal COMMAND (navigation stays COMMAND)",
+                    "move sidebar rows COMMAND: news pane rows + branch rows (Enter on branch stacks it; plain idle panes collapse to counts, click count expands)",
                     &[
                         e("j", "j", "select next terminal COMMAND", "select_next"),
                         e("k", "k", "select previous terminal COMMAND", "select_prev"),
@@ -1598,7 +1612,7 @@ pub(crate) fn help_sections(
                 ),
                 g(
                     "h/l or Left/Right",
-                    "fold / unfold space or selected machine (sidebar)",
+                    "fold / unfold branch, space or machine; l expands collapsed plain panes, h re-collapses first (sidebar)",
                     &[
                         e("h", "h", "fold space/machine (sidebar)", ""),
                         e("l", "l", "unfold space/machine (sidebar)", ""),
@@ -1882,7 +1896,7 @@ pub(crate) fn help_sections(
                 g("wheel in sidebar", "scroll machine/space/pane list", &[]),
                 g(
                     "click row",
-                    "pane select COMMAND; space name stacks its panes; double-click space renames; marker folds only",
+                    "pane select COMMAND; space/branch name stacks its panes; count cluster expands plain panes; double-click space renames; marker folds only",
                     &[],
                 ),
             ],
@@ -2710,7 +2724,8 @@ pub(crate) fn draw(
         [sidebar_start..(sidebar_start + sidebar_height).min(all_sidebar_rows.len())]
         .iter()
         .copied()
-        .map(|row| match row {
+        .enumerate()
+        .map(|(pos, row)| match row {
             SidebarRow::Machine(i) => {
                 let nodes = app.machines(snap);
                 let node = &nodes[i];
@@ -2738,7 +2753,15 @@ pub(crate) fn draw(
                 let spaces = app.spaces(snap);
                 let sp = &spaces[i];
                 let active = app.shown_space(snap).as_ref() == Some(&sp.id);
-                space_row_line_rename(sp, app.is_folded(&sp.id), active, sidebar_text_width, cfg, app.space_rename.as_ref())
+                // Summary counts on expanded non-repo
+                // spaces (refs #768); repo spaces show
+                // them on their branch rows instead.
+                let counts = (cfg.sidebar_idle_panes
+                    == config::SidebarIdlePanes::Collapse
+                    && sp.groups.is_empty()
+                    && sp.terminals > 0)
+                    .then(|| bucket_counts(app, snap, &sp.id, None));
+                space_row_line_rename(sp, app.is_folded(&sp.id), active, sidebar_text_width, cfg, app.space_rename.as_ref(), counts.as_ref())
             }
             SidebarRow::Empty(indent) => Line::from(Span::styled(
                 ellipsize(
@@ -2751,16 +2774,52 @@ pub(crate) fn draw(
                 let spaces = app.spaces(snap);
                 let sp = &spaces[si];
                 let group = &sp.groups[gi];
+                let counts = (cfg.sidebar_idle_panes
+                    == config::SidebarIdlePanes::Collapse)
+                    .then(|| {
+                        bucket_counts(
+                            app,
+                            snap,
+                            &sp.id,
+                            Some(&group.key),
+                        )
+                    });
+                // Branch door hover (refs #768): pointer
+                // on this row turns it vivid; the
+                // keyboard cursor fills it.
+                let row_y = cols[0].y
+                    + sidebar_title_rows(app)
+                    + pos as u16;
+                let hovered = app.pointer.is_some_and(|(px, py)| {
+                    py == row_y
+                        && px >= cols[0].x
+                        && px < cols[0].x + cols[0].width
+                });
+                let cursor = app
+                    .selected_group_row
+                    .as_ref()
+                    .is_some_and(|(id, key)| {
+                        id == &sp.id && key == &group.key
+                    });
                 group_row_line(
                     group,
                     app.is_group_folded(&sp.id, &group.key),
                     sidebar_text_width,
                     cfg,
+                    counts.as_ref(),
+                    hovered,
+                    cursor,
                 )
             }
             SidebarRow::Terminal(i) => {
                 let t = &snap.terminals[i];
-                let style = if i == app.selected {
+                // Branch keyboard cursor (refs #768)
+                // takes the fill; the selected pane row
+                // yields it while the cursor sits on a
+                // branch, so one row reads as focused.
+                let style = if i == app.selected
+                    && app.selected_group_row.is_none()
+                {
                     sel_style
                 } else {
                     Style::default().fg(color(&cfg.palette.foreground))

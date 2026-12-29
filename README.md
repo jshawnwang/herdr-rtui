@@ -201,7 +201,7 @@ in sync when a feature ships or changes (refs #595).
 | Config/keys/themes | shared `settings.json`/`keys.json`/themes/layouts/mods format + settings mod (herdr-app GUI UNVERIFIED); font/sounds/zoom/telemetry keys have no cell equivalent (reported, not applied) | same format + rtui-extension keys (listed in the guide), ASCII icon/motion escape hatches, `/config` Settings\|Keys hub: scalar keys editable live + saved, Keys effective table read-only (#636) |
 | JS mods | gpui-style mods, `main.js`; gallery `yes*` = code-compatible, GUI UNVERIFIED | `mod.js` (rename to install upstream) + host extensions: `herdr.bundle`, `herdr.username()` (#766), canvas/`svg()`/inline image regions, `flowchart()` cell node (#690), typed `herdr.hc`/`herdr.exec`/`herdr.llmComplete` |
 | Input | prefix + hotkeys, `layout.switch` | modal TYPE/COMMAND/HANDOVER, `?ask`/`@`, `/commands`, Smart Esc, Alt layers, per-agent `◆` colour + `◎`/`◉` reach indicator + `reach read/send` verb (#525/#526/#457/#592/#606); no equivalent in in-repo upstream docs (GUI UNVERIFIED) |
-| Layout | layout presets + switch | tab = pin + flagged layout (#631), space = machine + repo (worktree `↳` groups), partial/multi-stack layout-tree node with focused `prefix+c` + Stack all/Unstack toggle (#723), space stack, bookmarks, split follows visible pane to its tab, active-tab click/Alt+number restores its layout, leaving a pin lands on the pane's owning tab or main, main anchor unremovable/unrenamable, mod addressed close/select/pin resolves the owning tab, layout tree + expanded panes + restore tree persisted per layout/flagged tab (main session-only) + restart lands last active tab, inactive tab close keeps place, move/drag cannot break pins, space-stack exit uniform across tab/Alt/prefix/menu/mod paths, tab-bar `+N` overflow + ≡ menu tab rows, divider mouse resize incl. beside a stack, provably-dead leaves auto-pruned from main/ordinary tabs + `?N unavailable · remove all` for flagged/pin-tab slots (#723/#497/#553/#556/#630/#639/#640/#641/#642/#643/#644/#645/#646/#300/#754) |
+| Layout | layout presets + switch | tab = pin + flagged layout (#631), space = machine + repo (worktree `↳` groups), partial/multi-stack layout-tree node with focused `prefix+c` + Stack all/Unstack toggle (#723), space stack, bookmarks, split follows visible pane to its tab, active-tab click/Alt+number restores its layout, leaving a pin lands on the pane's owning tab or main, main anchor unremovable/unrenamable, mod addressed close/select/pin resolves the owning tab, layout tree + expanded panes + restore tree persisted per layout/flagged tab (main session-only) + restart lands last active tab, inactive tab close keeps place, move/drag cannot break pins, space-stack exit uniform across tab/Alt/prefix/menu/mod paths, branch row as door (click/`j`/`k`+Enter stacks the worktree, `↳` folds only) + plain idle panes collapsed to `◆`/`○`/`!` summary counts (singular drops the number, count click expands in place, `sidebar_idle_panes: "show"` restores every row) (#768), tab-bar `+N` overflow + ≡ menu tab rows, divider mouse resize incl. beside a stack, provably-dead leaves auto-pruned from main/ordinary tabs + `?N unavailable · remove all` for flagged/pin-tab slots (#723/#497/#553/#556/#630/#639/#640/#641/#642/#643/#644/#645/#646/#300/#754) |
 | Mouse | mod `.hover()`/`.cursor_pointer()` APIs (compat report) | clickable chrome, X-style hover/halo/tooltip, host button hover/pressed/active by default, bracket-free plain clickable words (#301/#486/#571/#742) |
 | Graphics | GPUI `paint_path`, asset `image()` | kitty pixels (pane/mod/paint), inline SVG `<text>` system font + click regions, braille/glyph fallback (#456/#465/#567/#573), `flowchart()` terminal-cell boxes/edges (no graphics protocol, #690) |
 | Sharing | hc machines; invite RPC unverified/unsent in guide | `hc-share://`/`hc-share-local://` pane invite, needs fork hc; cross-machine spawn stays on that machine (#472/#483); layout tab sharing Viewer, dev builds (#735) |
@@ -1065,6 +1065,17 @@ sidebar scrolls the list when it is too long (title shows
 only the active space expanded (default `"manual"`; dir-space
 folds are remembered per machine+dir in settings
 `folded_spaces`, refs #497).
+The branch row is a door (refs #768): hover turns it vivid
+with a tooltip, click — or `j`/`k` to the branch + `Enter` —
+stacks that worktree's panes view-only (never a git
+checkout; only the `↳` marker folds). Plain idle panes get
+no row: they collapse into `◆`/`○`/`!` summary counts on
+the space/branch row (icon alone = one, number from 2 up;
+ascii `@`/`o`/`!`), a pane row stays only with news
+(working/blocked/error, read error/unavailable, renamed,
+selected), and clicking the count expands the plain panes
+in place (click again re-collapses).
+`"sidebar_idle_panes": "show"` lists every pane row.
 Alt direction keys switch by layer: `Alt+↓`/`Alt+↑` cycle
 the stacked pane, `Alt+→`/`Alt+←` cycle tabs (pins to main),
 `Alt+Shift+↓`/`Alt+Shift+↑` cycle spaces within the
@@ -1369,7 +1380,7 @@ herdrdev/herdr-app master, 2026-12-11: `src/settings.rs`,
   opens the Settings|Keys hub (refs #636): Tab switches
   page, typing filters, Left/Right/Enter changes a safe
   scalar (theme/appearance/icons/motion/which_key/
-  stack_default/space_fold/click_bar/border_style/padding/
+  stack_default/space_fold/sidebar_idle_panes/click_bar/border_style/padding/
   sidebar_width/show_sidebar/show_tab_bar/show_status_bar/
   debug_overlay/project_mods) live through the reload path
   and saves it to settings.json preserving unknown keys;
@@ -1399,7 +1410,9 @@ path; docked at startup — without it no mod pane shows, and a
 merely discovered installed mod does not auto-open; herdr-app-home mods are import-only, never auto-run — #132), `mod_sizes` (per-mod dock size saved by resize),
 `session`/`socket` for hc, `sidebar_width`, `prefix`,
 `border_style`/`padding` (below), `space_fold`
-(`"manual"` default / `"accordion"`, above), `click_bar`
+(`"manual"` default / `"accordion"`, above),
+`sidebar_idle_panes` (`"collapse"` default / `"show"`,
+above), `click_bar`
 (`"full"` default / `"compact"` / `"off"`, above), and
 `hotkeys` enable/disable/remap (below). `keys.json` bindings
 whose command has an rtui equivalent dispatch live
@@ -1521,7 +1534,7 @@ many horizontal cells inside pane borders if you want air.
 key in `settings.json`, colors as tokens); it and the other
 rtui-only keys (`layout`, `mod`, `session`, `socket`,
 `sidebar_width`, `prefix`, `hotkeys`, `padding`, `show_tab_bar`,
-`show_status_bar`, `space_fold`, `click_bar`) are extensions in the
+`show_status_bar`, `space_fold`, `sidebar_idle_panes`, `click_bar`) are extensions in the
 same file/format — see the audit table in the user guide.
 
 Not applied (recognized, reported): fonts/font sizes, sounds,

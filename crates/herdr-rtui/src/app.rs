@@ -305,6 +305,23 @@ pub(crate) struct App {
     /// the live/snapshot App is created and on config
     /// reload.
     pub(crate) space_fold: config::SpaceFold,
+    /// Sidebar plain-pane rows from settings
+    /// `sidebar_idle_panes` (collapse default, or show;
+    /// refs #768). Set from cfg with `space_fold`.
+    pub(crate) sidebar_idle_panes: config::SidebarIdlePanes,
+    /// Buckets whose collapsed plain panes are expanded
+    /// in place by a count click (refs #768):
+    /// (space, worktree root) — None root = the space's
+    /// own panes. Session-only; click the count again
+    /// to re-collapse.
+    pub(crate) expanded_idle:
+        std::collections::BTreeSet<(SpaceId, Option<String>)>,
+    /// Branch row the sidebar keyboard cursor sits on
+    /// (refs #768): (repo space, worktree root). j/k
+    /// lands here, Enter stacks that worktree, h/l
+    /// folds it. The selected terminal does not move
+    /// until a pane row is landed on / Enter stacks.
+    pub(crate) selected_group_row: Option<(SpaceId, String)>,
     /// Manual sidebar scroll offset from the mouse wheel
     /// (refs #311/#104): Some(start row) overrides the
     /// auto-window around the selection; any selection
@@ -632,6 +649,9 @@ impl Default for App {
             drag_target: None,
             selected_space_row: None,
             space_fold: config::SpaceFold::Manual,
+            sidebar_idle_panes: config::SidebarIdlePanes::Collapse,
+            expanded_idle: Default::default(),
+            selected_group_row: None,
             sidebar_scroll: None,
             focus_pane: FocusPane::Sidebar,
             pane_modes: Default::default(),
@@ -1303,6 +1323,21 @@ impl App {
         &self,
         snap: &hc::Snapshot,
     ) -> Option<(SpaceId, GroupInfo)> {
+        // Branch keyboard cursor wins (refs #768): h/l
+        // fold the branch j/k landed on, not the
+        // selected pane's group.
+        if let Some((id, key)) = &self.selected_group_row {
+            if let Some(group) = self
+                .spaces(snap)
+                .into_iter()
+                .find(|sp| &sp.id == id)
+                .and_then(|sp| {
+                    sp.groups.into_iter().find(|g| &g.key == key)
+                })
+            {
+                return Some((id.clone(), group));
+            }
+        }
         let t = snap.terminals.get(self.selected)?;
         let git = terminal_git(snap, t)?;
         let id = terminal_space_id(snap, t);
@@ -1371,6 +1406,7 @@ impl App {
         snap: &hc::Snapshot,
     ) {
         self.space_fold = cfg.space_fold;
+        self.sidebar_idle_panes = cfg.sidebar_idle_panes;
         if !self.folded_loaded {
             self.folded_loaded = true;
             // Persisted exact-dir keys migrate to the repo

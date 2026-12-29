@@ -47,7 +47,7 @@
 //! `sidebar_width`, `border_style`, `padding`, `show_tab_bar`,
 //! `show_status_bar`, `show_sidebar`, `auto_launch_hc`,
 //! `hc_path`, `icons`, `click_bar`, `space_color`,
-//! `space_fold`, `stack_default`, `motion`, `pane_graphics`, `mod_graphics`,
+//! `space_fold`, `sidebar_idle_panes`, `stack_default`, `motion`, `pane_graphics`, `mod_graphics`,
 //! `paint_graphics`,
 //! `debug_overlay`,
 //! `space_colors`, `hotkeys`
@@ -2015,6 +2015,35 @@ impl SpaceFold {
     }
 }
 
+/// Sidebar plain-pane rows (settings
+/// `sidebar_idle_panes`, rtui extension, refs #768):
+/// `collapse` (default) hides plain idle pane rows
+/// behind the `◆`/`○`/`!` summary counts on the
+/// space/branch row (news panes keep their row);
+/// `show` lists every pane row as before.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SidebarIdlePanes {
+    #[default]
+    Collapse,
+    Show,
+}
+
+impl SidebarIdlePanes {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim() {
+            "collapse" => Some(Self::Collapse),
+            "show" => Some(Self::Show),
+            _ => None,
+        }
+    }
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Collapse => "collapse",
+            Self::Show => "show",
+        }
+    }
+}
+
 /// Clickable chrome bar (settings `click_bar`, rtui
 /// extension, #301): `full` (default) shows every click
 /// target, `compact` shows fewer, `off` hides the bar.
@@ -2144,6 +2173,9 @@ pub struct Config {
     /// Sidebar space folding mode (rtui extension).
     /// Default manual; see `SpaceFold`.
     pub space_fold: SpaceFold,
+    /// Sidebar plain-pane rows (rtui extension, refs
+    /// #768). Default collapse; see `SidebarIdlePanes`.
+    pub sidebar_idle_panes: SidebarIdlePanes,
     /// Which-key menu after prefix pause (rtui extension).
     pub which_key: bool,
     /// Stack mode default for tabs at launch / new tabs
@@ -2316,6 +2348,7 @@ impl Default for Config {
             icons: IconSet::Unicode,
             click_bar: ClickBar::Full,
             space_fold: SpaceFold::Manual,
+            sidebar_idle_panes: SidebarIdlePanes::Collapse,
             space_color: true,
             space_colors: BTreeMap::new(),
             agent_colors: BTreeMap::new(),
@@ -2646,7 +2679,7 @@ fn rtui_home_from(over: &Overrides, get: &dyn Fn(&str) -> Option<String>) -> Pat
 const APPLIED_KEYS: &[&str] = &[
     "theme", "appearance", "colors", "layout", "mod", "session", "socket",
     "sidebar_width", "hotkeys", "prefix", "border_style", "padding",
-    "show_tab_bar", "show_status_bar", "show_sidebar", "icons", "click_bar", "space_color", "space_colors", "agent_colors", "space_fold", "which_key", "stack_default", "motion", "pane_graphics", "mod_graphics", "paint_graphics", "debug_overlay", "share_host_pointer", "which_key_delay_ms", "main_split", "mod_sizes",
+    "show_tab_bar", "show_status_bar", "show_sidebar", "icons", "click_bar", "space_color", "space_colors", "agent_colors", "space_fold", "sidebar_idle_panes", "which_key", "stack_default", "motion", "pane_graphics", "mod_graphics", "paint_graphics", "debug_overlay", "share_host_pointer", "which_key_delay_ms", "main_split", "mod_sizes",
     "layout_version", "start_focus", "start_locked", "start_mode", "knownAgents", "known_agents", "overlay_windows", "float_pane_rect", "pinned_tabs",
     "pinned_mods", "dir_mods", "project_mods",
     "pinned_mod_state", "layout_tabs", "folded_spaces", "space_names", "bookmarks",
@@ -4355,6 +4388,27 @@ impl Config {
         }
     }
 
+    /// `sidebar_idle_panes`: collapse|show plain sidebar
+    /// pane rows (refs #768). Invalid values are
+    /// reported and fall back to collapse, never fatal.
+    fn set_sidebar_idle_panes(&mut self, value: &str, source: &str) {
+        match SidebarIdlePanes::parse(value) {
+            Some(m) => {
+                self.sidebar_idle_panes = m;
+                self.report.applied.push(format!(
+                    "sidebar_idle_panes={} ({source})",
+                    m.name()
+                ));
+            }
+            None => {
+                self.sidebar_idle_panes = SidebarIdlePanes::Collapse;
+                self.report.errors.push(format!(
+                    "invalid sidebar_idle_panes {value:?} (collapse|show); falling back to collapse"
+                ));
+            }
+        }
+    }
+
     /// `click_bar`: full|compact|off clickable chrome bar
     /// (#301). Invalid values are reported and fall back
     /// to full, never fatal.
@@ -5088,6 +5142,18 @@ impl Config {
                     self.space_fold = SpaceFold::Manual;
                     self.report.errors.push(
                         "space_fold must be a string (manual|accordion); falling back to manual"
+                            .into(),
+                    );
+                }
+            }
+        }
+        if let Some(v) = settings.get("sidebar_idle_panes") {
+            match v.as_str() {
+                Some(m) => self.set_sidebar_idle_panes(m, "settings"),
+                None => {
+                    self.sidebar_idle_panes = SidebarIdlePanes::Collapse;
+                    self.report.errors.push(
+                        "sidebar_idle_panes must be a string (collapse|show); falling back to collapse"
                             .into(),
                     );
                 }
@@ -6329,6 +6395,7 @@ impl Config {
         push("which_key", boolv(self.which_key), bools(), "prefix pause menu", false);
         push("stack_default", boolv(self.stack_default), bools(), "new tabs stacked", false);
         push("space_fold", self.space_fold.name().into(), vec!["manual".into(), "accordion".into()], "sidebar folding", false);
+        push("sidebar_idle_panes", self.sidebar_idle_panes.name().into(), vec!["collapse".into(), "show".into()], "plain pane rows", false);
         push("click_bar", self.click_bar.name().into(), vec!["full".into(), "compact".into(), "off".into()], "clickable chrome", false);
         push(
             "border_style",
@@ -6612,7 +6679,7 @@ impl Config {
             self.layout_name.as_deref().unwrap_or("-")
         );
         let _ = writeln!(out, 
-            "config: border_style {} padding {} show_tab_bar {} show_status_bar {} show_sidebar {} icons {} click_bar {} space_fold {} stack_default {} motion {} paint_graphics {} debug_overlay {} space_color {} sidebar_width {} main_split_legacy {} mod_sizes {:?} auto_launch_hc {} hc_path {} border {} focus {}",
+            "config: border_style {} padding {} show_tab_bar {} show_status_bar {} show_sidebar {} icons {} click_bar {} space_fold {} sidebar_idle_panes {} stack_default {} motion {} paint_graphics {} debug_overlay {} space_color {} sidebar_width {} main_split_legacy {} mod_sizes {:?} auto_launch_hc {} hc_path {} border {} focus {}",
             self.border_style.name(),
             self.padding,
             self.show_tab_bar,
@@ -6621,6 +6688,7 @@ impl Config {
             self.icons.name(),
             self.click_bar.name(),
             self.space_fold.name(),
+            self.sidebar_idle_panes.name(),
             self.stack_default,
             self.motion,
             self.paint_graphics.name(),
@@ -7779,6 +7847,69 @@ mod tests {
         let cfg = Config::load(&over);
         assert_eq!(cfg.space_fold, SpaceFold::Manual);
         assert!(cfg.report.errors.iter().any(|e| e.contains("space_fold")));
+    }
+
+    #[test]
+    fn sidebar_idle_panes_config_settings_and_fallback() {
+        // #768: default collapse; show applied+reported;
+        // invalid/non-string fall back to collapse.
+        assert_eq!(
+            Config::default().sidebar_idle_panes,
+            SidebarIdlePanes::Collapse
+        );
+        let app = tmp("idlepanes-app");
+        let rtui = tmp("idlepanes-rtui");
+        write(
+            &rtui.join("settings.json"),
+            r#"{"sidebar_idle_panes":"show"}"#,
+        );
+        let over = Overrides {
+            app_home: Some(app.clone()),
+            rtui_home: Some(rtui.clone()),
+            ..Default::default()
+        };
+        let cfg = Config::load(&over);
+        assert_eq!(cfg.sidebar_idle_panes, SidebarIdlePanes::Show);
+        assert!(cfg
+            .report
+            .applied
+            .iter()
+            .any(|a| a.contains("sidebar_idle_panes=show")));
+        assert!(!cfg
+            .report
+            .unknown
+            .contains(&"sidebar_idle_panes".to_string()));
+        assert!(cfg
+            .report_text()
+            .contains("sidebar_idle_panes show"));
+        write(
+            &rtui.join("settings.json"),
+            r#"{"sidebar_idle_panes":"hide"}"#,
+        );
+        let cfg = Config::load(&over);
+        assert_eq!(
+            cfg.sidebar_idle_panes,
+            SidebarIdlePanes::Collapse
+        );
+        assert!(cfg
+            .report
+            .errors
+            .iter()
+            .any(|e| e.contains("sidebar_idle_panes")));
+        write(
+            &rtui.join("settings.json"),
+            r#"{"sidebar_idle_panes":true}"#,
+        );
+        let cfg = Config::load(&over);
+        assert_eq!(
+            cfg.sidebar_idle_panes,
+            SidebarIdlePanes::Collapse
+        );
+        assert!(cfg
+            .report
+            .errors
+            .iter()
+            .any(|e| e.contains("sidebar_idle_panes")));
     }
 
     #[test]

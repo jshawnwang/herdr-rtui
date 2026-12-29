@@ -178,7 +178,7 @@ herdr-app 是我們的 upstream，相容是目標，所以共享的東西標示�
 | 設定／按鍵／themes | 共享 `settings.json`/`keys.json`/themes/layouts/mods 格式 + settings mod（herdr-app GUI 未驗證）；font/sounds/zoom/telemetry 等 key 沒有 cell 對應（會回報、不套用） | 同一格式 + rtui 擴充 key（見使用者指南），ASCII 圖示／動態逃生口，`/config` Settings\|Keys hub：scalar key 可即時編輯並儲存，Keys 有效綁定表唯讀（#636） |
 | JS mods | gpui 風格 mods、`main.js`；gallery `yes*` = 程式碼相容、GUI 未驗證 | `mod.js`（改名即可裝到 upstream）+ host 擴充：`herdr.bundle`、`herdr.username()`（#766）、canvas/`svg()`/inline image regions、`flowchart()` cell node（#690）、型別化 `herdr.hc`/`herdr.exec`/`herdr.llmComplete` |
 | 輸入 | prefix + hotkeys、`layout.switch` | modal TYPE/COMMAND/HANDOVER、`?ask`/`@`、`/commands`、Smart Esc、Alt layers、每個 agent 自己的 `◆` 顏色 + `◎`/`◉` reach 指示 + `reach read/send` 動詞（#525/#526/#457/#592/#606）；repo 內的 upstream 文件沒有對應功能（GUI 未驗證） |
-| 版面 | layout presets + switch | tab = pin + flagged layout（#631）、space = machine + repo（worktree `↳` 分組）、partial/multi-stack layout-tree node + focused `prefix+c` + Stack all/Unstack 切換（#723）、space stack、bookmarks、分割跟著可見 pane 到它的分頁、點 active 分頁／Alt+編號還原其版面、離開釘選落在 pane 所屬分頁或 main、main anchor 不可移除／不可改名、mod 指定 close/select/pin 解析所屬分頁、layout tree + expanded panes + restore tree 依 layout/flagged 分頁保存（main 只在 session 內）＋重啟回到最後 active 分頁、關非 active tab 不移動位置、move/drag 不破壞 pin、space-stack 從 tab／Alt／prefix／menu／mod 路徑離開一致、tab-bar `+N` overflow + ≡ 選單分頁列、分隔線滑鼠調整大小含 stack 旁、main／一般分頁自動清除可證明已死的 leaf + flagged／pin 分頁 slot 的 `?N unavailable · remove all`（#723/#497/#553/#556/#630/#639/#640/#641/#642/#643/#644/#645/#646/#300/#754） |
+| 版面 | layout presets + switch | tab = pin + flagged layout（#631）、space = machine + repo（worktree `↳` 分組）、partial/multi-stack layout-tree node + focused `prefix+c` + Stack all/Unstack 切換（#723）、space stack、bookmarks、分割跟著可見 pane 到它的分頁、點 active 分頁／Alt+編號還原其版面、離開釘選落在 pane 所屬分頁或 main、main anchor 不可移除／不可改名、mod 指定 close/select/pin 解析所屬分頁、layout tree + expanded panes + restore tree 依 layout/flagged 分頁保存（main 只在 session 內）＋重啟回到最後 active 分頁、關非 active tab 不移動位置、move/drag 不破壞 pin、space-stack 從 tab／Alt／prefix／menu／mod 路徑離開一致、branch 列即門（點按／`j`/`k`+Enter stack 該 worktree、`↳` 只摺疊）＋一般 idle pane 收合為 `◆`/`○`/`!` 摘要計數（單數不顯示數字、點計數原地展開、`sidebar_idle_panes: "show"` 還原每一列）（#768）、tab-bar `+N` overflow + ≡ 選單分頁列、分隔線滑鼠調整大小含 stack 旁、main／一般分頁自動清除可證明已死的 leaf + flagged／pin 分頁 slot 的 `?N unavailable · remove all`（#723/#497/#553/#556/#630/#639/#640/#641/#642/#643/#644/#645/#646/#300/#754） |
 | 滑鼠 | mod `.hover()`/`.cursor_pointer()` API（compat report） | 可點擊 chrome、X 風格 hover/halo/tooltip、host button 預設 hover/pressed/active、無括號 plain 可點擊文字（#301/#486/#571/#742） |
 | 圖形 | GPUI `paint_path`、asset `image()` | kitty pixels（pane/mod/paint）、inline SVG `<text>` 系統字型 + 點擊 regions、braille/glyph fallback（#456/#465/#567/#573）、`flowchart()` terminal-cell 方框/邊線（不需 graphics protocol，#690） |
 | 分享 | hc machines；invite RPC 在指南中未驗證／未送出 | `hc-share://`/`hc-share-local://` pane invite，需要 fork hc；跨機器 spawn 留在該機器（#472/#483）；layout tab 分享 Viewer，dev build（#735） |
@@ -974,6 +974,16 @@ space 名稱仍是改名；點空 bookmark 仍在該處 spawn。
 上可捲動過長的清單（標題顯示 `↑`/`↓`）；settings.json 的
 `"space_fold": "accordion"` 只保持目前 space 展開（預設
 `"manual"`；摺疊狀態只限本次 session，不保存）。
+branch 列即門（refs #768）：hover 變鮮明並顯示 tooltip，
+點按——或 `j`/`k` 移到 branch + `Enter`——以 view-only
+方式 stack 該 worktree 的 pane（永不做 git checkout；
+只有 `↳` 標記摺疊）。一般 idle pane 不占列：收合為
+space/branch 列上的 `◆`/`○`/`!` 摘要計數（圖示單獨
+出現 = 一個，2 以上才顯示數字；ascii `@`/`o`/`!`），
+pane 列只在有消息時保留（working/blocked/error、read
+error/unavailable、已改名、已選取），點計數原地展開
+一般 pane（再點收合）。`"sidebar_idle_panes": "show"`
+列出每一個 pane 列。
 Alt 方向鍵依層級切換：`Alt+↓`/`Alt+↑` 循環 stacked pane、
 `Alt+→`/`Alt+←` 循環 tab（pin 到 main）、
 `Alt+Shift+↓`/`Alt+Shift+↑` 在目前 machine 內循環
@@ -1204,7 +1214,7 @@ herdrdev/herdr-app master 驗證：`src/settings.rs`、
   該層 fallback——永遠不當機。COMMAND 裡 `/config` 開
   Settings|Keys hub（refs #636）：Tab 切頁、打字篩選、
   Left/Right/Enter 即時改安全 scalar（theme/appearance/
-  icons/motion/which_key/stack_default/space_fold/click_bar/
+  icons/motion/which_key/stack_default/space_fold/sidebar_idle_panes/click_bar/
   border_style/padding/sidebar_width/show_sidebar/
   show_tab_bar/show_status_bar/debug_overlay/project_mods）
   並存回 settings.json（保留未知 key）；`start_mode` 標示
@@ -1229,7 +1239,9 @@ rtui home 的 `layouts/<name>.json`，rtui home 覆蓋 preset）、預設 `mod`�
 路徑；啟動時 dock——沒有它就不顯示 mod 面板，僅被發現的 installed mod 不會自動開啟；herdr-app home 的 mods 僅供 import，永不自動執行 — #132）、`mod_sizes`（resize 保存的 per-mod dock 尺寸）、
 `session`/`socket` 給 hc、`sidebar_width`、`prefix`、
 `border_style`/`padding`（下方）、`space_fold`
-（`"manual"` 預設 / `"accordion"`，見上方）、`click_bar`
+（`"manual"` 預設 / `"accordion"`，見上方）、
+`sidebar_idle_panes`（`"collapse"` 預設 / `"show"`，
+見上方）、`click_bar`
 （`"full"` 預設 / `"compact"` / `"off"`，見上方）、以及 `hotkeys`
 啟用／停用／remap（下方）。`keys.json` 中 command 有
 rtui 等價物的綁定即時派發（`agent.next/prev/select`、
@@ -1329,7 +1341,7 @@ mod 的 `gap > 0` 保留其作者間距）、0 垂直 padding。
 遵循 herdr 設定模式（`settings.json` 中 snake_case key、
 顏色作為 tokens）；它與其他 rtui-only keys（`layout`、
 `mod`、`session`、`socket`、`sidebar_width`、`prefix`、
-`hotkeys`、`padding`、`show_tab_bar`、`show_status_bar`、`space_fold`、`click_bar`）
+`hotkeys`、`padding`、`show_tab_bar`、`show_status_bar`、`space_fold`、`sidebar_idle_panes`、`click_bar`）
 是同一檔案／格式中的 extensions——見使用者指南的
 稽核表。
 

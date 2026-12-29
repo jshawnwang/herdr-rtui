@@ -3811,9 +3811,9 @@
         assert_eq!(agents_of("herdr-rtui"), Some(2));
         assert_eq!(agents_of("scratch"), Some(0));
         let sp = spaces.iter().find(|sp| sp.name == "herdr-rtui").unwrap();
-        assert!(text(&space_row_line_rename(sp, true, false, 20, &cfg, None))
+        assert!(text(&space_row_line_rename(sp, true, false, 20, &cfg, None, None))
             .contains("(2) \u{25c6}2"));
-        assert!(!text(&space_row_line_rename(sp, false, false, 20, &cfg, None))
+        assert!(!text(&space_row_line_rename(sp, false, false, 20, &cfg, None, None))
             .contains("\u{25c6}"));
         assert!(text(&machine_row_line(&nodes[0], true, 20, Style::default(), &cfg))
             .contains("(3) \u{25c6}2"));
@@ -3908,7 +3908,10 @@
             let all = frame(&App::default(), &cfg, width);
             assert!(all.contains("\u{25c6} claude"), "{width}:\n{all}");
             assert!(all.contains("\u{25c6} codex"), "{width}:\n{all}");
-            assert!(all.contains("\u{25cb} shell"), "{width}:\n{all}");
+            // Plain idle shell collapses to the count
+            // on its space row (refs #768).
+            assert!(all.contains("scratch \u{25cb}"), "{width}:\n{all}");
+            assert!(!all.contains("\u{25cb} shell"), "{width}:\n{all}");
             assert!(!all.contains("\u{25c6}2"), "{width} expanded no count:\n{all}");
         }
         // Stack title list: collapsed agent title row.
@@ -3925,7 +3928,7 @@
         assert!(all.contains("t2 codex !"), "pane header:\n{all}");
         let all_ascii = frame(&App::default(), &ascii, 80);
         assert!(all_ascii.contains("@ claude"), "ascii:\n{all_ascii}");
-        assert!(all_ascii.contains("o shell"), "ascii:\n{all_ascii}");
+        assert!(all_ascii.contains("scratch o"), "ascii:\n{all_ascii}");
         let mut folded = App::default();
         folded
             .folded_spaces
@@ -5627,6 +5630,231 @@
     }
 
     #[test]
+    fn sidebar_door_and_idle_collapse_768() {
+        // Singular counts drop the number (refs #768).
+        assert_eq!(summary_count("\u{25c6}", 0), "");
+        assert_eq!(summary_count("\u{25c6}", 1), "\u{25c6}");
+        assert_eq!(summary_count("\u{25cb}", 2), "\u{25cb}2");
+        assert_eq!(summary_count("!", 1), "!");
+        let cfg = config::Config::default();
+        assert_eq!(
+            count_label("~/proj", 3, 1, true, cfg.icons),
+            "~/proj (3) \u{25c6}",
+            "folded agent count singular too"
+        );
+
+        let base = std::env::temp_dir().join(format!(
+            "rtui-sidebar-door-768-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        let repo = base.join("proj");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        std::fs::write(repo.join(".git/HEAD"), "ref: refs/heads/main\n")
+            .unwrap();
+        let admin = repo.join(".git/worktrees/fix");
+        std::fs::create_dir_all(&admin).unwrap();
+        std::fs::write(admin.join("HEAD"), "ref: refs/heads/fix-x\n")
+            .unwrap();
+        std::fs::write(admin.join("commondir"), "../..\n").unwrap();
+        let wt = base.join("proj-fix");
+        std::fs::create_dir_all(&wt).unwrap();
+        std::fs::write(
+            wt.join(".git"),
+            format!("gitdir: {}\n", admin.display()),
+        )
+        .unwrap();
+        let notes = base.join("notes");
+        std::fs::create_dir_all(&notes).unwrap();
+        let mk = |label: &str,
+                  addr: &str,
+                  cwd: &std::path::Path,
+                  status: &str| {
+            let mut t = entry(label, addr);
+            t.cwd = Some(cwd.to_string_lossy().into_owned());
+            t.status = Some(status.into());
+            t
+        };
+        let mut agent = mk("t1 claude", "t1", &repo, "working");
+        agent.agent_name = Some("claude".into());
+        let mut renamed = mk("t5 shell", "t5", &wt, "idle");
+        renamed.name_override = Some("keep".into());
+        let mut snap = hc::demo_snapshot("test");
+        snap.terminals = vec![
+            agent,
+            mk("t2 shell", "t2", &repo, "idle"),
+            mk("t3 shell", "t3", &repo, "idle"),
+            mk("t4 shell", "t4", &wt, "blocked"),
+            renamed,
+            mk("t6 shell", "t6", &notes, "idle"),
+        ];
+        snap.machines = Vec::new();
+        let mut app = App::default();
+        let spaces = app.spaces(&snap);
+        let proj_idx = spaces
+            .iter()
+            .position(|sp| sp.id.repo.is_some())
+            .unwrap();
+        let proj = spaces[proj_idx].clone();
+
+        // Counts partition the bucket; plain panes are
+        // the collapsed ones.
+        let main_counts =
+            bucket_counts(&app, &snap, &proj.id, Some(&proj.groups[0].key));
+        assert_eq!(
+            main_counts,
+            PaneCounts { agents: 1, idle: 2, attention: 0, collapsed: 2, expanded: false }
+        );
+        assert_eq!(
+            summary_suffix(&main_counts, cfg.icons),
+            " \u{25c6} \u{25cb}2"
+        );
+        let mut ascii = cfg.clone();
+        ascii.icons = config::IconSet::Ascii;
+        assert_eq!(summary_suffix(&main_counts, ascii.icons), " @ o2");
+        assert_eq!(
+            summary_suffix(
+                &PaneCounts { agents: 1, idle: 0, attention: 1, collapsed: 0, expanded: false },
+                cfg.icons
+            ),
+            "",
+            "nothing collapsed: no suffix duplicating news rows"
+        );
+        let fix_counts =
+            bucket_counts(&app, &snap, &proj.id, Some(&proj.groups[1].key));
+        assert_eq!(
+            fix_counts,
+            PaneCounts { agents: 0, idle: 1, attention: 1, collapsed: 0, expanded: false },
+            "blocked + renamed keep rows, nothing collapsed"
+        );
+
+        // Rows: news only (working agent, blocked,
+        // renamed); idle shells t2/t3/t6 have no row.
+        let rows = sidebar_rows(&snap, &app);
+        for i in [0, 3, 4] {
+            assert!(rows.contains(&SidebarRow::Terminal(i)), "t{} row", i + 1);
+        }
+        for i in [1, 2, 5] {
+            assert!(!rows.contains(&SidebarRow::Terminal(i)), "t{} collapsed", i + 1);
+        }
+        assert_eq!(main_counts.total(), 3);
+        assert!(pane_is_news(&app, &snap, 3));
+        assert!(!pane_is_news(&app, &snap, 1));
+
+        // Branch row text: counts whole, name ellipsizes
+        // first at narrow width; hover vivid, cursor fill.
+        let text = |line: &Line| -> String {
+            line.spans.iter().map(|sp| sp.content.as_ref()).collect()
+        };
+        let line = group_row_line(
+            &proj.groups[0], false, 20, &cfg,
+            Some(&main_counts), false, false,
+        );
+        assert_eq!(text(&line), "    \u{21b3} main \u{25c6} \u{25cb}2");
+        let narrow = group_row_line(
+            &proj.groups[0], false, 12, &cfg,
+            Some(&main_counts), false, false,
+        );
+        assert!(display_width(&text(&narrow)) <= 12, "{}", text(&narrow));
+        assert!(text(&narrow).contains("\u{25cb}2"), "{}", text(&narrow));
+        let hovered = group_row_line(
+            &proj.groups[0], false, 20, &cfg,
+            Some(&main_counts), true, false,
+        );
+        assert_eq!(
+            hovered.spans[2].style.fg,
+            Some(color(&cfg.palette.accent))
+        );
+        let cursor = group_row_line(
+            &proj.groups[0], false, 20, &cfg,
+            Some(&main_counts), false, true,
+        );
+        assert_eq!(
+            cursor.spans[2].style.bg,
+            Some(color(&cfg.palette.selection))
+        );
+
+        // Count click expands in place, again re-collapses.
+        let (msg, _) = sidebar_click(
+            &mut app, &snap, &cfg, SidebarHit::Counts(proj_idx, Some(0)),
+        );
+        assert!(msg.unwrap().contains("2 plain panes shown"));
+        let rows = sidebar_rows(&snap, &app);
+        assert!(rows.contains(&SidebarRow::Terminal(1)));
+        assert!(rows.contains(&SidebarRow::Terminal(2)));
+        sidebar_click(
+            &mut app, &snap, &cfg, SidebarHit::Counts(proj_idx, Some(0)),
+        );
+        assert!(!sidebar_rows(&snap, &app)
+            .contains(&SidebarRow::Terminal(1)));
+
+        // Keyboard parity: l expands the selected
+        // bucket's plain panes, h re-collapses, then
+        // h/l fall through to fold/unfold (None here).
+        app.selected = 0;
+        app.selected_group_row = None;
+        assert!(idle_expand_key(&mut app, &snap, true)
+            .unwrap()
+            .contains("2 plain panes shown"));
+        assert!(sidebar_rows(&snap, &app)
+            .contains(&SidebarRow::Terminal(1)));
+        assert!(idle_expand_key(&mut app, &snap, true).is_none());
+        assert!(idle_expand_key(&mut app, &snap, false)
+            .unwrap()
+            .contains("collapsed to counts"));
+        assert!(idle_expand_key(&mut app, &snap, false).is_none());
+
+        // Zones: branch name is the door, counts expand.
+        let layout = LayoutState {
+            sidebar_width: 22,
+            mod_dock: ModDock::Right,
+            mod_size: 30,
+            mod_name: Some("clock".into()),
+        };
+        let geo = pane_geometry(
+            ratatui::layout::Rect::new(0, 0, 100, 30),
+            &cfg,
+            &layout,
+        );
+        let zones = sidebar_zones(&app, &snap, &cfg, &geo);
+        assert!(zones.iter().any(|z| {
+            z.hit == SidebarHit::Group(proj_idx, 1)
+                && z.label.contains("stack worktree fix-x")
+        }), "{zones:?}");
+        assert!(zones.iter().any(|z| {
+            z.hit == SidebarHit::Counts(proj_idx, Some(0))
+                && z.label == "show plain panes"
+        }), "{zones:?}");
+
+        // Keyboard: j/k stops on the branch row, Enter
+        // route (sidebar_click Group) stacks only that
+        // worktree; exit restores the return pane.
+        app.selected = 0;
+        let msg = select_sidebar_row(&mut app, &snap, true)
+            .expect("row move");
+        assert!(msg.unwrap().contains("worktree fix-x"));
+        assert_eq!(app.selected, 0, "cursor move keeps selection");
+        assert!(app.selected_group_row.is_some());
+        select_sidebar_row(&mut app, &snap, true).expect("row move");
+        assert_eq!(app.selected, 3);
+        assert!(app.selected_group_row.is_none());
+        select_sidebar_row(&mut app, &snap, false).expect("row move");
+        assert!(app.selected_group_row.is_some());
+        app.selected = 0;
+        let (msg, refresh) = sidebar_click(
+            &mut app, &snap, &cfg, SidebarHit::Group(proj_idx, 1),
+        );
+        assert!(refresh);
+        assert!(msg.unwrap().contains("worktree fix-x stack (2 terminals)"));
+        let st = app.space_stack.clone().expect("branch stack");
+        assert_eq!(stack_member_indices(&app, &snap, &st), vec![3, 4]);
+        assert!(app.selected_group_row.is_none());
+        exit_space_stack(&mut app, &snap);
+        assert_eq!(app.selected, 0, "exit restores return pane");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
     fn repo_space_worktree_groups_553() {
         // Fixture repo + linked worktree (pure-fs .git
         // shapes; detection never forks git).
@@ -5691,35 +5919,43 @@
             .iter()
             .position(|r| *r == SidebarRow::Space(proj_idx))
             .unwrap();
+        // Plain idle panes collapse (refs #768): only
+        // the selected master keeps a row; the idle
+        // shell + idle helper live in the counts.
         assert_eq!(
-            &rows[pos..pos + 6],
+            &rows[pos..pos + 4],
             &[
                 SidebarRow::Space(proj_idx),
                 SidebarRow::Group(proj_idx, 0),
                 SidebarRow::Terminal(0),
-                SidebarRow::Terminal(1),
                 SidebarRow::Group(proj_idx, 1),
-                SidebarRow::Terminal(2),
             ]
         );
+        // `sidebar_idle_panes: "show"` restores every row.
+        let mut app_show = App::default();
+        app_show.sidebar_idle_panes =
+            config::SidebarIdlePanes::Show;
+        let rows_show = sidebar_rows(&snap, &app_show);
+        assert!(rows_show.contains(&SidebarRow::Terminal(1)));
+        assert!(rows_show.contains(&SidebarRow::Terminal(2)));
         // Group row text, unicode + ascii, folded count.
         let line_text = |line: &Line| -> String {
             line.spans.iter().map(|sp| sp.content.as_ref()).collect()
         };
         let cfg = config::Config::default();
         assert_eq!(
-            line_text(&group_row_line(&proj.groups[1], false, 20, &cfg)),
+            line_text(&group_row_line(&proj.groups[1], false, 20, &cfg, None, false, false)),
             "    \u{21b3} fix-x"
         );
         assert_eq!(
-            line_text(&group_row_line(&proj.groups[1], true, 20, &cfg)),
-            "    \u{21b3} fix-x (1) \u{25c6}1"
+            line_text(&group_row_line(&proj.groups[1], true, 20, &cfg, None, false, false)),
+            "    \u{21b3} fix-x (1) \u{25c6}"
         );
         let mut ascii = cfg.clone();
         ascii.icons = config::IconSet::Ascii;
         assert_eq!(
-            line_text(&group_row_line(&proj.groups[1], true, 20, &ascii)),
-            "    > fix-x (1) @1"
+            line_text(&group_row_line(&proj.groups[1], true, 20, &ascii, None, false, false)),
+            "    > fix-x (1) @"
         );
         // Folded group hides its panes from rows + j/k.
         app.toggle_group_fold(&snap, &proj.id, &proj.groups[1].key);
@@ -8158,7 +8394,8 @@
                 SidebarRow::Terminal(0),
                 SidebarRow::Terminal(1),
                 SidebarRow::Space(1),
-                SidebarRow::Terminal(2),
+                // scratch's plain idle shell collapses
+                // into its space count (refs #768).
             ],
             "machine > spaces > panes, no flat sections"
         );
@@ -8541,7 +8778,7 @@
         // Help names ~ + name click; marker folds only.
         let cfg = config::Config::default();
         let help = help_lines(&cfg, &std::collections::BTreeMap::new()).join("\n");
-        assert!(help.contains("~ / click space name"), "{help}");
+        assert!(help.contains("~ / click name"), "{help}");
         assert!(help.contains("marker folds only"), "{help}");
         assert!(!help.contains("click again folds"), "{help}");
     }
@@ -9169,9 +9406,11 @@
         let layout = LayoutState { sidebar_width: 22, mod_dock: ModDock::Hidden, mod_size: 0, mod_name: None };
         let geo = pane_geometry(frame, &cfg, &layout);
         let height = sidebar_inner_height(&geo, &App::default());
-        let rows = sidebar_rows(&snap, &App::default());
-        assert_eq!(rows.len(), 41, "local machine + 20 spaces + 20 terminals");
+        // Scroll mechanics, not collapse: show every row.
         let mut app = App::default();
+        app.sidebar_idle_panes = config::SidebarIdlePanes::Show;
+        let rows = sidebar_rows(&snap, &app);
+        assert_eq!(rows.len(), 41, "local machine + 20 spaces + 20 terminals");
         app.selected = 0;
         // Wheel over sidebar: +3 rows, selection kept.
         assert!(sidebar_wheel(&mut app, &snap, &geo, &cfg,
@@ -11886,7 +12125,7 @@ titles.contains(&"Prefix: Ctrl+A COMMAND, then"),
             unavailable: false,
             groups: Vec::new(),
         };
-        let line = space_row_line_rename(&sp, false, true, 20, &cfg, None);
+        let line = space_row_line_rename(&sp, false, true, 20, &cfg, None, None);
         assert_eq!(text(&line), "  \u{25be} api");
         assert_eq!(
             line.spans[1].style.fg,
@@ -12034,7 +12273,7 @@ titles.contains(&"Prefix: Ctrl+A COMMAND, then"),
             // claude/codex names leave no room (audit 5).
             assert!(all.contains("\u{25c6} claude"), "{width} sidebar:\n{all}");
             assert!(all.contains("\u{25c6} codex"), "{width} sidebar:\n{all}");
-            assert!(all.contains("\u{25cb} shell"), "{width} shell row unchanged:\n{all}");
+            assert!(all.contains("scratch \u{25cb}"), "{width} shell collapsed to count:\n{all}");
             assert!(!all.contains("○ shell idle"), "{width} sidebar:\n{all}");
             // Status: pill + short hints + count fit whole.
             let status = lines.last().unwrap();
@@ -12063,7 +12302,7 @@ titles.contains(&"Prefix: Ctrl+A COMMAND, then"),
         assert!(all.contains("t1"), "ascii pill:\n{all}");
         assert!(all.contains("@ claude"), "ascii sidebar:\n{all}");
         assert!(all.contains("@ codex"), "ascii sidebar:\n{all}");
-        assert!(all.contains("o shell"), "ascii shell row:\n{all}");
+        assert!(all.contains("scratch o"), "ascii shell collapsed to count:\n{all}");
         assert!(!all.contains('●') && !all.contains('○'), "no unicode symbols:\n{all}");
         // Geometry identical across icon sets (hue/shape only).
         let uni = frame(&cfg, 80);
