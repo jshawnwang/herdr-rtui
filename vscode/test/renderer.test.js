@@ -120,6 +120,14 @@ test('panel host sandboxes, injects SDK, allowlists bridge', () => {
   assert.ok(html.includes('panel_increment'));
   assert.ok(html.includes('herdrPanel'),
     'SDK bridge present in srcdoc');
+  // srcdoc inherits embedder CSP: a nonce-only outer
+  // script-src blocks author inline script (code-server
+  // finding, refs #770), so outer CSP is unsafe-inline
+  // and confinement is sandbox + inner default-src.
+  assert.ok(html.includes("script-src 'unsafe-inline'"));
+  assert.ok(!html.includes("script-src 'nonce-"));
+  assert.ok(html.includes('panel-ready'),
+    'host ready handshake for the initial snapshot');
   const refused = H.buildPanelHostHtml(
     '<script src="https://x.invalid/a.js"></script>',
     sdk, 'n', []);
