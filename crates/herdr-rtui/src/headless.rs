@@ -6037,6 +6037,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[cfg(feature = "quickjs")]
     #[test]
     fn panel_html_reply_shape_once_on_open_770() {
         let (dir, entry) = panel_html_entry(
