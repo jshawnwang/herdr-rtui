@@ -204,6 +204,10 @@ mkdir -p herdr-rtui-dev &amp;&amp; tar xzf herdr-rtui-dev.tar.gz -C herdr-rtui-d
       <li>Mod 無括號可點擊文字（refs #742）：<code>button(label, fn, {plain: true})</code> / <code>.plain()</code> 只顯示 label，靜止時 accent 色，hover/pressed/active paint 與 click dispatch 相同，intrinsic 寬度使 <code>dm · pair · details</code> 保持一行。預設 <code>[ label ]</code> button 不變。UNVERIFIED：herdr-app GUI、Android touch、Windows/macOS 真實滑鼠。</li>
       <li>Mod 可用 <code>herdr.username()</code> 讀取本機帳號名稱（refs #766），這是 upstream <code>home()</code> 旁的 rtui extension（upstream <code>api/herdr.d.ts</code> 無對應 API）：從 OS 帳號資料庫取得裸帳號名稱，永遠不讀 <code>$USER</code>/<code>%USERNAME%</code> env、無 Windows <code>DOMAIN\</code> 前綴，live、demo、<code>--check</code>、<code>--snapshot</code>、headless <code>--run-mod</code> 都回真值；帳號不明時為 <code>&quot;&quot;</code>。UNVERIFIED：macOS/Windows/Android 實機值。</li>
     </ul>
+    <h3>變更</h3>
+    <ul>
+      <li>封裝的 fork herdr-core pin 更新至 <code>dev-76feb7b21b36</code>，下載封裝內含 generic hosted opaque log（<code>hc log create/member/append/read</code>，host 排序、cursor 讀取、scoped member token、<code>--token-file</code>/<code>--token-out</code>）（refs #756，herdr-core #35/#37）。UNVERIFIED: macOS（該平台封裝 official core）、真實 LAN member join。</li>
+    </ul>
     <h3>修正</h3>
     <ul>
       <li>Linux hc 封裝 sha256 pin 已對齊 fork-dev dev-dd7b7b1085d9 資產（refs #677）；linux x86_64/aarch64 與 windows 封裝已驗證。</li>
