@@ -637,9 +637,9 @@ Caps: 200 rows, text 500 chars, input 4096 chars, group depth 4, image 262144 by
 | `text` | kind, text, bold?, dim? |
 | `unsupported` | kind, node, text, note |
 
-Verbs: `mod` open / panel / panel-action (`button` id) / panel-input (`input` id + `value`); events: `panel.changed`, `snapshot.invalidated`, `notify`. Unknown kinds/ids are explicit errors or unsupported rows, never silent no-ops. The `panel.html` escape hatch host/SDK is implemented (auto-serving/loader wiring not yet wired); it requires a declarative fallback in this vocabulary or an honest Partial/webview-only label; it never upgrades a verdict by itself.
+Verbs: `mod` open / panel / panel-action (`button` id) / panel-input (`input` id + `value`); events: `panel.changed`, `snapshot.invalidated`, `notify`. Unknown kinds/ids are explicit errors or unsupported rows, never silent no-ops. The `panel.html` escape hatch host/SDK is implemented and backend auto-serving is wired (refs #770); it requires a declarative fallback in this vocabulary or an honest Partial/webview-only label; it never upgrades a verdict by itself.
 
-UNVERIFIED: upstream mod.json parser strictness, real browser / VS Code GUI rendering, Android WebView, panel.html auto-serving/loader wiring, live multi-client session, run/exec partial policy, live hc, gesture/action/input paths, upstream shipped corpus, canvas live frame under load, live pty input/stream (read-only snapshot only).
+UNVERIFIED: upstream mod.json parser strictness, real browser / VS Code GUI rendering, Android WebView, herdr-app GUI panel.html, live multi-client session, run/exec partial policy, live hc, gesture/action/input paths, upstream shipped corpus, canvas live frame under load, live pty input/stream (read-only snapshot only).
 
 ## Trace harness + universal verdict (refs #692 slice 3)
 

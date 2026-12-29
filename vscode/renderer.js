@@ -320,6 +320,8 @@ function buildPanelHtml(panel, nonce, opts) {
     ? ' <span class="badge">' + escapeHtml(panel.badge) + '</span>' : '';
   const error = panel && panel.error
     ? '<p class="dim">' + escapeHtml(panel.error) + '</p>' : '';
+  const notice = o.notice
+    ? '<p class="dim">' + escapeHtml(o.notice) + '</p>' : '';
   const truncated = panel && panel.truncated
     ? '<p class="dim">panel truncated by the backend row limit</p>' : '';
   return '<!DOCTYPE html><html><head><meta charset="utf-8">'
@@ -349,7 +351,7 @@ function buildPanelHtml(panel, nonce, opts) {
     + 'img{max-width:100%;height:auto;display:block;margin:6px 0}'
     + '</style></head><body>'
     + '<h3>' + escapeHtml(panel && panel.title) + badge + '</h3>'
-    + error + body + truncated
+    + error + notice + body + truncated
     + '<script nonce="' + nonce + '">'
     + (o.hostScript || 'const vscode=acquireVsCodeApi();'
       + 'window.__herdrPost=(m)=>vscode.postMessage(m);')

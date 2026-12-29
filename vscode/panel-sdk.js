@@ -9,6 +9,7 @@
 (function (root) {
   'use strict';
   let snapshotCb = null;
+  let lastSnapshot = null;
   function post(msg) {
     root.parent.postMessage(
       Object.assign({ herdrPanel: 1 }, msg), '*');
@@ -16,8 +17,11 @@
   root.addEventListener('message', (event) => {
     const msg = event.data;
     if (!msg || msg.herdrPanel !== 1) return;
-    if (msg.type === 'snapshot' && snapshotCb) {
-      snapshotCb(msg.panel);
+    if (msg.type === 'snapshot') {
+      // Cache: a snapshot can arrive before the author
+      // script registers onSnapshot (host pushes on open).
+      lastSnapshot = msg.panel;
+      if (snapshotCb) snapshotCb(msg.panel);
     }
   });
   root.herdrPanel = {
@@ -31,6 +35,9 @@
         value: String(value == null ? '' : value) });
     },
     /** Receive declarative panel snapshots (view state). */
-    onSnapshot(cb) { snapshotCb = cb; },
+    onSnapshot(cb) {
+      snapshotCb = cb;
+      if (lastSnapshot) cb(lastSnapshot);
+    },
   };
 })(typeof self !== 'undefined' ? self : this);
