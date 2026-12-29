@@ -603,6 +603,8 @@ declare module "herdr" {
   export function selectedMachine(...args: any[]): any;
   /** @compat same just-us (rtui-only) — snapshot source label; no upstream equivalent */
   export function source(...args: any[]): any;
+  /** @compat same just-us (rtui-only) — bare OS account name from the OS account database, never env (refs #766); no upstream equivalent */
+  export function username(...args: any[]): any;
   /** @compat same just-us (rtui-only) — selected terminal cwd; no upstream equivalent */
   export function workdir(...args: any[]): any;
   /** @compat same just-us (rtui-only) — typed worktree operations; no upstream equivalent */

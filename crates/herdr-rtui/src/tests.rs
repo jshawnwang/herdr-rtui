@@ -1908,8 +1908,8 @@
     }
     #[test]
     fn removing_collapses_single_children_but_keeps_stacks_and_the_root() {
-        // Adapted: rtui has no Stack node and the per-tab
-        // root may collapse to a leaf (single pane).
+        // Adapted: the per-tab root may collapse to a
+        // leaf (single pane).
         let mut tree = PaneTree::leaf("a");
         tree.split("a", SplitDir::Vertical, "b");
         tree.split("b", SplitDir::Horizontal, "c");
@@ -1926,6 +1926,109 @@
         assert_eq!(tree.remove("b").as_deref(), Some("a"));
         assert_eq!(tree, PaneTree::leaf("a"));
         assert_eq!(tree.remove("a"), None, "only pane stays");
+    }
+    #[test]
+    fn partial_stack_model_persistence_migration_723() {
+        // Multi-stack tree: Stack[1-5] | Stack[6,7],
+        // each with its own active pane.
+        let mut tree = PaneTree::stack(
+            vec!["t1".into(), "t2".into(), "t3".into(), "t4".into(), "t5".into()],
+            "t5",
+        )
+        .unwrap();
+        assert_eq!(tree.stack_state(), StackState::All);
+        // Split beside the whole stack: stack intact.
+        assert!(tree.split("t5", SplitDir::Vertical, "t6"));
+        assert_eq!(tree.stack_state(), StackState::Partial);
+        assert_eq!(tree.visible_terminals(), vec!["t5", "t6"]);
+        // prefix+c focused on the plain pane: its slot
+        // becomes a second stack, split stays.
+        assert!(tree.stack_new("t6", "t7"));
+        assert_eq!(tree.terminals(), vec!["t1", "t2", "t3", "t4", "t5", "t6", "t7"]);
+        assert_eq!(tree.visible_terminals(), vec!["t5", "t7"]);
+        assert_eq!(tree.stack_for("t6").unwrap().1, "t7");
+        // prefix+c focused inside the left stack joins
+        // that stack only.
+        assert!(tree.stack_new("t5", "t8"));
+        assert_eq!(tree.stack_for("t8").unwrap().0.len(), 6);
+        assert_eq!(tree.stack_for("t6").unwrap().0.len(), 2);
+        // JSON round-trip keeps stacks + actives exact;
+        // malformed stacks reject.
+        assert_eq!(PaneTree::from_json(&tree.to_json()).unwrap(), tree);
+        for bad in [
+            serde_json::json!({"stack": {"panes": ["t1"], "active": "t1"}}),
+            serde_json::json!({"stack": {"panes": ["t1", "t1"], "active": "t1"}}),
+            serde_json::json!({"stack": {"panes": ["t1", "t2"], "active": "t9"}}),
+        ] {
+            assert_eq!(PaneTree::from_json(&bad), None, "{bad}");
+        }
+        // Rects: one per visible pane; divider between
+        // the two stack slots.
+        let area = ratatui::layout::Rect::new(0, 0, 80, 24);
+        let rects = tree.rects(area, true);
+        assert_eq!(
+            rects.iter().map(|(a, _)| a.as_str()).collect::<Vec<_>>(),
+            vec!["t8", "t7"],
+            "visible = each stack active only"
+        );
+        assert_eq!(tree.dividers(area, true).len(), 1);
+        // Stack-all keeps the partial tree exact;
+        // unstack restores it (weights included).
+        let partial = tree.clone();
+        let prev = tree.stack_all("t7").unwrap();
+        assert_eq!(prev, partial);
+        assert_eq!(tree.stack_state(), StackState::All);
+        assert_eq!(tree.unstack(Some(&prev)), Some(UnstackKind::Exact));
+        assert_eq!(tree, partial, "unstack restores multi-stack exact");
+        // Born-stacked unstack: split column.
+        let mut born = PaneTree::stack(vec!["a".into(), "b".into()], "b").unwrap();
+        assert_eq!(born.unstack(None), Some(UnstackKind::Column));
+        assert!(matches!(born, PaneTree::Column(c) if c.len() == 2));
+        // Add/close while all-stacked: unstack reconciles
+        // (prune closed, added below restored tree).
+        let mut tree = partial.clone();
+        let prev = tree.stack_all("t7").unwrap();
+        assert!(tree.stack_new("t7", "t9"));
+        assert_eq!(tree.remove("t1").as_deref(), Some("t9"));
+        assert_eq!(tree.unstack(Some(&prev)), Some(UnstackKind::Reconciled));
+        assert!(tree.contains("t9") && !tree.contains("t1"));
+        assert_eq!(tree.stack_for("t6").unwrap().0, vec!["t6", "t7"]);
+        // Close plain beside stack -> root Stack, flag syncs.
+        let mut tab = TabState::new("x");
+        tab.split = Some(PaneTree::Row(vec![
+            (0.5, PaneTree::stack(vec!["t1".into(), "t2".into()], "t2").unwrap()),
+            (0.5, PaneTree::leaf("t3")),
+        ]));
+        tab.split.as_mut().unwrap().remove("t3");
+        tab.sync_stack_flag();
+        assert!(tab.stack, "root stack after plain close");
+        assert_eq!(tab.split.unwrap().stack_state(), StackState::All);
+        // Close expanded stack pane: neighbour expands,
+        // focus stays in stack. Close collapsed: active
+        // keeps focus. Two-pane stack -> plain leaf slot.
+        let mut tree = partial.clone();
+        assert_eq!(tree.remove("t7").as_deref(), Some("t6"));
+        assert_eq!(tree.visible_terminals(), vec!["t8", "t6"]);
+        assert_eq!(tree.remove("t1").as_deref(), Some("t8"));
+        assert_eq!(tree.stack_for("t8").unwrap().0.len(), 5);
+        // Legacy migration: stacked flag + split tree ->
+        // root Stack (active = selected), old tree kept;
+        // split stays split; single keeps flag only.
+        let legacy = PaneTree::pair("t1", SplitDir::Vertical, "t2");
+        let (root, restore, stack) =
+            migrate_stack_tree(Some(legacy.clone()), true, Some("t2"), None);
+        assert!(stack);
+        assert_eq!(
+            root.unwrap(),
+            PaneTree::Stack(vec!["t1".into(), "t2".into()], "t2".into())
+        );
+        assert_eq!(restore.unwrap(), legacy);
+        let (same, none, stack) =
+            migrate_stack_tree(Some(legacy.clone()), false, Some("t1"), None);
+        assert_eq!(same.unwrap(), legacy);
+        assert!(none.is_none() && !stack);
+        let (none, _, stack) = migrate_stack_tree(None, true, Some("t1"), None);
+        assert!(none.is_none() && stack, "born-stacked single pane");
     }
     #[test]
     fn four_pane_tree_visible_clickable_spatial_at_common_widths() {
@@ -2143,6 +2246,161 @@
         );
     }
     #[test]
+    fn partial_stack_render_focus_icon_723() {
+        // Commit 2 (refs #723): each Stack node renders
+        // its own title rows + expanded pane inside its
+        // split slot; visible panes are plain leaves +
+        // each stack's active; j/k cycles only the
+        // focused stack; icon filled/half/outline with
+        // next-action label; divider beside a stack drags.
+        let snap = hc::Snapshot {
+            source: "hc connected (test)".into(),
+            live: true,
+            terminals: (1..=7)
+                .map(|i| entry(&format!("t{i} shell"), &format!("t{i}")))
+                .collect(),
+            machines: Vec::new(),
+            socket: None,
+            diagnostic: Vec::new(),
+            hc_missing: false,
+            stale: false,
+        };
+        let tree = PaneTree::Row(vec![
+            (1.0, PaneTree::stack(
+                ["t1", "t2", "t3", "t4", "t5"].iter().map(|s| s.to_string()).collect(),
+                "t2",
+            ).unwrap()),
+            (1.0, PaneTree::stack(
+                ["t6", "t7"].iter().map(|s| s.to_string()).collect(),
+                "t7",
+            ).unwrap()),
+        ]);
+        for width in [60u16, 80, 100] {
+            let output = ratatui::layout::Rect::new(0, 0, width, 24);
+            let app = App {
+                selected: 1,
+                focus_pane: FocusPane::Pane,
+                split: Some(tree.clone()),
+                ..Default::default()
+            };
+            let stacks = stack_layouts(&app, &snap, output, true);
+            assert_eq!(stacks.len(), 2, "multi-stack blocks at {width}");
+            assert_eq!(stacks[0].expanded.0, 1);
+            assert_eq!(stacks[1].expanded.0, 6, "second stack keeps its active");
+            assert_eq!(stacks[0].titles.len(), 4);
+            assert_eq!(stacks[1].titles.len(), 1);
+            for stack in &stacks {
+                assert!(stack.node.x + stack.node.width <= width);
+                assert!(stack.expanded.1.height >= 12, "expanded keeps half+");
+                for (_, r) in &stack.titles {
+                    assert!(r.x >= stack.node.x && r.x + r.width <= stack.node.x + stack.node.width);
+                }
+            }
+            let visible = visible_panes(&app, &snap, output, true).unwrap();
+            assert_eq!(
+                visible.iter().map(|(i, _)| *i).collect::<Vec<_>>(),
+                vec![1, 6],
+                "only stack actives are pane rects at {width}"
+            );
+            // Title click resolves in either stack.
+            let (idx, r) = stacks[1].titles[0];
+            let geo = Geometry {
+                output: Some(output),
+                ..pane_geometry(
+                    ratatui::layout::Rect::new(0, 0, width, 24),
+                    &config::Config::default(),
+                    &LayoutState::from_cfg(&config::Config::default()),
+                )
+            };
+            assert_eq!(
+                split_click_index(&geo, &config::Config::default(), &app, &snap, r.x + 2, r.y),
+                Some(idx)
+            );
+            // Divider between the two stacks is grabbable.
+            let cfg = config::Config::default();
+            let layout = LayoutState::from_cfg(&cfg);
+            let frame = ratatui::layout::Rect::new(0, 0, width, 24);
+            let geo = pane_geometry(frame, &cfg, &layout);
+            let out = geo.output.unwrap();
+            let hit = (out.x..out.x + out.width)
+                .find_map(|x| divider_at(&app, &snap, &geo, &cfg, x, out.y + 5));
+            assert!(hit.is_some(), "stack|stack divider at {width}");
+            // hjkl: right from left stack active lands on
+            // right stack active, never a collapsed title.
+            assert_eq!(
+                pane_neighbor(&app, &snap, output, true, FocusDir::Right),
+                Some(6), "hjkl partial at {width}");
+            // Divider drag-apply beside a stack changes
+            // neighbour weights and persists in tree JSON.
+            let mut dragged = tree.clone();
+            let hit = dragged.dividers(output, true).remove(0);
+            let mut drag = dragged.start_split_resize(hit.clone(), true, hit.line).unwrap();
+            let before = dragged.to_json();
+            dragged.apply_split_resize(&mut drag, hit.line + 6).unwrap();
+            assert_ne!(dragged.to_json(), before, "weights move at {width}");
+            assert_eq!(PaneTree::from_json(&dragged.to_json()).unwrap(), dragged);
+        }
+        // Focused-stack cycle only; other stack untouched.
+        let mut app = App {
+            selected: 1,
+            focus_pane: FocusPane::Pane,
+            split: Some(tree.clone()),
+            ..Default::default()
+        };
+        assert!(stack_active(&app, &snap));
+        cycle_stack(&mut app, &snap, true).unwrap();
+        assert_eq!(app.selected, 2);
+        let t = app.split.as_ref().unwrap();
+        assert_eq!(t.stack_for("t1").unwrap().1, "t3");
+        assert_eq!(t.stack_for("t6").unwrap().1, "t7", "other stack unchanged");
+        // Plain pane beside a stack: not stack-active.
+        let partial = PaneTree::Row(vec![
+            (1.0, PaneTree::stack(
+                ["t1", "t2"].iter().map(|s| s.to_string()).collect(), "t1",
+            ).unwrap()),
+            (1.0, PaneTree::leaf("t6")),
+        ]);
+        let plain = App {
+            selected: 5,
+            focus_pane: FocusPane::Pane,
+            split: Some(partial),
+            ..Default::default()
+        };
+        assert!(!stack_active(&plain, &snap));
+        assert_eq!(tab_stack_state(&plain), StackState::Partial);
+        assert_eq!(stack_toggle_label(&plain), "Stack all");
+        assert_eq!(stack_icon_glyph(StackState::Partial, false), "\u{25a4}");
+        assert_eq!(stack_icon_glyph(StackState::All, false), "\u{25a6}");
+        assert_eq!(stack_icon_glyph(StackState::None, false), "\u{25a1}");
+        assert_eq!(stack_icon_glyph(StackState::Partial, true), "s");
+        let all = App {
+            selected: 0,
+            split: PaneTree::stack(
+                ["t1", "t2"].iter().map(|s| s.to_string()).collect(), "t1",
+            ),
+            stack: true,
+            ..Default::default()
+        };
+        assert_eq!(tab_stack_state(&all), StackState::All);
+        assert_eq!(stack_toggle_label(&all), "Unstack");
+        // +N more caps at half the node height.
+        let many = PaneTree::stack(
+            (1..=7).map(|i| format!("t{i}")).collect(), "t1",
+        ).unwrap();
+        let app = App {
+            selected: 0,
+            split: Some(many),
+            stack: true,
+            ..Default::default()
+        };
+        let stacks = stack_layouts(
+            &app, &snap, ratatui::layout::Rect::new(0, 0, 80, 10), true,
+        );
+        assert_eq!(stacks[0].titles.len() + 1, 5, "half of 10 incl +N row");
+        assert!(stacks[0].more.is_some());
+        assert!(stacks[0].expanded.1.height >= 5);
+    }
+    #[test]
     fn stack_view_toggle_cycle_geometry_351() {
         // #351 option A: view-only stack over the existing
         // split tree. Chord: prefix+shift+s, never prefix+s.
@@ -2233,8 +2491,20 @@
         };
         let split_rects = visible_panes(&app, &snap, output, true).unwrap();
         let msg = toggle_stack(&mut app, &snap, "Ctrl+B");
-        assert!(app.stack && msg.contains("stack view"), "{msg}");
-        assert_eq!(app.split.as_ref().unwrap(), &tree, "tree untouched");
+        assert!(app.stack && msg.contains("all stacked"), "{msg}");
+        assert_eq!(
+            app.split.as_ref().unwrap(),
+            &PaneTree::Stack(
+                vec!["t1".into(), "t2".into(), "t3".into()],
+                "t2".into()
+            ),
+            "stack-all: root Stack, selected expanded (refs #723)"
+        );
+        assert_eq!(
+            app.stack_restore.as_ref().unwrap(),
+            &tree,
+            "previous tree kept exact for unstack"
+        );
         let stack = stack_layout(&app, &snap, output).unwrap();
         assert_eq!(
             stack.titles.iter().map(|(i, _)| *i).collect::<Vec<_>>(),
@@ -2291,12 +2561,17 @@
         assert_eq!(visible_panes(&app, &snap, output, true), None);
         app.zoom = None;
         assert!(stack_active(&app, &snap), "z again returns to stack");
-        // Toggle while zoomed lands in stack (defined).
-        app.stack = false;
+        // Toggle while zoomed (refs #723): unzoom first,
+        // then toggle the tree underneath — all-stack
+        // unstacks to the exact split.
         app.zoom = Some(FocusPane::Pane);
         toggle_stack(&mut app, &snap, "Ctrl+B");
-        assert!(app.stack && app.zoom.is_none(), "zoomed toggle -> stack");
-        // Toggle off restores exact split rects/weights.
+        assert!(!app.stack && app.zoom.is_none(), "zoomed toggle unzooms + unstacks");
+        assert_eq!(app.split.as_ref().unwrap(), &tree);
+        // Stack all again, then toggle off restores exact
+        // split rects/weights.
+        toggle_stack(&mut app, &snap, "Ctrl+B");
+        assert!(app.stack);
         toggle_stack(&mut app, &snap, "Ctrl+B");
         assert!(!app.stack);
         assert_eq!(app.split.as_ref().unwrap(), &tree);
@@ -2313,10 +2588,11 @@
 
         // Many panes: title block capped at half height,
         // windowed around selected, honest +N more.
-        let mut big = PaneTree::leaf("t1");
-        for i in 2..=10 {
-            assert!(big.split(&format!("t{}", i - 1), SplitDir::Vertical, &format!("t{i}")));
-        }
+        let big = PaneTree::stack(
+            (1..=10).map(|i| format!("t{i}")).collect(),
+            "t8",
+        )
+        .unwrap();
         let mut app = App {
             selected: 7,
             focus_pane: FocusPane::Pane,
@@ -2337,9 +2613,12 @@
         let narrow = ratatui::layout::Rect::new(0, 0, 30, 24);
         assert!(
             split_refusal(&app, "t8", SplitDir::Vertical, Some(narrow), true, "Ctrl+B").is_none(),
-            "stacked split renders expanded, not tree rect"
+            "split beside root stack renders stack slot + new pane"
         );
         app.stack = false;
+        app.split = Some(PaneTree::Column(
+            (1..=10).map(|i| (1.0, PaneTree::leaf(&format!("t{i}")))).collect(),
+        ));
         assert!(
             split_refusal(&app, "t8", SplitDir::Vertical, Some(narrow), true, "Ctrl+B").is_some(),
             "same split refused in split view at 30 cols"
@@ -2379,13 +2658,13 @@
             .iter()
             .find(|t| t.kind == ChromeKind::StackPane(app.selected))
             .expect("stack header icon");
-        assert!(st.enabled && st.glyph == "\u{25a4}", "{st:?}");
+        assert!(st.enabled && st.glyph == "\u{25a6}" && st.label == "Unstack", "{st:?}");
         let items = menu_items(&cfg, &app, &snap, &layout);
         assert!(
-            items.iter().any(|(label, _, k, e)| label == "split view"
+            items.iter().any(|(label, _, k, e)| label == "Unstack"
                 && matches!(k, ChromeKind::StackPane(_))
                 && *e),
-            "menu offers split view while stacked"
+            "menu offers Unstack while stacked"
         );
         let single_targets = chrome_targets(frame, &cfg, &single, &snap, &layout);
         let st = single_targets
@@ -2396,11 +2675,11 @@
         // Help names the chord + action.
         let help = help_lines(&cfg, &std::collections::BTreeMap::new()).join("\n");
         assert!(
-            help.contains("Shift+s") && help.contains("stack on/off"),
+            help.contains("Shift+s") && help.contains("Stack all / Unstack"),
             "{help}"
         );
         assert!(
-            help.contains("new pane/tab lands TYPE / close lands COMMAND"),
+            help.contains("new stacked pane lands TYPE / close lands COMMAND"),
             "{help}"
         );
 
@@ -2449,7 +2728,7 @@
             "title markers:\n{all}"
         );
         assert!(all.contains("COMMAND \u{b7}"), "stack pill:\n{all}");
-        assert!(all.contains("\u{25a4}"), "stack header icon:\n{all}");
+        assert!(all.contains("\u{25a6}"), "stack header icon:\n{all}");
         let bottom = &rows[rows.len() - 2];
         assert!(
             !bottom.contains("\u{2500}\u{2500}\u{2500}")
@@ -2574,12 +2853,12 @@
             stack_layout(&app, &snap, output).is_none(),
             "1 pane while stack on: no title row"
         );
-        // Routing: only prefix+c is context-dependent.
+        // Routing (refs #723): prefix+c always adds a
+        // stacked pane in this tab, never a new tab.
         use config::Action as A;
-        assert_eq!(stack_pane_route(&A::NewTabOrStackPane, true), (true, false));
-        assert_eq!(stack_pane_route(&A::NewTabOrStackPane, false), (false, true));
-        assert_eq!(stack_pane_route(&A::NewTab, true), (false, true), "menu/mod tab.new always a tab");
-        assert_eq!(stack_pane_route(&A::NewStackPane, false), (true, false));
+        assert_eq!(stack_pane_route(&A::NewTabOrStackPane), (true, false));
+        assert_eq!(stack_pane_route(&A::NewTab), (false, true), "menu/mod tab.new always a tab");
+        assert_eq!(stack_pane_route(&A::NewStackPane), (true, false));
         assert_eq!(config::action_for_command("tab.new"), A::NewTab);
         // herdr.run (#424) dispatch: tab.new is a real tab
         // even while stacked — it never goes through the
@@ -2637,8 +2916,8 @@
             vec![0, 1],
             "previous panes collapsed in stack order"
         );
-        // Menu: stacked offers both, honestly hinted;
-        // stack off disables new-pane-in-stack.
+        // Menu (refs #723): new tab is menu-only;
+        // new stacked pane always enabled, prefix c.
         let layout = LayoutState::from_cfg(&cfg);
         let items = menu_items(&cfg, &app, &snap, &layout);
         let row = |label: &str| {
@@ -2649,17 +2928,17 @@
                 .clone()
         };
         assert!(row("new tab").3 && row("new tab").1 == "menu");
-        assert!(row("new pane in stack").3);
-        assert!(row("new pane in stack").1.contains(" c"));
+        assert!(row("new stacked pane").3);
+        assert!(row("new stacked pane").1.contains(" c"));
         app.stack = false;
         let items = menu_items(&cfg, &app, &snap, &layout);
         let off_row = items
             .iter()
-            .find(|(l, _, _, _)| l == "new pane in stack")
+            .find(|(l, _, _, _)| l == "new stacked pane")
             .unwrap();
-        assert!(!off_row.3 && off_row.1.contains("stack off"), "{off_row:?}");
+        assert!(off_row.3 && off_row.1.contains(" c"), "{off_row:?}");
         let tab_row = items.iter().find(|(l, _, _, _)| l == "new tab").unwrap();
-        assert!(tab_row.3 && tab_row.1.contains(" c"), "{tab_row:?}");
+        assert!(tab_row.3 && tab_row.1 == "menu", "{tab_row:?}");
     }
     #[test]
     fn debug_overlay_rows_widths_ascii_and_masking() {
@@ -3532,9 +3811,9 @@
         assert_eq!(agents_of("herdr-rtui"), Some(2));
         assert_eq!(agents_of("scratch"), Some(0));
         let sp = spaces.iter().find(|sp| sp.name == "herdr-rtui").unwrap();
-        assert!(text(&space_row_line_rename(sp, true, false, 20, &cfg, None))
+        assert!(text(&space_row_line_rename(sp, true, false, 20, &cfg, None, None))
             .contains("(2) \u{25c6}2"));
-        assert!(!text(&space_row_line_rename(sp, false, false, 20, &cfg, None))
+        assert!(!text(&space_row_line_rename(sp, false, false, 20, &cfg, None, None))
             .contains("\u{25c6}"));
         assert!(text(&machine_row_line(&nodes[0], true, 20, Style::default(), &cfg))
             .contains("(3) \u{25c6}2"));
@@ -3629,7 +3908,10 @@
             let all = frame(&App::default(), &cfg, width);
             assert!(all.contains("\u{25c6} claude"), "{width}:\n{all}");
             assert!(all.contains("\u{25c6} codex"), "{width}:\n{all}");
-            assert!(all.contains("\u{25cb} shell"), "{width}:\n{all}");
+            // Plain idle shell collapses to the count
+            // on its space row (refs #768).
+            assert!(all.contains("scratch \u{25cb}"), "{width}:\n{all}");
+            assert!(!all.contains("\u{25cb} shell"), "{width}:\n{all}");
             assert!(!all.contains("\u{25c6}2"), "{width} expanded no count:\n{all}");
         }
         // Stack title list: collapsed agent title row.
@@ -3646,7 +3928,7 @@
         assert!(all.contains("t2 codex !"), "pane header:\n{all}");
         let all_ascii = frame(&App::default(), &ascii, 80);
         assert!(all_ascii.contains("@ claude"), "ascii:\n{all_ascii}");
-        assert!(all_ascii.contains("o shell"), "ascii:\n{all_ascii}");
+        assert!(all_ascii.contains("scratch o"), "ascii:\n{all_ascii}");
         let mut folded = App::default();
         folded
             .folded_spaces
@@ -3965,10 +4247,63 @@
         // No pane area (mod fills main).
         let msg = split_refusal(&app, "t4", SplitDir::Vertical, None, true, "Ctrl+B").unwrap();
         assert!(msg.contains("no terminal pane area"), "{msg}");
+        // Legacy stack flag + plain Column-10 tree
+        // (refs #723): renders as one stack block, so
+        // split beside AND below at 100x30 must not
+        // refuse on tiny raw leaf rects.
+        let legacy = PaneTree::Column((1..=10)
+            .map(|i| (0.1, PaneTree::leaf(&format!("t{i}")))).collect());
+        let mut app = App {
+            selected: 9,
+            focus_pane: FocusPane::Pane,
+            split: Some(legacy),
+            stack: true,
+            ..Default::default()
+        };
+        let big = ratatui::layout::Rect::new(0, 0, 100, 30);
+        for dir in [SplitDir::Vertical, SplitDir::Horizontal] {
+            assert_eq!(
+                split_refusal(&app, "t10", dir, Some(big), true, "Ctrl+B"),
+                None, "legacy stacked split allowed {dir:?}");
+        }
+        // Partial stack + tiny pre-existing column
+        // leaves elsewhere: splitting the huge visible
+        // pane still allowed both dirs (refs #723).
+        let partial = PaneTree::Row(vec![
+            (0.5, PaneTree::stack(
+                (1..=5).map(|i| format!("s{i}")).collect(), "s5").unwrap()),
+            (0.5, PaneTree::Column((1..=9)
+                .map(|i| (1.0 / 9.0, PaneTree::leaf(&format!("c{i}"))))
+                .collect())),
+        ]);
+        let app2 = App {
+            selected: 0, focus_pane: FocusPane::Pane,
+            split: Some(partial), ..Default::default()
+        };
+        for dir in [SplitDir::Vertical, SplitDir::Horizontal] {
+            assert_eq!(
+                split_refusal(&app2, "s5", dir, Some(big), true, "Ctrl+B"),
+                None, "tiny leaves elsewhere do not block {dir:?}");
+        }
+        // Collapsed stack target, tiny slot: split
+        // below must refuse after title block.
+        let tiny_stack = App {
+            selected: 0, focus_pane: FocusPane::Pane,
+            split: Some(PaneTree::stack(
+                (1..=5).map(|i| format!("s{i}")).collect(), "s5").unwrap()),
+            ..Default::default()
+        };
+        let short = ratatui::layout::Rect::new(0, 0, 100, 10);
+        assert!(split_refusal(&tiny_stack, "s1",
+            SplitDir::Horizontal, Some(short), true, "Ctrl+B").is_some(),
+            "collapsed target tiny slot refuses");
+        app.normalize_legacy_stack("t10");
+        assert_eq!(app.split.as_ref().unwrap().stack_state(), StackState::All);
+        assert!(app.stack_restore.is_some(), "old tree kept for unstack");
         // Help states the tree model too.
         let cfg = config::Config::default();
         let help = help_lines(&cfg, &std::collections::BTreeMap::new()).join("\n");
-        assert!(help.contains("split beside/below lands TYPE \u{b7} tree, no limit, follows pane to its tab"), "{help}");
+        assert!(help.contains("split beside/below the focused node/stack lands TYPE"), "{help}");
         assert!(!help.contains("2 panes max"), "{help}");
     }
     #[test]
@@ -4098,7 +4433,7 @@
         let layout = LayoutState::from_cfg(&cfg);
         let app = outside_app(true);
         let items = menu_items(&cfg, &app, &snap, &layout);
-        for label in ["split beside", "split below", "new pane in stack"] {
+        for label in ["split beside", "split below", "new stacked pane"] {
             let row = items.iter().find(|(l, _, _, _)| l == label).unwrap();
             assert!(row.3, "{label} enabled outside tree: {row:?}");
         }
@@ -4285,6 +4620,7 @@
             selected: Some("t9".into()),
             stack: Some(false),
             split: Some(tree3().to_json()),
+            restore: None,
             pin: None,
             flagged: true,
             active: false,
@@ -4373,6 +4709,7 @@
             selected: Some("t9".into()),
             stack: Some(false),
             split: None,
+            restore: None,
             pin: Some(pin),
             flagged: false,
             active: false,
@@ -5293,6 +5630,231 @@
     }
 
     #[test]
+    fn sidebar_door_and_idle_collapse_768() {
+        // Singular counts drop the number (refs #768).
+        assert_eq!(summary_count("\u{25c6}", 0), "");
+        assert_eq!(summary_count("\u{25c6}", 1), "\u{25c6}");
+        assert_eq!(summary_count("\u{25cb}", 2), "\u{25cb}2");
+        assert_eq!(summary_count("!", 1), "!");
+        let cfg = config::Config::default();
+        assert_eq!(
+            count_label("~/proj", 3, 1, true, cfg.icons),
+            "~/proj (3) \u{25c6}",
+            "folded agent count singular too"
+        );
+
+        let base = std::env::temp_dir().join(format!(
+            "rtui-sidebar-door-768-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        let repo = base.join("proj");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        std::fs::write(repo.join(".git/HEAD"), "ref: refs/heads/main\n")
+            .unwrap();
+        let admin = repo.join(".git/worktrees/fix");
+        std::fs::create_dir_all(&admin).unwrap();
+        std::fs::write(admin.join("HEAD"), "ref: refs/heads/fix-x\n")
+            .unwrap();
+        std::fs::write(admin.join("commondir"), "../..\n").unwrap();
+        let wt = base.join("proj-fix");
+        std::fs::create_dir_all(&wt).unwrap();
+        std::fs::write(
+            wt.join(".git"),
+            format!("gitdir: {}\n", admin.display()),
+        )
+        .unwrap();
+        let notes = base.join("notes");
+        std::fs::create_dir_all(&notes).unwrap();
+        let mk = |label: &str,
+                  addr: &str,
+                  cwd: &std::path::Path,
+                  status: &str| {
+            let mut t = entry(label, addr);
+            t.cwd = Some(cwd.to_string_lossy().into_owned());
+            t.status = Some(status.into());
+            t
+        };
+        let mut agent = mk("t1 claude", "t1", &repo, "working");
+        agent.agent_name = Some("claude".into());
+        let mut renamed = mk("t5 shell", "t5", &wt, "idle");
+        renamed.name_override = Some("keep".into());
+        let mut snap = hc::demo_snapshot("test");
+        snap.terminals = vec![
+            agent,
+            mk("t2 shell", "t2", &repo, "idle"),
+            mk("t3 shell", "t3", &repo, "idle"),
+            mk("t4 shell", "t4", &wt, "blocked"),
+            renamed,
+            mk("t6 shell", "t6", &notes, "idle"),
+        ];
+        snap.machines = Vec::new();
+        let mut app = App::default();
+        let spaces = app.spaces(&snap);
+        let proj_idx = spaces
+            .iter()
+            .position(|sp| sp.id.repo.is_some())
+            .unwrap();
+        let proj = spaces[proj_idx].clone();
+
+        // Counts partition the bucket; plain panes are
+        // the collapsed ones.
+        let main_counts =
+            bucket_counts(&app, &snap, &proj.id, Some(&proj.groups[0].key));
+        assert_eq!(
+            main_counts,
+            PaneCounts { agents: 1, idle: 2, attention: 0, collapsed: 2, expanded: false }
+        );
+        assert_eq!(
+            summary_suffix(&main_counts, cfg.icons),
+            " \u{25c6} \u{25cb}2"
+        );
+        let mut ascii = cfg.clone();
+        ascii.icons = config::IconSet::Ascii;
+        assert_eq!(summary_suffix(&main_counts, ascii.icons), " @ o2");
+        assert_eq!(
+            summary_suffix(
+                &PaneCounts { agents: 1, idle: 0, attention: 1, collapsed: 0, expanded: false },
+                cfg.icons
+            ),
+            "",
+            "nothing collapsed: no suffix duplicating news rows"
+        );
+        let fix_counts =
+            bucket_counts(&app, &snap, &proj.id, Some(&proj.groups[1].key));
+        assert_eq!(
+            fix_counts,
+            PaneCounts { agents: 0, idle: 1, attention: 1, collapsed: 0, expanded: false },
+            "blocked + renamed keep rows, nothing collapsed"
+        );
+
+        // Rows: news only (working agent, blocked,
+        // renamed); idle shells t2/t3/t6 have no row.
+        let rows = sidebar_rows(&snap, &app);
+        for i in [0, 3, 4] {
+            assert!(rows.contains(&SidebarRow::Terminal(i)), "t{} row", i + 1);
+        }
+        for i in [1, 2, 5] {
+            assert!(!rows.contains(&SidebarRow::Terminal(i)), "t{} collapsed", i + 1);
+        }
+        assert_eq!(main_counts.total(), 3);
+        assert!(pane_is_news(&app, &snap, 3));
+        assert!(!pane_is_news(&app, &snap, 1));
+
+        // Branch row text: counts whole, name ellipsizes
+        // first at narrow width; hover vivid, cursor fill.
+        let text = |line: &Line| -> String {
+            line.spans.iter().map(|sp| sp.content.as_ref()).collect()
+        };
+        let line = group_row_line(
+            &proj.groups[0], false, 20, &cfg,
+            Some(&main_counts), false, false,
+        );
+        assert_eq!(text(&line), "    \u{21b3} main \u{25c6} \u{25cb}2");
+        let narrow = group_row_line(
+            &proj.groups[0], false, 12, &cfg,
+            Some(&main_counts), false, false,
+        );
+        assert!(display_width(&text(&narrow)) <= 12, "{}", text(&narrow));
+        assert!(text(&narrow).contains("\u{25cb}2"), "{}", text(&narrow));
+        let hovered = group_row_line(
+            &proj.groups[0], false, 20, &cfg,
+            Some(&main_counts), true, false,
+        );
+        assert_eq!(
+            hovered.spans[2].style.fg,
+            Some(color(&cfg.palette.accent))
+        );
+        let cursor = group_row_line(
+            &proj.groups[0], false, 20, &cfg,
+            Some(&main_counts), false, true,
+        );
+        assert_eq!(
+            cursor.spans[2].style.bg,
+            Some(color(&cfg.palette.selection))
+        );
+
+        // Count click expands in place, again re-collapses.
+        let (msg, _) = sidebar_click(
+            &mut app, &snap, &cfg, SidebarHit::Counts(proj_idx, Some(0)),
+        );
+        assert!(msg.unwrap().contains("2 plain panes shown"));
+        let rows = sidebar_rows(&snap, &app);
+        assert!(rows.contains(&SidebarRow::Terminal(1)));
+        assert!(rows.contains(&SidebarRow::Terminal(2)));
+        sidebar_click(
+            &mut app, &snap, &cfg, SidebarHit::Counts(proj_idx, Some(0)),
+        );
+        assert!(!sidebar_rows(&snap, &app)
+            .contains(&SidebarRow::Terminal(1)));
+
+        // Keyboard parity: l expands the selected
+        // bucket's plain panes, h re-collapses, then
+        // h/l fall through to fold/unfold (None here).
+        app.selected = 0;
+        app.selected_group_row = None;
+        assert!(idle_expand_key(&mut app, &snap, true)
+            .unwrap()
+            .contains("2 plain panes shown"));
+        assert!(sidebar_rows(&snap, &app)
+            .contains(&SidebarRow::Terminal(1)));
+        assert!(idle_expand_key(&mut app, &snap, true).is_none());
+        assert!(idle_expand_key(&mut app, &snap, false)
+            .unwrap()
+            .contains("collapsed to counts"));
+        assert!(idle_expand_key(&mut app, &snap, false).is_none());
+
+        // Zones: branch name is the door, counts expand.
+        let layout = LayoutState {
+            sidebar_width: 22,
+            mod_dock: ModDock::Right,
+            mod_size: 30,
+            mod_name: Some("clock".into()),
+        };
+        let geo = pane_geometry(
+            ratatui::layout::Rect::new(0, 0, 100, 30),
+            &cfg,
+            &layout,
+        );
+        let zones = sidebar_zones(&app, &snap, &cfg, &geo);
+        assert!(zones.iter().any(|z| {
+            z.hit == SidebarHit::Group(proj_idx, 1)
+                && z.label.contains("stack worktree fix-x")
+        }), "{zones:?}");
+        assert!(zones.iter().any(|z| {
+            z.hit == SidebarHit::Counts(proj_idx, Some(0))
+                && z.label == "show plain panes"
+        }), "{zones:?}");
+
+        // Keyboard: j/k stops on the branch row, Enter
+        // route (sidebar_click Group) stacks only that
+        // worktree; exit restores the return pane.
+        app.selected = 0;
+        let msg = select_sidebar_row(&mut app, &snap, true)
+            .expect("row move");
+        assert!(msg.unwrap().contains("worktree fix-x"));
+        assert_eq!(app.selected, 0, "cursor move keeps selection");
+        assert!(app.selected_group_row.is_some());
+        select_sidebar_row(&mut app, &snap, true).expect("row move");
+        assert_eq!(app.selected, 3);
+        assert!(app.selected_group_row.is_none());
+        select_sidebar_row(&mut app, &snap, false).expect("row move");
+        assert!(app.selected_group_row.is_some());
+        app.selected = 0;
+        let (msg, refresh) = sidebar_click(
+            &mut app, &snap, &cfg, SidebarHit::Group(proj_idx, 1),
+        );
+        assert!(refresh);
+        assert!(msg.unwrap().contains("worktree fix-x stack (2 terminals)"));
+        let st = app.space_stack.clone().expect("branch stack");
+        assert_eq!(stack_member_indices(&app, &snap, &st), vec![3, 4]);
+        assert!(app.selected_group_row.is_none());
+        exit_space_stack(&mut app, &snap);
+        assert_eq!(app.selected, 0, "exit restores return pane");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
     fn repo_space_worktree_groups_553() {
         // Fixture repo + linked worktree (pure-fs .git
         // shapes; detection never forks git).
@@ -5357,35 +5919,43 @@
             .iter()
             .position(|r| *r == SidebarRow::Space(proj_idx))
             .unwrap();
+        // Plain idle panes collapse (refs #768): only
+        // the selected master keeps a row; the idle
+        // shell + idle helper live in the counts.
         assert_eq!(
-            &rows[pos..pos + 6],
+            &rows[pos..pos + 4],
             &[
                 SidebarRow::Space(proj_idx),
                 SidebarRow::Group(proj_idx, 0),
                 SidebarRow::Terminal(0),
-                SidebarRow::Terminal(1),
                 SidebarRow::Group(proj_idx, 1),
-                SidebarRow::Terminal(2),
             ]
         );
+        // `sidebar_idle_panes: "show"` restores every row.
+        let mut app_show = App::default();
+        app_show.sidebar_idle_panes =
+            config::SidebarIdlePanes::Show;
+        let rows_show = sidebar_rows(&snap, &app_show);
+        assert!(rows_show.contains(&SidebarRow::Terminal(1)));
+        assert!(rows_show.contains(&SidebarRow::Terminal(2)));
         // Group row text, unicode + ascii, folded count.
         let line_text = |line: &Line| -> String {
             line.spans.iter().map(|sp| sp.content.as_ref()).collect()
         };
         let cfg = config::Config::default();
         assert_eq!(
-            line_text(&group_row_line(&proj.groups[1], false, 20, &cfg)),
+            line_text(&group_row_line(&proj.groups[1], false, 20, &cfg, None, false, false)),
             "    \u{21b3} fix-x"
         );
         assert_eq!(
-            line_text(&group_row_line(&proj.groups[1], true, 20, &cfg)),
-            "    \u{21b3} fix-x (1) \u{25c6}1"
+            line_text(&group_row_line(&proj.groups[1], true, 20, &cfg, None, false, false)),
+            "    \u{21b3} fix-x (1) \u{25c6}"
         );
         let mut ascii = cfg.clone();
         ascii.icons = config::IconSet::Ascii;
         assert_eq!(
-            line_text(&group_row_line(&proj.groups[1], true, 20, &ascii)),
-            "    > fix-x (1) @1"
+            line_text(&group_row_line(&proj.groups[1], true, 20, &ascii, None, false, false)),
+            "    > fix-x (1) @"
         );
         // Folded group hides its panes from rows + j/k.
         app.toggle_group_fold(&snap, &proj.id, &proj.groups[1].key);
@@ -5536,6 +6106,7 @@
                 selected: Some(selected.into()),
                 stack,
                 split: split.as_ref().map(|t| t.to_json()),
+                restore: None,
                 pin: None,
                 flagged,
                 active,
@@ -5611,6 +6182,7 @@
             selected: Some(p.address.clone()),
             stack: Some(false),
             split: None,
+            restore: None,
             pin: Some(p),
             flagged,
             active: false,
@@ -6430,6 +7002,232 @@
         assert!(row_x.hint.contains("kills everywhere"));
         app.attach_unavailable = None;
         assert!(!app.selected_unavailable(&snap));
+    }
+
+    #[test]
+    fn unavailable_prune_remove_all_754() {
+        // Pick A+B (refs #754): startup auto-prune of
+        // provably-dead leaves from main/ordinary only,
+        // flagged/pin keep honest slots, one-click
+        // remove-all clears flagged + pin-tab trees,
+        // offline
+        // proves nothing, stack cycling skips slots.
+        let row = |name: &str, selected: &str,
+                   split: Option<PaneTree>, flagged: bool| {
+            config::LayoutTab {
+                name: name.into(),
+                selected: Some(selected.into()),
+                stack: Some(false),
+                split: split.as_ref().map(|t| t.to_json()),
+                restore: None,
+                pin: None,
+                flagged,
+                active: false,
+            }
+        };
+        let tree3 = PaneTree::Row(vec![
+            (0.34, PaneTree::leaf("t1")),
+            (0.33, PaneTree::leaf("t8")),
+            (0.33, PaneTree::leaf("t9")),
+        ]);
+        let mut cfg = config::Config::default();
+        cfg.layout_tabs = vec![
+            row("work", "t8", Some(tree3), false),
+            row("bronco", "t1",
+                Some(PaneTree::pair("t1", SplitDir::Vertical, "t7")),
+                true),
+        ];
+        cfg.pinned_tabs = vec![config::PinnedTab {
+            machine: "local".into(), space: "main".into(),
+            address: "t6".into(), name: "f".into(),
+        }];
+        let mut snap = hc::demo_snapshot("test");
+        snap.live = true;
+        snap.terminals = vec![entry("t1 a", "t1"), entry("t2 b", "t2")];
+        snap.machines = Vec::new();
+        // Startup: ordinary dead leaves pruned, status
+        // count 2, persisted layout clean; flagged
+        // slot kept and grouped under its layout, pin
+        // untouched with no fake slot.
+        let mut app = App::default();
+        app.restore_layout_tabs(&cfg);
+        let pruned = app.prune_dead_slots(&mut snap.clone());
+        assert_eq!(pruned, vec!["t8".to_string(), "t9".into()],
+            "ordinary dead pruned only");
+        let mut snap2 = snap.clone();
+        app.prune_dead_slots(&mut snap2);
+        app.sync_unavailable_slots(&mut snap2);
+        assert!(!snap2.terminals.iter().any(|t| t.address == "t8"
+            || t.address == "t9" || t.address == "t6"),
+            "no ordinary/pin slot synthesized");
+        let slot = snap2.terminals.iter()
+            .find(|t| t.address == "t7").expect("flagged slot kept");
+        assert_eq!(slot.status.as_deref(), Some("unavailable"));
+        assert_eq!(slot.space.as_deref(), Some("bronco"),
+            "slot groups under owning layout, not fake main");
+        let saved = app.layout_tabs(&snap2);
+        let work = saved.iter().find(|t| t.name == "work").unwrap();
+        assert_eq!(work.selected.as_deref(), Some("t1"),
+            "survivor is the ordinary tab's saved pane");
+        assert!(work.split.is_none(), "collapsed to single pane");
+        let saved_json = format!("{saved:?}");
+        assert!(!saved_json.contains("t8") && !saved_json.contains("t9"),
+            "persisted layout_tabs clean: {saved_json}");
+        assert!(saved_json.contains("t7"),
+            "flagged dead leaf persists honestly");
+        assert!(app.tabs.iter().any(|t| t.pin.as_ref()
+            .is_some_and(|p| p.address == "t6")), "pin untouched");
+        // Menu row counts the flagged slot; remove-all
+        // clears it from the flagged tree, pin stays.
+        let menu = menu_items(&config::Config::default(), &app,
+            &snap2, &LayoutState::from_cfg(&config::Config::default()));
+        let row_all = menu.iter()
+            .find(|(_, _, kind, _)| *kind == ChromeKind::RemoveAllUnavailable)
+            .expect("remove-all menu row");
+        assert_eq!(row_all.0, "?1 unavailable \u{b7} remove all");
+        assert!(row_all.3);
+        let msg = app.remove_all_unavailable_slots(&mut snap2);
+        assert_eq!(msg, "removed 1 unavailable slot");
+        let bronco = app.tabs.iter().find(|t| t.name == "bronco").unwrap();
+        assert_eq!(bronco.selected_address.as_deref(), Some("t1"));
+        assert!(bronco.split.is_none());
+        assert!(!snap2.terminals.iter().any(|t| t.address == "t7"));
+        assert!(app.tabs.iter().any(|t| t.pin.is_some()),
+            "pin still untouched after remove-all");
+        assert_eq!(app.remove_all_unavailable_slots(&mut snap2),
+            "no unavailable slots");
+        // Pin-tab tree (refs #754 follow-up, real-run
+        // shape): dead leaves inside a pin tab are
+        // NOT auto-pruned, but explicit remove-all
+        // clears them; a lone unavailable pin stays.
+        let mut app = App::default();
+        let mut pintab = TabState::new("local\u{b7}f");
+        pintab.pin = Some(config::PinnedTab {
+            machine: "local".into(), space: "main".into(),
+            address: "t1".into(), name: "f".into(),
+        });
+        pintab.split = Some(PaneTree::pair(
+            "t1", SplitDir::Vertical, "t7"));
+        pintab.selected_address = Some("t7".into());
+        app.tabs.push(pintab);
+        let mut lone = TabState::new("local\u{b7}g");
+        lone.pin = Some(config::PinnedTab {
+            machine: "local".into(), space: "main".into(),
+            address: "t6".into(), name: "g".into(),
+        });
+        lone.selected_address = Some("t6".into());
+        app.tabs.push(lone);
+        let mut snap6 = snap.clone();
+        assert!(app.prune_dead_slots(&mut snap6).is_empty(),
+            "auto-prune never touches pin tabs");
+        app.sync_unavailable_slots(&mut snap6);
+        assert!(snap6.terminals.iter().any(|t| t.address == "t7"),
+            "pin-tab dead leaf shows its slot");
+        let menu = menu_items(&config::Config::default(), &app,
+            &snap6, &LayoutState::from_cfg(&config::Config::default()));
+        let row_all = menu.iter()
+            .find(|(_, _, kind, _)| *kind == ChromeKind::RemoveAllUnavailable)
+            .expect("remove-all row for pin-tab slot");
+        assert_eq!(row_all.0, "?1 unavailable \u{b7} remove all",
+            "lone pin not counted");
+        assert_eq!(app.remove_all_unavailable_slots(&mut snap6),
+            "removed 1 unavailable slot");
+        let pintab = app.tabs.iter()
+            .find(|t| t.pin.as_ref().is_some_and(|p| p.name == "f"))
+            .unwrap();
+        assert!(pintab.split.is_none(), "pin tree collapsed");
+        assert_eq!(pintab.selected_address.as_deref(), Some("t1"),
+            "live pin pane is the survivor");
+        let lone = app.tabs.iter()
+            .find(|t| t.pin.as_ref().is_some_and(|p| p.name == "g"))
+            .unwrap();
+        assert_eq!(lone.selected_address.as_deref(), Some("t6"),
+            "lone unavailable pin stays");
+        assert_eq!(app.remove_all_unavailable_slots(&mut snap6),
+            "no unavailable slots");
+        // Offline / not live: nothing pruned.
+        let mut app = App::default();
+        app.restore_layout_tabs(&cfg);
+        let mut offline = snap.clone();
+        offline.live = false;
+        assert!(app.prune_dead_slots(&mut offline).is_empty(),
+            "demo/offline proves nothing");
+        app.sync_unavailable_slots(&mut offline);
+        assert!(offline.terminals.iter().any(|t| t.address == "t8"),
+            "offline slot kept");
+        // Remote machine unlisted: not proven dead;
+        // listed connected: pruned.
+        let mut app = App::default();
+        let mut remote = TabState::new("remote");
+        remote.split = Some(PaneTree::pair(
+            "t1", SplitDir::Vertical, "box/t9"));
+        remote.selected_address = Some("box/t9".into());
+        app.tabs.push(remote);
+        let mut snap3 = snap.clone();
+        assert!(app.prune_dead_slots(&mut snap3).is_empty(),
+            "unlisted machine proves nothing");
+        let mut machine = entry("box", "box");
+        machine.detail = "connected".into();
+        snap3.machines = vec![machine];
+        assert_eq!(app.prune_dead_slots(&mut snap3),
+            vec!["box/t9".to_string()],
+            "connected machine absence is proven death");
+        // Main death while another tab active: leaf
+        // pruned from main's tree, no slot under main.
+        let mut app = App::default();
+        app.tabs[0].split = Some(PaneTree::pair(
+            "t1", SplitDir::Vertical, "t9"));
+        app.tabs[0].selected_address = Some("t9".into());
+        let mut other = TabState::new("other");
+        other.selected_address = Some("t2".into());
+        app.tabs.push(other);
+        app.active_tab = 1;
+        app.split = None;
+        app.selected = 1;
+        let mut snap4 = snap.clone();
+        assert_eq!(app.prune_dead_slots(&mut snap4),
+            vec!["t9".to_string()]);
+        assert!(app.tabs[0].split.is_none());
+        assert_eq!(app.tabs[0].selected_address.as_deref(), Some("t1"));
+        app.sync_unavailable_slots(&mut snap4);
+        assert!(!snap4.terminals.iter().any(|t| t.address == "t9"),
+            "no slot under main");
+        assert_eq!(snap4.terminals[app.selected].address, "t2",
+            "non-selected prune never moves focus");
+        // Emptied ordinary tab is removed; active
+        // falls back to the previous tab.
+        let mut app = App::default();
+        let mut dead = TabState::new("dead");
+        dead.selected_address = Some("t9".into());
+        app.tabs.push(dead);
+        app.active_tab = 1;
+        app.selected = 0;
+        let mut snap5 = snap.clone();
+        assert_eq!(app.prune_dead_slots(&mut snap5),
+            vec!["t9".to_string()]);
+        assert_eq!(app.tabs.len(), 1, "emptied ordinary tab removed");
+        assert!(is_main_anchor(&app.tabs[app.active_tab]));
+        // Stack cycling skips slots, both directions,
+        // and steps off a slot to the next live pane.
+        let mut snap6 = snap.clone();
+        let mut slot = entry("t9 unavailable", "t9");
+        slot.status = Some("unavailable".into());
+        snap6.terminals.push(slot);
+        let mut app = App::default();
+        app.split = PaneTree::stack(
+            vec!["t1".into(), "t9".into(), "t2".into()], "t1");
+        app.stack = true;
+        app.selected = 0;
+        let msg = cycle_stack(&mut app, &snap6, true).unwrap();
+        assert_eq!(snap6.terminals[app.selected].address, "t2",
+            "cycle skips the slot: {msg}");
+        assert!(msg.contains("stack 2/2"), "{msg}");
+        cycle_stack(&mut app, &snap6, true);
+        assert_eq!(snap6.terminals[app.selected].address, "t1");
+        app.selected = 2; // the slot itself
+        cycle_stack(&mut app, &snap6, false);
+        assert_eq!(snap6.terminals[app.selected].address, "t1",
+            "stepping off a slot lands on previous live");
     }
 
     #[test]
@@ -7596,7 +8394,8 @@
                 SidebarRow::Terminal(0),
                 SidebarRow::Terminal(1),
                 SidebarRow::Space(1),
-                SidebarRow::Terminal(2),
+                // scratch's plain idle shell collapses
+                // into its space count (refs #768).
             ],
             "machine > spaces > panes, no flat sections"
         );
@@ -7979,7 +8778,7 @@
         // Help names ~ + name click; marker folds only.
         let cfg = config::Config::default();
         let help = help_lines(&cfg, &std::collections::BTreeMap::new()).join("\n");
-        assert!(help.contains("~ / click space name"), "{help}");
+        assert!(help.contains("~ / click name"), "{help}");
         assert!(help.contains("marker folds only"), "{help}");
         assert!(!help.contains("click again folds"), "{help}");
     }
@@ -8607,9 +9406,11 @@
         let layout = LayoutState { sidebar_width: 22, mod_dock: ModDock::Hidden, mod_size: 0, mod_name: None };
         let geo = pane_geometry(frame, &cfg, &layout);
         let height = sidebar_inner_height(&geo, &App::default());
-        let rows = sidebar_rows(&snap, &App::default());
-        assert_eq!(rows.len(), 41, "local machine + 20 spaces + 20 terminals");
+        // Scroll mechanics, not collapse: show every row.
         let mut app = App::default();
+        app.sidebar_idle_panes = config::SidebarIdlePanes::Show;
+        let rows = sidebar_rows(&snap, &app);
+        assert_eq!(rows.len(), 41, "local machine + 20 spaces + 20 terminals");
         app.selected = 0;
         // Wheel over sidebar: +3 rows, selection kept.
         assert!(sidebar_wheel(&mut app, &snap, &geo, &cfg,
@@ -8969,6 +9770,10 @@
             snapshot: false,
             headless: false,
             headless_socket: None,
+            tab_share_daemon: false,
+            tab_share_listen: None,
+            join_tab: None,
+            join_tab_watch: false,
             report_issue: false,
             join_invite: None,
             install_mod: None,
@@ -9004,6 +9809,10 @@
             snapshot: false,
             headless: false,
             headless_socket: None,
+            tab_share_daemon: false,
+            tab_share_listen: None,
+            join_tab: None,
+            join_tab_watch: false,
             report_issue: false,
             join_invite: None,
             install_mod: None,
@@ -9037,6 +9846,10 @@
             snapshot: false,
             headless: false,
             headless_socket: None,
+            tab_share_daemon: false,
+            tab_share_listen: None,
+            join_tab: None,
+            join_tab_watch: false,
             report_issue: false,
             join_invite: None,
             install_mod: None,
@@ -9089,6 +9902,10 @@
             snapshot: false,
             headless: false,
             headless_socket: None,
+            tab_share_daemon: false,
+            tab_share_listen: None,
+            join_tab: None,
+            join_tab_watch: false,
             report_issue: false,
             join_invite: None,
             install_mod: None,
@@ -9117,6 +9934,10 @@
                 snapshot: false,
                 headless: false,
                 headless_socket: None,
+                tab_share_daemon: false,
+                tab_share_listen: None,
+                join_tab: None,
+                join_tab_watch: false,
                 report_issue: false,
             join_invite: None,
             install_mod: None,
@@ -9231,6 +10052,10 @@
             snapshot: false,
             headless: false,
             headless_socket: None,
+            tab_share_daemon: false,
+            tab_share_listen: None,
+            join_tab: None,
+            join_tab_watch: false,
             report_issue: true,
             join_invite: None,
             install_mod: None,
@@ -9797,7 +10622,7 @@
         // Merged (refs #487): icons in the tab row, pane
         // content from row 1; demo still labelled in the
         // tab-row marker + prompt (#90).
-        assert!(lines[0].contains("\u{2691}") && lines[0].contains("\u{25a4}"), "merged icons: {}", lines[0]);
+        assert!(lines[0].contains("\u{2691}") && lines[0].contains("\u{25a1}"), "merged icons: {}", lines[0]);
         assert!(lines[1].contains("(demo output"), "content row 1: {}", lines[1]);
         assert!(lines[18].contains("not sent anywhere"), "last output: {}", lines[18]);
         assert!(lines[19].contains("demo$ ls"), "labelled demo prompt under output: {}", lines[19]);
@@ -9855,7 +10680,7 @@
         // No sidebar and no pane header: main identity
         // left of the fixed icons + demo content still
         // identify the frame (refs #627).
-        assert!(text.lines().next().unwrap().contains("t1\u{b7}local\u{b7}claude \u{25a4} | - \u{2197} \u{d7} \u{25cb} demo"), "{text}");
+        assert!(text.lines().next().unwrap().contains("t1\u{b7}local\u{b7}claude \u{25a1} | - \u{2197} \u{d7} \u{25cb} demo"), "{text}");
         assert!(text.contains("hello from t1"), "{text}");
     }
 
@@ -11300,7 +12125,7 @@ titles.contains(&"Prefix: Ctrl+A COMMAND, then"),
             unavailable: false,
             groups: Vec::new(),
         };
-        let line = space_row_line_rename(&sp, false, true, 20, &cfg, None);
+        let line = space_row_line_rename(&sp, false, true, 20, &cfg, None, None);
         assert_eq!(text(&line), "  \u{25be} api");
         assert_eq!(
             line.spans[1].style.fg,
@@ -11416,7 +12241,7 @@ titles.contains(&"Prefix: Ctrl+A COMMAND, then"),
             // the tab row at every width incl. 60 (flag
             // hidden while sidebar-focused, slot kept);
             // pane content + sidebar tree start row 1.
-            assert!(top.contains("\u{25a4} | - \u{2197} \u{00d7}"),
+            assert!(top.contains("\u{25a1} | - \u{2197} \u{00d7}"),
                 "{width} merged icons: {top}");
             assert!(lines[1].contains("\u{25be} local"),
                 "{width} tree at top: {}", lines[1]);
@@ -11448,7 +12273,7 @@ titles.contains(&"Prefix: Ctrl+A COMMAND, then"),
             // claude/codex names leave no room (audit 5).
             assert!(all.contains("\u{25c6} claude"), "{width} sidebar:\n{all}");
             assert!(all.contains("\u{25c6} codex"), "{width} sidebar:\n{all}");
-            assert!(all.contains("\u{25cb} shell"), "{width} shell row unchanged:\n{all}");
+            assert!(all.contains("scratch \u{25cb}"), "{width} shell collapsed to count:\n{all}");
             assert!(!all.contains("○ shell idle"), "{width} sidebar:\n{all}");
             // Status: pill + short hints + count fit whole.
             let status = lines.last().unwrap();
@@ -11473,11 +12298,11 @@ titles.contains(&"Prefix: Ctrl+A COMMAND, then"),
         let lines = frame(&ascii, 80);
         let all = lines.join("\n");
         assert!(lines[0].contains("o demo"), "ascii marker: {}", lines[0]);
-        assert!(lines[0].contains("S | - ^ x"), "ascii merged icons: {}", lines[0]);
+        assert!(lines[0].contains("o | - ^ x"), "ascii merged icons: {}", lines[0]);
         assert!(all.contains("t1"), "ascii pill:\n{all}");
         assert!(all.contains("@ claude"), "ascii sidebar:\n{all}");
         assert!(all.contains("@ codex"), "ascii sidebar:\n{all}");
-        assert!(all.contains("o shell"), "ascii shell row:\n{all}");
+        assert!(all.contains("scratch o"), "ascii shell collapsed to count:\n{all}");
         assert!(!all.contains('●') && !all.contains('○'), "no unicode symbols:\n{all}");
         // Geometry identical across icon sets (hue/shape only).
         let uni = frame(&cfg, 80);
@@ -11791,7 +12616,7 @@ titles.contains(&"Prefix: Ctrl+A COMMAND, then"),
         );
         assert_eq!(alt_pass_reason(AltDir::TabNext, &app, &snap), "1 tab");
         let mut off = App { stack: false, ..Default::default() };
-        assert_eq!(alt_pass_reason(AltDir::StackNext, &off, &snap), "stack off");
+        assert_eq!(alt_pass_reason(AltDir::StackNext, &off, &snap), "no focused stack");
         off.stack = true;
         off.zoom = Some(FocusPane::Pane);
         assert_eq!(alt_pass_reason(AltDir::StackNext, &off, &snap), "zoomed");
@@ -12158,4 +12983,132 @@ titles.contains(&"Prefix: Ctrl+A COMMAND, then"),
                 .map(|x| buf[(x, 0)].symbol()).collect();
             assert_eq!(drawn, marker, "marker drawn at layout x: {top:?}");
         }
+    }
+
+    #[test]
+    fn split_divider_resize_300() {
+        // Slice 1: drag internal divider, neighbours only,
+        // totals preserved, 8x4 clamp, nested other axis
+        // untouched, at 60/80/100 cols.
+        for w in [60u16, 80, 100] {
+            let area = ratatui::layout::Rect::new(0, 0, w, 24);
+            let mut tree = PaneTree::pair("t1", SplitDir::Vertical, "t2");
+            let before = tree.rects(area, true);
+            let hit = split_divider_hit(&tree, area, true, before[0].1.width - 1, 10)
+                .expect("divider on shared border");
+            // 1-cell tolerance either side, none at 2 cells.
+            assert!(split_divider_hit(&tree, area, true, hit.line - 1, 10).is_some());
+            assert!(split_divider_hit(&tree, area, true, hit.line + 1, 10).is_some());
+            assert!(split_divider_hit(&tree, area, true, hit.line + 2, 10).is_none());
+            let mut drag = tree.start_split_resize(hit.clone(), true, hit.line).unwrap();
+            let (a, b) = tree.apply_split_resize(&mut drag, hit.line + 10).unwrap();
+            assert!(!drag.clamped);
+            assert_eq!(a, before[0].1.width + 10, "{w} cols left grows by drag");
+            assert_eq!(b, before[1].1.width - 10, "{w} cols right shrinks");
+            let after = tree.rects(area, true);
+            assert_eq!(after[0].1.width + after[1].1.width, w + 1, "bordered total");
+            assert!((after[0].1.width as i32 - a as i32).abs() <= 1, "rect follows weights");
+            // Weights persist through tree JSON (layout_tabs).
+            let restored = PaneTree::from_json(&tree.to_json()).unwrap();
+            assert_eq!(restored.rects(area, true), after, "weights survive restart shape");
+            // Clamp: drag far left never below 8 wide.
+            let hit2 = split_divider_hit(&tree, area, true, after[0].1.width - 1, 10).unwrap();
+            let mut drag2 = tree.start_split_resize(hit2, true, after[0].1.width - 1).unwrap();
+            let (a2, _) = tree.apply_split_resize(&mut drag2, 0).unwrap();
+            assert!(drag2.clamped, "clamp named");
+            assert_eq!(a2, MIN_PANE_WIDTH);
+            assert!(tree.rects(area, true).iter().all(|(_, r)| r.width >= MIN_PANE_WIDTH));
+        }
+        // Nested: Row[t1, Column[t2,t3]] — dragging the
+        // column divider changes t2/t3 heights only; the
+        // row weights and t1 rect are untouched.
+        let area = ratatui::layout::Rect::new(0, 0, 100, 30);
+        let mut tree = PaneTree::pair("t1", SplitDir::Vertical, "t2");
+        assert!(tree.split("t2", SplitDir::Horizontal, "t3"));
+        let before = tree.rects(area, true);
+        let col_hit = tree.dividers(area, true).into_iter()
+            .find(|d| !d.row).expect("column divider");
+        let mut drag = tree.start_split_resize(col_hit.clone(), true, col_hit.line).unwrap();
+        let (a, b) = tree.apply_split_resize(&mut drag, col_hit.line + 5).unwrap();
+        assert_eq!(a, before[1].1.height + 5);
+        assert_eq!(b, before[2].1.height - 5);
+        let after = tree.rects(area, true);
+        assert_eq!(after[0].1, before[0].1, "other-axis neighbour untouched");
+        assert_eq!(after[1].1.width, before[1].1.width);
+        // Column clamp at 4 high.
+        let hit2 = tree.dividers(area, true).into_iter().find(|d| !d.row).unwrap();
+        let mut drag2 = tree.start_split_resize(hit2.clone(), true, hit2.line).unwrap();
+        let (_, b2) = tree.apply_split_resize(&mut drag2, 29).unwrap();
+        assert!(drag2.clamped);
+        assert_eq!(b2, MIN_PANE_HEIGHT);
+        // Three siblings: pair total preserved, third
+        // weight exact-unchanged.
+        let mut tree = PaneTree::Row(vec![
+            (0.25, PaneTree::leaf("t1")),
+            (0.25, PaneTree::leaf("t2")),
+            (0.5, PaneTree::leaf("t3")),
+        ]);
+        let hit = tree.dividers(area, true).into_iter().next().unwrap();
+        let mut drag = tree.start_split_resize(hit.clone(), true, hit.line).unwrap();
+        tree.apply_split_resize(&mut drag, hit.line + 8).unwrap();
+        if let PaneTree::Row(children) = &tree {
+            assert_eq!(children[2].0, 0.5, "non-neighbour weight untouched");
+            assert!((children[0].0 + children[1].0 - 0.5).abs() < 1e-6, "pair total");
+        } else { panic!("row"); }
+        let rects = tree.rects(area, true);
+        assert_eq!(rects.iter().map(|(_, r)| r.width).sum::<u16>(), 102, "total preserved");
+    }
+
+    #[test]
+    fn split_divider_hover_hint_300() {
+        // Hover: vivid divider + status drag hint; stack
+        // view has no divider and hints resize in split.
+        let snap = hc::demo_snapshot("test");
+        let cfg = config::Config::default();
+        let layout = LayoutState::from_cfg(&cfg);
+        let geo = pane_geometry(ratatui::layout::Rect::new(0, 0, 100, 30), &cfg, &layout);
+        let output = geo.output.unwrap();
+        let mut app = App { selected: 0, focus_pane: FocusPane::Pane, ..App::default() };
+        app.split = Some(PaneTree::pair(
+            &snap.terminals[0].address.clone(),
+            SplitDir::Vertical,
+            &snap.terminals[1].address.clone(),
+        ));
+        app.stack = false;
+        let rects = app.split.as_ref().unwrap().rects(output, true);
+        let line = rects[0].1.x + rects[0].1.width - 1;
+        let hit = divider_at(&app, &snap, &geo, &cfg, line, output.y + 5)
+            .expect("split view divider");
+        app.hover_divider = Some(hit);
+        let mod_path = std::env::temp_dir().join(format!(
+            "herdr-rtui-300-test-{}.js", std::process::id()));
+        std::fs::write(&mod_path, r#"export default {"type":"text","text":"hi"};"#).unwrap();
+        let watcher = ModWatcher::new_with(mod_path, HerdrData::default()).unwrap();
+        let render = |app: &App| {
+            let mut term = Terminal::new(
+                ratatui::backend::TestBackend::new(100, 30)).unwrap();
+            let mut hitboxes = Vec::new();
+            term.draw(|f| { let _ = draw(f, &snap, &watcher, &mut hitboxes, None, app,
+                "events: demo", &cfg, None, &layout,
+                &mut overlay::OverlayStack::default(), None,
+                &mod_graphics::FrameImages::default(),
+                ratatui_shell::FALLBACK_CELL_PX); }).unwrap();
+            term.backend().buffer().clone()
+        };
+        let buf = render(&app);
+        let text = (0..buf.area.height).map(|y| (0..buf.area.width)
+            .map(|x| buf[(x, y)].symbol()).collect::<String>())
+            .collect::<Vec<_>>().join("\n");
+        assert!(text.contains("drag divider to resize"), "status hint:\n{text}");
+        assert_eq!(buf[(line, output.y + 5)].symbol(), "\u{2503}", "vivid heavy divider");
+        // Stack view: no divider grab, hint names split.
+        app.stack = true;
+        app.hover_divider = None;
+        assert!(divider_at(&app, &snap, &geo, &cfg, line, output.y + 5).is_none(),
+            "stack view divider not grabbable");
+        let buf = render(&app);
+        let text = (0..buf.area.height).map(|y| (0..buf.area.width)
+            .map(|x| buf[(x, y)].symbol()).collect::<String>())
+            .collect::<Vec<_>>().join("\n");
+        assert!(text.contains("Unstack"), "stack hint:\n{text}");
     }

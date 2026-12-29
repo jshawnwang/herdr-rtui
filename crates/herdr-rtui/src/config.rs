@@ -47,7 +47,7 @@
 //! `sidebar_width`, `border_style`, `padding`, `show_tab_bar`,
 //! `show_status_bar`, `show_sidebar`, `auto_launch_hc`,
 //! `hc_path`, `icons`, `click_bar`, `space_color`,
-//! `space_fold`, `stack_default`, `motion`, `pane_graphics`, `mod_graphics`,
+//! `space_fold`, `sidebar_idle_panes`, `stack_default`, `motion`, `pane_graphics`, `mod_graphics`,
 //! `paint_graphics`,
 //! `debug_overlay`,
 //! `space_colors`, `hotkeys`
@@ -290,14 +290,13 @@ pub enum Action {
     /// mod `tab.new` land here — always a real tab, even
     /// while stacked (refs #427).
     NewTab,
-    /// `prefix+c` (refs #427): context key — stack on adds
-    /// a pane in the same tab (expanded+focused, after the
-    /// expanded pane), stack off opens a new tab (which
-    /// starts stacked). Only the key is context-dependent.
+    /// `prefix+c` (refs #723): always a new stacked pane
+    /// in this tab, focused-based — joins the focused
+    /// stack, or turns a plain pane's slot into a stack.
+    /// Never a new tab (menu `+` does that).
     NewTabOrStackPane,
-    /// New pane in stack (refs #427): always a pane in the
-    /// same tab, expanded+focused after the expanded pane;
-    /// turns stack on if it was off. `≡` menu mouse path.
+    /// New stacked pane (refs #723): same focused-based
+    /// placement as `prefix+c`. `≡` menu mouse path.
     NewStackPane,
     /// Cycle tabs (`Alt+Right`/`Alt+Left` default, refs
     /// #459: default `prefix+n`/`p` tab-cycle removed —
@@ -883,9 +882,8 @@ pub fn builtin_prefix_action_pinned(
         // prefix+q still wins (consulted before this), and
         // hotkeys off / remap / disable turn it off above.
         "q" if !chord.shift => Some(Action::Quit),
-        // #427: prefix+c is context-dependent (stack on =
-        // pane in same tab, off = new tab); menu/mod
-        // `tab.new` stays a real tab via Action::NewTab.
+        // #723: prefix+c always adds a stacked pane in
+        // this tab; menu/mod `tab.new` is the real tab.
         "c" if !chord.shift => Some(Action::NewTabOrStackPane),
         // Hide/show the left sidebar (spaces/machines) with
         // the default mod too, not only legacy-hotkeys:
@@ -916,8 +914,8 @@ pub fn builtin_prefix_action_pinned(
         // the clickable bar (shift+= is `+`, not claimed).
         "=" if !chord.shift => Some(Action::Menu),
         "z" if !chord.shift => Some(Action::ZoomToggle),
-        // #351: prefix+shift+s toggles stack view over the
-        // existing split tree; prefix+s (unshifted) stays
+        // #723: prefix+shift+s toggles Stack all /
+        // Unstack, never spawns; prefix+s (unshifted) stays
         // legacy settings and is never claimed here.
         "s" if chord.shift => Some(Action::StackToggle),
         // #667: prefix+f floats/unfloats the focused
@@ -1580,8 +1578,9 @@ pub struct PinnedTab {
 }
 
 /// Persisted tab/layout (refs #497 slice 3): name,
-/// focus address, stack mode, split tree JSON
-/// ({leaf}|{row:\[\[ratio,node\]\]}|{col:[...]}), pin.
+/// focus address, stack mode, layout tree JSON
+/// ({leaf}|{row:\[\[ratio,node\]\]}|{col:[...]}|
+/// {stack:{panes,active}}, refs #723), pin.
 /// `flagged` (refs #631): a named multi-pane layout
 /// copied into its own numbered tab; absent in older
 /// settings files = an ordinary layout tab.
@@ -1597,6 +1596,9 @@ pub struct LayoutTab {
     pub selected: Option<String>,
     pub stack: Option<bool>,
     pub split: Option<serde_json::Value>,
+    /// Pre-stack tree JSON for unstack-restore
+    /// (refs #723); absent = born-stacked / legacy.
+    pub restore: Option<serde_json::Value>,
     pub pin: Option<PinnedTab>,
     pub flagged: bool,
     pub active: bool,
@@ -2013,6 +2015,35 @@ impl SpaceFold {
     }
 }
 
+/// Sidebar plain-pane rows (settings
+/// `sidebar_idle_panes`, rtui extension, refs #768):
+/// `collapse` (default) hides plain idle pane rows
+/// behind the `◆`/`○`/`!` summary counts on the
+/// space/branch row (news panes keep their row);
+/// `show` lists every pane row as before.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SidebarIdlePanes {
+    #[default]
+    Collapse,
+    Show,
+}
+
+impl SidebarIdlePanes {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim() {
+            "collapse" => Some(Self::Collapse),
+            "show" => Some(Self::Show),
+            _ => None,
+        }
+    }
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Collapse => "collapse",
+            Self::Show => "show",
+        }
+    }
+}
+
 /// Clickable chrome bar (settings `click_bar`, rtui
 /// extension, #301): `full` (default) shows every click
 /// target, `compact` shows fewer, `off` hides the bar.
@@ -2142,6 +2173,9 @@ pub struct Config {
     /// Sidebar space folding mode (rtui extension).
     /// Default manual; see `SpaceFold`.
     pub space_fold: SpaceFold,
+    /// Sidebar plain-pane rows (rtui extension, refs
+    /// #768). Default collapse; see `SidebarIdlePanes`.
+    pub sidebar_idle_panes: SidebarIdlePanes,
     /// Which-key menu after prefix pause (rtui extension).
     pub which_key: bool,
     /// Stack mode default for tabs at launch / new tabs
@@ -2314,6 +2348,7 @@ impl Default for Config {
             icons: IconSet::Unicode,
             click_bar: ClickBar::Full,
             space_fold: SpaceFold::Manual,
+            sidebar_idle_panes: SidebarIdlePanes::Collapse,
             space_color: true,
             space_colors: BTreeMap::new(),
             agent_colors: BTreeMap::new(),
@@ -2493,6 +2528,106 @@ pub fn user_home() -> PathBuf {
     }
 }
 
+/// Bare account name from a raw OS value (refs #766):
+/// trims whitespace/newline and strips a Windows
+/// `DOMAIN\` prefix. Unknown (`None`), empty, or a
+/// value still carrying whitespace/control characters
+/// after trimming is honest "" — never a guess.
+fn bare_username(raw: Option<&str>) -> String {
+    let Some(raw) = raw else { return String::new() };
+    let name = raw.trim().rsplit('\\').next().unwrap_or("");
+    if name.is_empty()
+        || name.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        String::new()
+    } else {
+        name.to_string()
+    }
+}
+
+/// OS account name for mods (`herdr.username()`, rtui
+/// extension refs #766; upstream herdr.d.ts has `home()`
+/// only): from the OS account database — `getpwuid_r`
+/// on the effective uid (Unix/macOS/Android), the
+/// Windows account name via `GetUserNameW` — never
+/// $USER/%USERNAME% env, which is spoofable and often
+/// inherited unchanged across sudo/shared sessions.
+/// Bare name on every platform; "" when the account
+/// cannot be resolved. Cached: herdr_data rebuilds per
+/// snapshot and NSS lookups are not free.
+pub fn username() -> String {
+    static CACHE: std::sync::OnceLock<String> =
+        std::sync::OnceLock::new();
+    CACHE.get_or_init(os_username).clone()
+}
+
+#[cfg(unix)]
+fn os_username() -> String {
+    // SAFETY: getpwuid_r writes into our pwd + buffer;
+    // pw_name is copied out before either is dropped.
+    // Buffer grows on ERANGE (large NSS records).
+    unsafe {
+        let uid = libc::geteuid();
+        let mut size = 1024usize;
+        loop {
+            let mut pwd: libc::passwd = std::mem::zeroed();
+            let mut buf = vec![0u8; size];
+            let mut result: *mut libc::passwd =
+                std::ptr::null_mut();
+            let rc = libc::getpwuid_r(
+                uid,
+                &mut pwd,
+                buf.as_mut_ptr() as *mut libc::c_char,
+                size,
+                &mut result,
+            );
+            if rc == libc::ERANGE && size < 64 * 1024 {
+                size *= 2;
+                continue;
+            }
+            if rc != 0 || result.is_null() || pwd.pw_name.is_null()
+            {
+                return String::new();
+            }
+            let name = std::ffi::CStr::from_ptr(pwd.pw_name)
+                .to_string_lossy()
+                .into_owned();
+            return bare_username(Some(&name));
+        }
+    }
+}
+
+#[cfg(windows)]
+fn os_username() -> String {
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn GetUserNameW(
+            buffer: *mut u16,
+            size: *mut u32,
+        ) -> i32;
+    }
+    // SAFETY: GetUserNameW writes at most `size` UTF-16
+    // units into our buffer and reports the count
+    // including the NUL terminator on success.
+    unsafe {
+        let mut buf = [0u16; 256];
+        let mut size = buf.len() as u32;
+        if GetUserNameW(buf.as_mut_ptr(), &mut size) == 0
+            || size == 0
+        {
+            return String::new();
+        }
+        let name =
+            String::from_utf16_lossy(&buf[..(size - 1) as usize]);
+        bare_username(Some(&name))
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
+fn os_username() -> String {
+    String::new()
+}
+
 fn config_base_from(get: &dyn Fn(&str) -> Option<String>) -> PathBuf {
     if let Some(p) = env_path_from(get, "XDG_CONFIG_HOME") {
         return p;
@@ -2544,7 +2679,7 @@ fn rtui_home_from(over: &Overrides, get: &dyn Fn(&str) -> Option<String>) -> Pat
 const APPLIED_KEYS: &[&str] = &[
     "theme", "appearance", "colors", "layout", "mod", "session", "socket",
     "sidebar_width", "hotkeys", "prefix", "border_style", "padding",
-    "show_tab_bar", "show_status_bar", "show_sidebar", "icons", "click_bar", "space_color", "space_colors", "agent_colors", "space_fold", "which_key", "stack_default", "motion", "pane_graphics", "mod_graphics", "paint_graphics", "debug_overlay", "share_host_pointer", "which_key_delay_ms", "main_split", "mod_sizes",
+    "show_tab_bar", "show_status_bar", "show_sidebar", "icons", "click_bar", "space_color", "space_colors", "agent_colors", "space_fold", "sidebar_idle_panes", "which_key", "stack_default", "motion", "pane_graphics", "mod_graphics", "paint_graphics", "debug_overlay", "share_host_pointer", "which_key_delay_ms", "main_split", "mod_sizes",
     "layout_version", "start_focus", "start_locked", "start_mode", "knownAgents", "known_agents", "overlay_windows", "float_pane_rect", "pinned_tabs",
     "pinned_mods", "dir_mods", "project_mods",
     "pinned_mod_state", "layout_tabs", "folded_spaces", "space_names", "bookmarks",
@@ -4253,6 +4388,27 @@ impl Config {
         }
     }
 
+    /// `sidebar_idle_panes`: collapse|show plain sidebar
+    /// pane rows (refs #768). Invalid values are
+    /// reported and fall back to collapse, never fatal.
+    fn set_sidebar_idle_panes(&mut self, value: &str, source: &str) {
+        match SidebarIdlePanes::parse(value) {
+            Some(m) => {
+                self.sidebar_idle_panes = m;
+                self.report.applied.push(format!(
+                    "sidebar_idle_panes={} ({source})",
+                    m.name()
+                ));
+            }
+            None => {
+                self.sidebar_idle_panes = SidebarIdlePanes::Collapse;
+                self.report.errors.push(format!(
+                    "invalid sidebar_idle_panes {value:?} (collapse|show); falling back to collapse"
+                ));
+            }
+        }
+    }
+
     /// `click_bar`: full|compact|off clickable chrome bar
     /// (#301). Invalid values are reported and fall back
     /// to full, never fatal.
@@ -4823,6 +4979,7 @@ impl Config {
                                 selected: row.get("selected").and_then(|x| x.as_str()).filter(|x| !x.trim().is_empty()).map(str::to_string),
                                 stack,
                                 split: row.get("split").filter(|x| !x.is_null()).cloned(),
+                                restore: row.get("restore").filter(|x| !x.is_null()).cloned(),
                                 pin,
                                 flagged,
                                 active,
@@ -4985,6 +5142,18 @@ impl Config {
                     self.space_fold = SpaceFold::Manual;
                     self.report.errors.push(
                         "space_fold must be a string (manual|accordion); falling back to manual"
+                            .into(),
+                    );
+                }
+            }
+        }
+        if let Some(v) = settings.get("sidebar_idle_panes") {
+            match v.as_str() {
+                Some(m) => self.set_sidebar_idle_panes(m, "settings"),
+                None => {
+                    self.sidebar_idle_panes = SidebarIdlePanes::Collapse;
+                    self.report.errors.push(
+                        "sidebar_idle_panes must be a string (collapse|show); falling back to collapse"
                             .into(),
                     );
                 }
@@ -6011,7 +6180,8 @@ impl Config {
     pub fn persist_layout_tabs(&self, tabs: &[LayoutTab]) -> Result<PathBuf, String> {
         let rows: Vec<Value> = tabs.iter().map(|t| serde_json::json!({
             "name": t.name, "selected": t.selected, "stack": t.stack,
-            "split": t.split, "flagged": t.flagged, "active": t.active,
+            "split": t.split, "restore": t.restore,
+            "flagged": t.flagged, "active": t.active,
             "pin": t.pin.as_ref().map(|p| serde_json::json!({
                 "machine": p.machine, "space": p.space,
                 "address": p.address, "name": p.name,
@@ -6225,6 +6395,7 @@ impl Config {
         push("which_key", boolv(self.which_key), bools(), "prefix pause menu", false);
         push("stack_default", boolv(self.stack_default), bools(), "new tabs stacked", false);
         push("space_fold", self.space_fold.name().into(), vec!["manual".into(), "accordion".into()], "sidebar folding", false);
+        push("sidebar_idle_panes", self.sidebar_idle_panes.name().into(), vec!["collapse".into(), "show".into()], "plain pane rows", false);
         push("click_bar", self.click_bar.name().into(), vec!["full".into(), "compact".into(), "off".into()], "clickable chrome", false);
         push(
             "border_style",
@@ -6508,7 +6679,7 @@ impl Config {
             self.layout_name.as_deref().unwrap_or("-")
         );
         let _ = writeln!(out, 
-            "config: border_style {} padding {} show_tab_bar {} show_status_bar {} show_sidebar {} icons {} click_bar {} space_fold {} stack_default {} motion {} paint_graphics {} debug_overlay {} space_color {} sidebar_width {} main_split_legacy {} mod_sizes {:?} auto_launch_hc {} hc_path {} border {} focus {}",
+            "config: border_style {} padding {} show_tab_bar {} show_status_bar {} show_sidebar {} icons {} click_bar {} space_fold {} sidebar_idle_panes {} stack_default {} motion {} paint_graphics {} debug_overlay {} space_color {} sidebar_width {} main_split_legacy {} mod_sizes {:?} auto_launch_hc {} hc_path {} border {} focus {}",
             self.border_style.name(),
             self.padding,
             self.show_tab_bar,
@@ -6517,6 +6688,7 @@ impl Config {
             self.icons.name(),
             self.click_bar.name(),
             self.space_fold.name(),
+            self.sidebar_idle_panes.name(),
             self.stack_default,
             self.motion,
             self.paint_graphics.name(),
@@ -7678,6 +7850,69 @@ mod tests {
     }
 
     #[test]
+    fn sidebar_idle_panes_config_settings_and_fallback() {
+        // #768: default collapse; show applied+reported;
+        // invalid/non-string fall back to collapse.
+        assert_eq!(
+            Config::default().sidebar_idle_panes,
+            SidebarIdlePanes::Collapse
+        );
+        let app = tmp("idlepanes-app");
+        let rtui = tmp("idlepanes-rtui");
+        write(
+            &rtui.join("settings.json"),
+            r#"{"sidebar_idle_panes":"show"}"#,
+        );
+        let over = Overrides {
+            app_home: Some(app.clone()),
+            rtui_home: Some(rtui.clone()),
+            ..Default::default()
+        };
+        let cfg = Config::load(&over);
+        assert_eq!(cfg.sidebar_idle_panes, SidebarIdlePanes::Show);
+        assert!(cfg
+            .report
+            .applied
+            .iter()
+            .any(|a| a.contains("sidebar_idle_panes=show")));
+        assert!(!cfg
+            .report
+            .unknown
+            .contains(&"sidebar_idle_panes".to_string()));
+        assert!(cfg
+            .report_text()
+            .contains("sidebar_idle_panes show"));
+        write(
+            &rtui.join("settings.json"),
+            r#"{"sidebar_idle_panes":"hide"}"#,
+        );
+        let cfg = Config::load(&over);
+        assert_eq!(
+            cfg.sidebar_idle_panes,
+            SidebarIdlePanes::Collapse
+        );
+        assert!(cfg
+            .report
+            .errors
+            .iter()
+            .any(|e| e.contains("sidebar_idle_panes")));
+        write(
+            &rtui.join("settings.json"),
+            r#"{"sidebar_idle_panes":true}"#,
+        );
+        let cfg = Config::load(&over);
+        assert_eq!(
+            cfg.sidebar_idle_panes,
+            SidebarIdlePanes::Collapse
+        );
+        assert!(cfg
+            .report
+            .errors
+            .iter()
+            .any(|e| e.contains("sidebar_idle_panes")));
+    }
+
+    #[test]
     fn paint_graphics_config_settings_and_fallback() {
         // #513: default auto; kitty/braille applied+reported;
         // invalid/non-string fall back to auto.
@@ -8082,6 +8317,24 @@ mod tests {
     // absolute on Windows (no drive prefix), so env_path_from
     // correctly ignores them there (#187). Windows home comes
     // from %USERPROFILE% instead.
+    #[test]
+    fn bare_username_strips_domain_and_rejects_unknown() {
+        // refs #766: pure function, so the Windows shape
+        // is tested on Linux CI too. Fake names only.
+        assert_eq!(bare_username(None), "");
+        assert_eq!(bare_username(Some("")), "");
+        assert_eq!(bare_username(Some("  \n")), "");
+        assert_eq!(bare_username(Some("alice")), "alice");
+        assert_eq!(bare_username(Some(" alice\n")), "alice");
+        assert_eq!(bare_username(Some("DOMAIN\\alice")), "alice");
+        assert_eq!(
+            bare_username(Some("DOMAIN\\alice\r\n")),
+            "alice"
+        );
+        assert_eq!(bare_username(Some("DOMAIN\\")), "");
+        assert_eq!(bare_username(Some("al ice")), "");
+    }
+
     #[cfg(unix)]
     #[test]
     fn termux_paths_from_prefix_and_home() {
@@ -9006,7 +9259,8 @@ mod tests {
         let settings: Map<String, Value> = serde_json::from_str(
             r#"{"layout_tabs":[
                 {"name":"bronco","selected":"t3","stack":false,
-                 "split":{"row":[[0.5,{"leaf":"t1"}],[0.5,{"leaf":"t2"}]]},
+                 "split":{"row":[[0.5,{"stack":{"panes":["t1","t2"],"active":"t2"}}],[0.5,{"leaf":"t3"}]]},
+                 "restore":{"row":[[0.5,{"leaf":"t1"}],[0.5,{"leaf":"t2"}]]},
                  "pin":null,"flagged":true,"active":true},
                 {"name":"old","selected":"t1","split":null,"pin":null},
                 {"name":"badpin","selected":"t1","stack":true,"split":null,
@@ -9021,6 +9275,10 @@ mod tests {
         assert!(cfg.layout_tabs[0].flagged);
         assert!(cfg.layout_tabs[0].active, "last-active marker parsed");
         assert_eq!(cfg.layout_tabs[0].stack, Some(false));
+        assert!(cfg.layout_tabs[0].split.as_ref().unwrap().to_string().contains("\"stack\""),
+            "stack node tree parsed (refs #723)");
+        assert!(cfg.layout_tabs[0].restore.is_some(),
+            "pre-stack restore tree parsed (refs #723)");
         assert!(!cfg.layout_tabs[1].flagged, "legacy row ordinary");
         assert_eq!(cfg.layout_tabs[1].stack, None,
             "legacy row without stack takes stack_default on restore");
@@ -9041,6 +9299,7 @@ mod tests {
         let text = fs::read_to_string(&path).unwrap();
         assert!(text.contains("\"flagged\": true"), "{text}");
         assert!(text.contains("\"active\": true"), "{text}");
+        assert!(text.contains("\"restore\""), "restore persisted: {text}");
         assert!(text.contains("\"sidebar_width\": 24"), "keys preserved: {text}");
     }
 

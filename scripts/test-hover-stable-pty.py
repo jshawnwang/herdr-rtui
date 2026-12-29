@@ -269,7 +269,7 @@ check("real hc: one terminal", len(terminals()) == 1,
 # flag, stack, split beside, split below, zoom, close
 # in fixed slots 2 cells apart.
 top = tui.screen.line(0)
-idx = top.find("\u2691 \u25a4 | - \u2197 \u00d7")
+idx = max(top.find("\u2691 " + g + " | - \u2197 \u00d7") for g in "\u25a6\u25a4\u25a1")
 check("cluster in tab row", idx >= 0, repr(top))
 flag_x = idx + 1
 beside_x, below_x = flag_x + 4, flag_x + 6

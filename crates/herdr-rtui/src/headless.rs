@@ -1268,6 +1268,7 @@ pub fn panel_rows(
                                 "label": label,
                                 "active": node.active,
                                 "disabled": node.disabled,
+                                "plain": node.plain,
                             }))
                         }
                         _ => self.push(rows, json!({

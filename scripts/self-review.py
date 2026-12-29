@@ -302,18 +302,26 @@ def check_demo_labelled(binary, outdir):
     # NEXT patch (<next-patch>-pr<PR>-<MMDDHHMM>, e.g. last
     # release 0.2.9 -> 0.2.10-pr111-12122229): semver sorts
     # 0.2.9-pr... BEFORE released 0.2.9, so stamping the
-    # released base is wrong. PR derived from the merge
-    # commit, pr0 fallback, never the old bare timestamp.
+    # released base is wrong. PR resolved from the HEAD commit
+    # via the API (refs #751), g<shortsha> for a direct commit,
+    # never pr0 and never the issue number as the PR.
     release_yml = read(".github/workflows/release.yml")
-    if 'version="${base}-pr${pr}-${stamp}"' in release_yml \
-            and 'patch=$((10#$patch + 1))' in release_yml \
-            and "Merge pull request" in release_yml \
-            and 'pr="${pr:-0}"' in release_yml:
+    stamp_rc, stamp_out, stamp_err = run(
+        ["sh", "scripts/test-dev-stamp.sh"])
+    if 'patch=$((10#$patch + 1))' in release_yml \
+            and "commits/${HEAD_SHA}/pulls" in release_yml \
+            and "pull-requests: read" in release_yml \
+            and "scripts/dev-stamp.sh" in release_yml \
+            and 'pr="${pr:-0}"' not in release_yml \
+            and stamp_rc == 0:
         report("PASS", "dev/version-pr",
-               "dev version = next-patch prerelease, pr<PR> before timestamp")
+               "dev version = next-patch prerelease, PR from commit "
+               "lookup, g<shortsha> direct, never pr0 "
+               f"({stamp_out.strip().splitlines()[-1] if stamp_out.strip() else 'stamp cases pass'})")
     else:
         report("FAIL", "dev/version-pr",
-               "release.yml dev version lost next-patch/pr<PR> stamp")
+               "release.yml/dev-stamp.sh lost next-patch pr<PR>/"
+               f"g<shortsha> stamp (test rc={stamp_rc} {stamp_err.strip()})")
 
     # No dev Android (refs #415): APK builds only on v* tags +
     # manual dispatch; dev musl (x86_64 + aarch64) unchanged.
@@ -404,14 +412,15 @@ def check_frame_nonsense(snap, label):
         report("FAIL", f"frame/real-tabs[{label}]",
                f"tab bar is labels, not real tabs: {bar.strip()[:70]}")
 
-    # Agent marker + hierarchy (refs #349/#551): agent
+    # Agent marker + hierarchy (refs #349/#551/#768): agent
     # panes show ◆ in the sidebar icon cell (colour =
-    # status), plain shell keeps its symbol, names not
+    # status), the plain idle shell collapses into the
+    # ○ count on its space row, names not
     # ellipsized away, one icon per line: machine/space
     # lines carry only the fold marker (no @, no
     # aggregate status symbol).
     if "◆ claude" in snap and "◆ codex" in snap \
-            and "○ shell" in snap \
+            and "\u25be scratch ○" in snap and "○ shell" not in snap \
             and "\u25be local" in snap and "local (3)" not in snap \
             and "○ shell idle" not in snap \
             and "@ local" not in snap and "@ this machine" not in snap \
@@ -428,7 +437,7 @@ def check_frame_nonsense(snap, label):
     # below and no terminals section.
     order = [snap.find(x) for x in
              ("\u25be local", "\u25be herdr-rtui",
-              "◆ claude", "◆ codex", "\u25be scratch", "○ shell")]
+              "◆ claude", "◆ codex", "\u25be scratch ○")]
     if (all(i >= 0 for i in order) and order == sorted(order)
             and "machines —" not in snap
             and "— terminals" not in snap):
@@ -475,7 +484,7 @@ def check_frame_nonsense(snap, label):
     first_row = lines[1] if len(lines) > 1 else ""
     status_row = lines[-1] if lines else ""
     chrome_ok = (
-        re.search(r"t\d+·\S+·\S+ \u25a4 \| - \u2197 \u00d7", bar_row)
+        re.search(r"t\d+·\S+·\S+ [\u25a6\u25a4\u25a1] \| - \u2197 \u00d7", bar_row)
         and "\u2691" in bar_row
         and bar_row.startswith(">_ +")
         and "machines" not in snap

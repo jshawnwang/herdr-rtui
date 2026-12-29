@@ -7,8 +7,8 @@
 //! Stock upstream: works — rtui view state, no upstream shape changed.
 
 use crate::{config, hc, sharing};
-use crate::{Duration, GroupInfo, HOVER_GRACE_MS, MachineInfo, ModDock, RenameTarget, SidebarRow, SpaceInfo, SplitDir, dir_space_id, handover_writer_label, is_main_anchor, is_main_tab, pane_short_id, pin_label, pin_of, exit_space_stack, leave_space_stack, reconcile_space_stack, sidebar_rows, space_stack_view_only_refusal, spaces_of, tab_number, terminal_git, terminal_row_text, terminal_space_id};
-use crate::{FocusDir, Args, AskLine, ChromeKind, DebugState, HerdrData, HerdrEntry, MachineState, ModBadge, ModPicker, FloatPane, PaneTree, PathBuf, SpaceId, SpaceRename, SpaceStackState, TabState, agent_marker, ask_agent_label, help_sections, llm_config_path, machine_nodes, prefix_label, prefix_spec, report_issue_url, report_markdown, terminal_machine_id, terminal_space};
+use crate::{Duration, GroupInfo, HOVER_GRACE_MS, MachineInfo, ModDock, RenameTarget, SidebarRow, SpaceInfo, SplitDir, dir_space_id, handover_writer_label, is_main_anchor, is_main_tab, migrate_stack_tree, pane_short_id, pin_label, pin_of, exit_space_stack, leave_space_stack, reconcile_space_stack, sidebar_rows, space_stack_view_only_refusal, spaces_of, tab_number, terminal_git, terminal_row_text, terminal_space_id};
+use crate::{FocusDir, Args, AskLine, ChromeKind, DebugState, DividerHit, HerdrData, HerdrEntry, MachineState, ModBadge, ModPicker, FloatPane, PaneTree, PathBuf, SpaceId, SpaceRename, SpaceStackState, TabState, agent_marker, ask_agent_label, help_sections, llm_config_path, machine_nodes, prefix_label, prefix_spec, report_issue_url, report_markdown, terminal_machine_id, terminal_space};
 
 pub(crate) fn herdr_data(snap: &hc::Snapshot, app: &App, args: &Args) -> HerdrData {
     let cfg = &args.cfg;
@@ -110,6 +110,7 @@ pub(crate) fn herdr_data(snap: &hc::Snapshot, app: &App, args: &Args) -> HerdrDa
             .to_string_lossy()
             .into_owned(),
         home: config::user_home().to_string_lossy().into_owned(),
+        username: config::username(),
         checking: args.check,
         demo: args.demo,
         // #152: configured prefix + host help sections, so mods
@@ -304,6 +305,23 @@ pub(crate) struct App {
     /// the live/snapshot App is created and on config
     /// reload.
     pub(crate) space_fold: config::SpaceFold,
+    /// Sidebar plain-pane rows from settings
+    /// `sidebar_idle_panes` (collapse default, or show;
+    /// refs #768). Set from cfg with `space_fold`.
+    pub(crate) sidebar_idle_panes: config::SidebarIdlePanes,
+    /// Buckets whose collapsed plain panes are expanded
+    /// in place by a count click (refs #768):
+    /// (space, worktree root) — None root = the space's
+    /// own panes. Session-only; click the count again
+    /// to re-collapse.
+    pub(crate) expanded_idle:
+        std::collections::BTreeSet<(SpaceId, Option<String>)>,
+    /// Branch row the sidebar keyboard cursor sits on
+    /// (refs #768): (repo space, worktree root). j/k
+    /// lands here, Enter stacks that worktree, h/l
+    /// folds it. The selected terminal does not move
+    /// until a pane row is landed on / Enter stacks.
+    pub(crate) selected_group_row: Option<(SpaceId, String)>,
     /// Manual sidebar scroll offset from the mouse wheel
     /// (refs #311/#104): Some(start row) overrides the
     /// auto-window around the selection; any selection
@@ -389,6 +407,10 @@ pub(crate) struct App {
     pub(crate) chrome_ripple: Option<(ChromeKind, u16, u16, std::time::Instant)>,
     /// Pointer cell for mod .hover()/.cursor_pointer().
     pub(crate) pointer: Option<(u16, u16)>,
+    /// Split divider under the pointer / being dragged
+    /// (refs #300): vivid line + status drag hint.
+    /// Session-only view state, never persisted.
+    pub(crate) hover_divider: Option<DividerHit>,
     /// Live terminal whose attach was refused (refs
     /// #638): the pane still exists in hc, but typing
     /// never reaches it, so close routes treat it as
@@ -430,14 +452,19 @@ pub(crate) struct App {
     pub(crate) prefix_since: Option<std::time::Instant>,
     /// Zoomed surface (view state, never persisted layout).
     pub(crate) zoom: Option<FocusPane>,
-    /// Stack mode for the active tab (refs #351/#427):
-    /// the tab's split tree shown as title rows + one
-    /// expanded pane; with one pane it only decides what
-    /// `prefix+c` does (pane here vs new tab) and draws no
-    /// title row. View state, persisted per tab in
-    /// `layout_tabs` (refs #645; main takes
-    /// `stack_default`); saved/loaded with the tab.
+    /// Whole-tab stack for the active tab (refs
+    /// #351/#427/#723): the tree is one root Stack shown
+    /// as title rows + one expanded pane; with one pane
+    /// it only decides what `prefix+c` does (pane here
+    /// vs new tab) and draws no title row. Partial /
+    /// multi-stack lives in the tree (`stack` false).
+    /// Persisted per tab in `layout_tabs` (refs #645;
+    /// main takes `stack_default`); saved/loaded with
+    /// the tab.
     pub(crate) stack: bool,
+    /// Pre-stack tree for unstack-restore (refs #723),
+    /// mirrored with the active tab like `split`.
+    pub(crate) stack_restore: Option<PaneTree>,
     /// Floating pane for the active tab (refs #667):
     /// one per tab, session-only; saved/loaded with
     /// the tab like `split`/`stack`.
@@ -622,6 +649,9 @@ impl Default for App {
             drag_target: None,
             selected_space_row: None,
             space_fold: config::SpaceFold::Manual,
+            sidebar_idle_panes: config::SidebarIdlePanes::Collapse,
+            expanded_idle: Default::default(),
+            selected_group_row: None,
             sidebar_scroll: None,
             focus_pane: FocusPane::Sidebar,
             pane_modes: Default::default(),
@@ -648,6 +678,7 @@ impl Default for App {
             hover_left_at: None,
             chrome_ripple: None,
             pointer: None,
+            hover_divider: None,
             attach_unavailable: None,
             pressed_chrome: None,
             pressed_button: None,
@@ -661,6 +692,7 @@ impl Default for App {
             prefix_since: None,
             zoom: None,
             stack: false,
+            stack_restore: None,
             float: None,
             stack_default: true,
             space_stack: None,
@@ -680,6 +712,17 @@ impl Default for App {
 }
 
 impl App {
+    pub(crate) fn sync_stack_flag(&mut self) {
+        if let Some(tree) = &self.split {
+            self.stack = tree.stack_state() == crate::StackState::All;
+            if !self.stack { self.stack_restore = None; }
+        }
+        if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+            tab.split = self.split.clone();
+            tab.stack = self.stack;
+            tab.stack_restore = self.stack_restore.clone();
+        }
+    }
     /// Seed pinned state from config at startup (refs
     /// #557): remembered active/visible, else first-run
     /// first `show` pinned active+shown. An explicit
@@ -1280,6 +1323,21 @@ impl App {
         &self,
         snap: &hc::Snapshot,
     ) -> Option<(SpaceId, GroupInfo)> {
+        // Branch keyboard cursor wins (refs #768): h/l
+        // fold the branch j/k landed on, not the
+        // selected pane's group.
+        if let Some((id, key)) = &self.selected_group_row {
+            if let Some(group) = self
+                .spaces(snap)
+                .into_iter()
+                .find(|sp| &sp.id == id)
+                .and_then(|sp| {
+                    sp.groups.into_iter().find(|g| &g.key == key)
+                })
+            {
+                return Some((id.clone(), group));
+            }
+        }
         let t = snap.terminals.get(self.selected)?;
         let git = terminal_git(snap, t)?;
         let id = terminal_space_id(snap, t);
@@ -1348,6 +1406,7 @@ impl App {
         snap: &hc::Snapshot,
     ) {
         self.space_fold = cfg.space_fold;
+        self.sidebar_idle_panes = cfg.sidebar_idle_panes;
         if !self.folded_loaded {
             self.folded_loaded = true;
             // Persisted exact-dir keys migrate to the repo
@@ -1676,6 +1735,7 @@ impl App {
             if matches!(self.split, Some(PaneTree::Leaf(_))) {
                 self.split = None;
             }
+            self.sync_stack_flag();
             let source_split = self.split.clone();
             let mut remove_source = false;
             if let Some(tab) = self.tabs.get_mut(source) {
@@ -2286,6 +2346,7 @@ impl App {
         tab.input_owner = self.input_owner.clone();
             tab.split = self.split.clone();
             tab.stack = self.stack;
+            tab.stack_restore = self.stack_restore.clone();
             tab.float = self.float.clone();
             tab.focus_pane = self.focus_pane;
         }
@@ -2298,6 +2359,7 @@ impl App {
         self.input_owner = tab.input_owner.clone();
         self.split = tab.split.clone();
         self.stack = tab.stack;
+        self.stack_restore = tab.stack_restore.clone();
         self.float = tab.float.clone();
         self.focus_pane = tab.focus_pane;
         // Layout-tab load repair (refs #639 F3): a
@@ -2513,8 +2575,23 @@ impl App {
     /// place; an active tree it is outside of stays
     /// untouched and the pane gets its own tab). Stack
     /// view is kept when either side is stacked.
+    /// Legacy whole-tab stack shape (stack flag + plain
+    /// split tree, pre-#723 persisted/session state)
+    /// migrates to a root Stack node before any split
+    /// geometry/placement, so visible panes — not tiny
+    /// raw column leaves — decide refusal (refs #723).
+    pub(crate) fn normalize_legacy_stack(&mut self, target: &str) {
+        if self.stack {
+            let (tree, restore, stack) = migrate_stack_tree(
+                self.split.take(), true, Some(target),
+                self.stack_restore.take());
+            self.split = tree;
+            self.stack_restore = restore;
+            self.stack = stack;
+        }
+    }
     pub(crate) fn split_landing(&self, target: &str) -> (PaneTree, bool) {
-        match self.split_home_tab(target) {
+        let (tree, stacked) = match self.split_home_tab(target) {
             Some(i) if i == self.active_tab => (
                 self.split
                     .clone()
@@ -2529,7 +2606,10 @@ impl App {
                 self.stack || self.tabs[i].stack,
             ),
             None => (PaneTree::leaf(target), self.stack),
-        }
+        };
+        let (tree, _, _) = migrate_stack_tree(
+            Some(tree), stacked, Some(target), None);
+        (tree.unwrap_or_else(|| PaneTree::leaf(target)), stacked)
     }
     /// Split follows the visible pane (refs #630):
     /// make `target`'s tab active before splitting it —
@@ -2590,6 +2670,7 @@ impl App {
             }
             None => {}
         }
+        self.normalize_legacy_stack(target);
         if let Some(i) = snap.terminals.iter().position(|t| t.address == target) {
             self.selected = i;
         }
@@ -2631,6 +2712,7 @@ impl App {
         self.input_cursor = 0;
         self.split = None;
         self.stack = self.stack_default;
+        self.stack_restore = None;
         self.focus_pane = FocusPane::Pane;
         self.reorder_tabs();
     }
@@ -2803,6 +2885,7 @@ impl App {
             };
             if owner == self.active_tab {
                 self.split = collapsed;
+                self.sync_stack_flag();
                 if let Some(tab) = self.tabs.get_mut(owner) {
                     tab.split = self.split.clone();
                     if tab.tree_focus.as_deref() == Some(addr) {
@@ -2824,6 +2907,7 @@ impl App {
                 }
             } else if let Some(tab) = self.tabs.get_mut(owner) {
                 tab.split = collapsed;
+                tab.sync_stack_flag();
                 if tab.tree_focus.as_deref() == Some(addr) {
                     tab.tree_focus = neighbor.clone();
                 }
@@ -3065,12 +3149,11 @@ impl App {
         self.save_tab(snap);
         self.tabs.iter().enumerate()
             .filter(|(_, t)| !is_main_anchor(t))
-            .map(|(i, t)| config::LayoutTab {
-                name: t.name.clone(),
+            .map(|(i, t)| {
                 // Persisted selection is in-tree for
                 // layout tabs, the pin for pin tabs
                 // (refs #639 F3); plain tabs unchanged.
-                selected: match (&t.pin, &t.split) {
+                let selected = match (&t.pin, &t.split) {
                     (Some(pin), _) => Some(pin.address.clone()),
                     (None, Some(tree)) => Some(
                         t.selected_address
@@ -3081,12 +3164,30 @@ impl App {
                             }),
                     ),
                     (None, None) => t.selected_address.clone(),
-                },
-                stack: Some(t.stack),
-                split: t.split.as_ref().map(|tr| tr.to_json()),
-                pin: t.pin.clone(),
-                flagged: t.flagged,
-                active: i == self.active_tab,
+                };
+                // Each Stack's active pane persists
+                // (refs #723); the focused stack's active
+                // is the selected pane.
+                let split = t.split.as_ref().map(|tr| {
+                    let mut tr = tr.clone();
+                    if let Some(a) = &selected {
+                        tr.set_stack_active(a);
+                    }
+                    tr.to_json()
+                });
+                config::LayoutTab {
+                    name: t.name.clone(),
+                    selected,
+                    stack: Some(t.stack),
+                    split,
+                    restore: t
+                        .stack_restore
+                        .as_ref()
+                        .map(|tr| tr.to_json()),
+                    pin: t.pin.clone(),
+                    flagged: t.flagged,
+                    active: i == self.active_tab,
+                }
             })
             .collect()
     }
@@ -3152,8 +3253,15 @@ impl App {
                         .into());
                 continue;
             }
-            let stack = lt.stack.unwrap_or(cfg.stack_default);
-            let split = lt.split.as_ref().and_then(PaneTree::from_json);
+            // Stack-node migration (refs #723): legacy
+            // stacked flag + split tree -> root Stack
+            // with the old tree kept for unstack.
+            let (split, stack_restore, stack) = migrate_stack_tree(
+                lt.split.as_ref().and_then(PaneTree::from_json),
+                lt.stack.unwrap_or(cfg.stack_default),
+                lt.selected.as_deref(),
+                lt.restore.as_ref().and_then(PaneTree::from_json),
+            );
             if lt.flagged {
                 let dup = self.tabs.iter().position(|t| {
                     t.flagged && t.stack == stack && match (&t.split, &split) {
@@ -3183,6 +3291,7 @@ impl App {
             tab.selected_address = lt.selected.clone();
             tab.stack = stack;
             tab.split = split;
+            tab.stack_restore = stack_restore;
             tab.flagged = lt.flagged;
             // Persisted stranded selection repaired on
             // load (refs #639 F3): pin rows land on the
@@ -3249,6 +3358,7 @@ impl App {
         if let Some(tab) = self.tabs.get(self.active_tab) {
             self.split = tab.split.clone();
             self.stack = tab.stack;
+            self.stack_restore = tab.stack_restore.clone();
             self.focus_pane = tab.focus_pane;
         }
     }
@@ -3405,9 +3515,7 @@ impl App {
                 self.split = None;
             }
         }
-        if let Some(tab) = self.tabs.get_mut(self.active_tab) {
-            tab.split = self.split.clone();
-        }
+        self.sync_stack_flag();
         if !selected_gone {
             if let Some(addr) = &selected_before {
                 if let Some(i) =
@@ -3550,22 +3658,13 @@ impl App {
     }
     /// Remove `addr` from every layout (refs #638):
     /// all tab trees (active mirror included) and
-    /// stale selected addresses. Pin tabs stay: a
-    /// pinned pane that is gone remains an honest
-    /// unavailable pin, never silently dropped.
+    /// stale selected addresses. Explicit removal
+    /// only — pin tabs included (refs #754 follow-up:
+    /// their trees hold real dead slots); auto-prune
+    /// never calls this and never touches pin tabs.
     pub(crate) fn remove_pane_from_every_layout(&mut self, addr: &str) {
         for tab in &mut self.tabs {
-            if tab.pin.is_none() {
-                if let Some(tree) = &mut tab.split {
-                    tree.remove(addr);
-                    if tree.pane_count() <= 1 {
-                        tab.split = None;
-                    }
-                }
-                if tab.selected_address.as_deref() == Some(addr) {
-                    tab.selected_address = None;
-                }
-            }
+            Self::remove_from_tab(tab, addr);
         }
         if let Some(tree) = &mut self.split {
             tree.remove(addr);
@@ -3573,10 +3672,429 @@ impl App {
                 self.split = None;
             }
         }
-        if let Some(tab) = self.tabs.get_mut(self.active_tab) {
-            if tab.pin.is_none() {
-                tab.split = self.split.clone();
+        if let Some(restore) = &self.stack_restore {
+            self.stack_restore = restore.without(addr)
+                .filter(|t| t.pane_count() >= 2);
+        }
+        if self.float.as_ref().is_some_and(|f| f.address == addr) {
+            self.float = None;
+        }
+        self.sync_stack_flag();
+    }
+    /// Remove one address from a tab: split
+    /// tree, unstack-restore tree (a dead leaf left
+    /// there would resurrect on unstack, refs #754),
+    /// saved selection/focus, and float.
+    fn remove_from_tab(tab: &mut TabState, addr: &str) {
+        // A lone unavailable pin stays (refs #754):
+        // unpin/close-tab is its removal, not slot
+        // removal. Dead leaves in a pin tab's tree
+        // are removable like any layout's.
+        let lone_pin = tab.split.is_none()
+            && tab.pin.as_ref()
+                .is_some_and(|pin| pin.address == addr);
+        if let Some(tree) = &mut tab.split {
+            tree.remove(addr);
+            if tree.pane_count() <= 1 {
+                // The single survivor becomes the tab's
+                // saved pane (never an empty-looking tab
+                // whose live pane only the sidebar knows).
+                let survivor = tree.terminals().into_iter().next();
+                tab.split = None;
+                if tab.selected_address.as_deref() == Some(addr)
+                    || tab.selected_address.is_none()
+                {
+                    tab.selected_address = survivor;
+                }
             }
+        }
+        if let Some(restore) = &tab.stack_restore {
+            tab.stack_restore = restore.without(addr)
+                .filter(|t| t.pane_count() >= 2);
+        }
+        tab.sync_stack_flag();
+        if !lone_pin
+            && tab.selected_address.as_deref() == Some(addr)
+        {
+            tab.selected_address = None;
+        }
+        if tab.tree_focus.as_deref() == Some(addr) {
+            tab.tree_focus = None;
+        }
+        if tab.float.as_ref().is_some_and(|f| f.address == addr) {
+            tab.float = None;
+        }
+    }
+    /// Is `addr` provably dead (refs #754)? The
+    /// snapshot is live, no live entry carries the
+    /// address (a synthesized unavailable slot is not
+    /// live), and its machine still answers — local,
+    /// or listed connected — the same proof standard
+    /// as `refresh_gone_panes`. A pane absent because
+    /// its machine is offline/unlisted is not proven
+    /// dead and keeps its honest slot. Pending
+    /// placeholders are never dead.
+    pub(crate) fn provably_dead(snap: &hc::Snapshot, addr: &str) -> bool {
+        if !snap.live || addr.trim().is_empty()
+            || hc::is_pending_address(addr) {
+            return false;
+        }
+        if snap.terminals.iter().any(|t| {
+            t.address == addr
+                && t.status.as_deref() != Some("unavailable")
+        }) {
+            return false;
+        }
+        let machine = match addr.split_once('/') {
+            Some((prefix, rest))
+                if !prefix.is_empty() && !rest.is_empty() =>
+            {
+                if crate::space::is_local_machine_name(prefix) {
+                    return true;
+                }
+                // Resolve the address prefix the way
+                // `terminal_machine_id` resolves a
+                // record: listed machine key / label /
+                // first label word, else the raw name.
+                let mut id = prefix.to_string();
+                for m in &snap.machines {
+                    let key = Self::machine_key(m);
+                    if prefix == key || prefix == m.label
+                        || Some(prefix) == m.label.split_whitespace().next()
+                    {
+                        id = if key.is_empty() {
+                            m.label.clone()
+                        } else {
+                            key
+                        };
+                        break;
+                    }
+                }
+                id
+            }
+            _ => return true, // bare address = local, hc answering
+        };
+        machine_nodes(snap).iter().any(|n| {
+            n.id == machine
+                && n.entry.is_some()
+                && matches!(
+                    n.state,
+                    MachineState::Connected | MachineState::Local
+                )
+        })
+    }
+    /// Auto-prune provably-dead leaves (refs #754,
+    /// pick A): main + ordinary (auto-created) tabs
+    /// only — flagged layouts and pins keep their
+    /// honest unavailable slot, never silently
+    /// deleted. Runs at startup and on refresh, so
+    /// startup-dead leaves (never seen live
+    /// in-session) stop re-synthesizing forever and
+    /// the persisted `layout_tabs` writes clean.
+    /// An ordinary tab emptied by the prune is
+    /// removed (main anchor stays); selection lands
+    /// on the previous remaining live pane. Returns
+    /// the pruned addresses for the status line.
+    pub(crate) fn prune_dead_slots(
+        &mut self,
+        snap: &mut hc::Snapshot,
+    ) -> Vec<String> {
+        if !snap.live {
+            return Vec::new();
+        }
+        let prunable = |tab: &TabState| tab.pin.is_none() && !tab.flagged;
+        let mut candidates: Vec<String> = Vec::new();
+        let push = |addr: &str, out: &mut Vec<String>| {
+            if !out.iter().any(|a| a == addr) {
+                out.push(addr.to_string());
+            }
+        };
+        for tab in self.tabs.iter().filter(|t| prunable(t)) {
+            if let Some(tree) = &tab.split {
+                for addr in tree.terminals() {
+                    push(&addr, &mut candidates);
+                }
+            }
+            if let Some(tree) = &tab.stack_restore {
+                for addr in tree.terminals() {
+                    push(&addr, &mut candidates);
+                }
+            }
+            if let Some(addr) = &tab.selected_address {
+                push(addr, &mut candidates);
+            }
+            if let Some(addr) = &tab.tree_focus {
+                push(addr, &mut candidates);
+            }
+            if let Some(float) = &tab.float {
+                push(&float.address.clone(), &mut candidates);
+            }
+        }
+        let active_prunable = self.tabs.get(self.active_tab)
+            .is_some_and(|t| prunable(t));
+        if active_prunable {
+            if let Some(tree) = &self.split {
+                for addr in tree.terminals() {
+                    push(&addr, &mut candidates);
+                }
+            }
+            if let Some(tree) = &self.stack_restore {
+                for addr in tree.terminals() {
+                    push(&addr, &mut candidates);
+                }
+            }
+            if let Some(float) = &self.float {
+                push(&float.address.clone(), &mut candidates);
+            }
+        }
+        let dead: Vec<String> = candidates.into_iter()
+            .filter(|addr| Self::provably_dead(snap, addr))
+            .collect();
+        if dead.is_empty() {
+            return Vec::new();
+        }
+        let selected_before = snap.terminals.get(self.selected)
+            .map(|t| t.address.clone());
+        let selected_pos = self.selected;
+        // Ordinary tabs this prune empties (split and
+        // saved selection both gone) are removed
+        // below; main stays anchored.
+        let mut emptied: Vec<usize> = Vec::new();
+        for (idx, tab) in self.tabs.iter_mut().enumerate() {
+            if !prunable(tab) {
+                continue;
+            }
+            let had = dead.iter().any(|addr| {
+                tab.split.as_ref().is_some_and(|t| t.contains(addr))
+                    || tab.selected_address.as_deref() == Some(addr)
+            });
+            for addr in &dead {
+                Self::remove_from_tab(tab, addr);
+            }
+            if had && !is_main_anchor(tab)
+                && tab.split.is_none()
+                && tab.selected_address.is_none()
+            {
+                emptied.push(idx);
+            }
+        }
+        if active_prunable {
+            for addr in &dead {
+                if let Some(tree) = &mut self.split {
+                    tree.remove(addr);
+                    if tree.pane_count() <= 1 {
+                        self.split = None;
+                    }
+                }
+                if let Some(restore) = &self.stack_restore {
+                    self.stack_restore = restore.without(addr)
+                        .filter(|t| t.pane_count() >= 2);
+                }
+                if self.float.as_ref()
+                    .is_some_and(|f| &f.address == addr)
+                {
+                    self.float = None;
+                }
+            }
+            self.sync_stack_flag();
+        }
+        // Slot entries for pruned addresses leave the
+        // snapshot unless a flagged layout still
+        // references them (its slot stays honest).
+        let flagged_refs: Vec<String> = self.tabs.iter()
+            .filter(|t| t.flagged && t.pin.is_none())
+            .flat_map(|t| {
+                let mut refs = t.split.as_ref()
+                    .map(|tree| tree.terminals())
+                    .unwrap_or_default();
+                if t.split.is_none() {
+                    if let Some(addr) = &t.selected_address {
+                        refs.push(addr.clone());
+                    }
+                }
+                refs
+            })
+            .collect();
+        snap.terminals.retain(|t| {
+            !(t.status.as_deref() == Some("unavailable")
+                && dead.contains(&t.address)
+                && !flagged_refs.contains(&t.address))
+        });
+        // Selection repair: same pane if it remains,
+        // else previous remaining live pane, else next.
+        if let Some(addr) = &selected_before {
+            if let Some(i) = snap.terminals.iter()
+                .position(|t| &t.address == addr)
+            {
+                self.selected = i;
+            } else {
+                let live = |t: &hc::Entry| {
+                    t.status.as_deref() != Some("unavailable")
+                };
+                let prev = snap.terminals.iter().enumerate()
+                    .filter(|(i, t)| *i < selected_pos && live(t))
+                    .last().map(|(i, _)| i);
+                let next = snap.terminals.iter().enumerate()
+                    .find(|(i, t)| *i >= selected_pos && live(t))
+                    .map(|(i, _)| i);
+                if let Some(i) = prev.or(next) {
+                    self.selected = i;
+                    if self.focus_pane == FocusPane::Pane {
+                        self.enter_command(snap);
+                    }
+                }
+            }
+        }
+        self.clamp(snap.terminals.len());
+        // Drop emptied ordinary tabs (never while a
+        // space stack overlay holds a return tab).
+        if self.space_stack.is_none() && self.tabs.len() > 1 {
+            let mut active_removed = false;
+            for &idx in emptied.iter().rev() {
+                if self.tabs.len() <= 1 {
+                    break;
+                }
+                self.tabs.remove(idx);
+                if idx < self.active_tab {
+                    self.active_tab -= 1;
+                } else if idx == self.active_tab {
+                    active_removed = true;
+                    self.active_tab = idx.saturating_sub(1)
+                        .min(self.tabs.len() - 1);
+                }
+            }
+            if active_removed {
+                self.load_tab(snap);
+            }
+        }
+        dead
+    }
+    /// Visible unavailable slots (refs #754): dead
+    /// leaves in every layout — pin tabs included,
+    /// their trees hold real dead slots — plus a
+    /// dead saved pane in a non-pin tab. A lone
+    /// unavailable pin (no tree) stays: unpin/close
+    /// is its removal. This is the `?N` in the
+    /// menu's remove-all row.
+    pub(crate) fn unavailable_slot_addresses(
+        &self,
+        snap: &hc::Snapshot,
+    ) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        let consider = |addr: &str, out: &mut Vec<String>| {
+            if !addr.trim().is_empty()
+                && !hc::is_pending_address(addr)
+                && !snap.terminals.iter().any(|t| {
+                    t.address == addr
+                        && t.status.as_deref() != Some("unavailable")
+                })
+                && !out.iter().any(|a| a == addr)
+            {
+                out.push(addr.to_string());
+            }
+        };
+        for tab in &self.tabs {
+            if let Some(tree) = &tab.split {
+                for addr in tree.terminals() {
+                    consider(&addr, &mut out);
+                }
+            } else if tab.pin.is_none() {
+                if let Some(addr) = &tab.selected_address {
+                    consider(addr, &mut out);
+                }
+            }
+        }
+        if self.tabs.get(self.active_tab).is_some() {
+            if let Some(tree) = &self.split {
+                for addr in tree.terminals() {
+                    consider(&addr, &mut out);
+                }
+            }
+        }
+        out
+    }
+    /// One-click remove-all unavailable (refs #754,
+    /// pick B + pin-tab follow-up): every slot leaves
+    /// every layout (flagged and pin tabs included)
+    /// in one explicit action; kills nothing, a lone
+    /// unavailable pin stays. Auto-prune still never
+    /// touches pin tabs. Focus follows the per-slot
+    /// neighbour rule.
+    pub(crate) fn remove_all_unavailable_slots(
+        &mut self,
+        snap: &mut hc::Snapshot,
+    ) -> String {
+        let mut addrs = self.unavailable_slot_addresses(snap);
+        // Restore-only dead leaves have no visible
+        // slot, but unstack would resurrect them;
+        // the same explicit action clears them.
+        for tab in &self.tabs {
+            if let Some(tree) = &tab.stack_restore {
+                for addr in tree.terminals() {
+                    if !addrs.contains(&addr)
+                        && !snap.terminals.iter().any(|t| {
+                            t.address == addr
+                                && t.status.as_deref()
+                                    != Some("unavailable")
+                        })
+                    {
+                        addrs.push(addr);
+                    }
+                }
+            }
+        }
+        if addrs.is_empty() {
+            return "no unavailable slots".into();
+        }
+        let ordinary_with_slot: Vec<usize> = self.tabs.iter()
+            .enumerate()
+            .filter(|(_, t)| {
+                t.pin.is_none() && !t.flagged && !is_main_anchor(t)
+                    && addrs.iter().any(|addr| {
+                        t.split.as_ref()
+                            .is_some_and(|tree| tree.contains(addr))
+                            || t.selected_address.as_deref()
+                                == Some(addr)
+                    })
+            })
+            .map(|(i, _)| i)
+            .collect();
+        let n = addrs.len();
+        for addr in &addrs {
+            self.close_unavailable_slot(snap, addr);
+        }
+        // Ordinary tabs emptied by the removal go
+        // too (same rule as auto-prune); flagged
+        // tabs stay — the name is the user's.
+        if self.space_stack.is_none() && self.tabs.len() > 1 {
+            let mut active_removed = false;
+            for &idx in ordinary_with_slot.iter().rev() {
+                if self.tabs.len() <= 1 {
+                    break;
+                }
+                let empty = self.tabs.get(idx).is_some_and(|t| {
+                    t.split.is_none() && t.selected_address.is_none()
+                });
+                if !empty {
+                    continue;
+                }
+                self.tabs.remove(idx);
+                if idx < self.active_tab {
+                    self.active_tab -= 1;
+                } else if idx == self.active_tab {
+                    active_removed = true;
+                    self.active_tab = idx.saturating_sub(1)
+                        .min(self.tabs.len() - 1);
+                }
+            }
+            if active_removed {
+                self.load_tab(snap);
+            }
+        }
+        if n == 1 {
+            "removed 1 unavailable slot".into()
+        } else {
+            format!("removed {n} unavailable slots")
         }
     }
     /// Explicit unavailable-slot removal (refs #638):
@@ -3599,16 +4117,8 @@ impl App {
         // Other layouts first; the active tree stays
         // for reconcile's neighbour rule below.
         for (idx, tab) in self.tabs.iter_mut().enumerate() {
-            if idx != self.active_tab && tab.pin.is_none() {
-                if let Some(tree) = &mut tab.split {
-                    tree.remove(addr);
-                    if tree.pane_count() <= 1 {
-                        tab.split = None;
-                    }
-                }
-                if tab.selected_address.as_deref() == Some(addr) {
-                    tab.selected_address = None;
-                }
+            if idx != self.active_tab {
+                Self::remove_from_tab(tab, addr);
             }
         }
         snap.terminals.retain(|x| x.address != addr);
@@ -3656,13 +4166,18 @@ impl App {
     /// an unavailable pin is already honest and a
     /// synthesized entry would fake it available.
     pub(crate) fn sync_unavailable_slots(&self, snap: &mut hc::Snapshot) {
-        let mut missing: Vec<String> = Vec::new();
+        // (address, owning tab name): the slot groups
+        // under its owning layout in the sidebar,
+        // never under a fake main space (refs #754).
+        // First owner wins; tab order puts flagged
+        // layouts before ordinary/main.
+        let mut missing: Vec<(String, String)> = Vec::new();
         for tab in &self.tabs {
             if let Some(tree) = &tab.split {
                 for addr in tree.terminals() {
                     if !snap.terminals.iter().any(|t| t.address == addr)
-                        && !missing.contains(&addr) {
-                        missing.push(addr);
+                        && !missing.iter().any(|(a, _)| a == &addr) {
+                        missing.push((addr, tab.name.clone()));
                     }
                 }
             } else if tab.pin.is_none() {
@@ -3670,30 +4185,34 @@ impl App {
                     if !addr.trim().is_empty()
                         && !hc::is_pending_address(addr)
                         && !snap.terminals.iter().any(|t| &t.address == addr)
-                        && !missing.contains(addr) {
-                        missing.push(addr.clone());
+                        && !missing.iter().any(|(a, _)| a == addr) {
+                        missing.push((addr.clone(), tab.name.clone()));
                     }
                 }
             }
         }
         if let Some(tree) = &self.split {
+            let owner = self.tabs.get(self.active_tab)
+                .map(|t| t.name.clone())
+                .unwrap_or_else(|| "main".into());
             for addr in tree.terminals() {
                 if !snap.terminals.iter().any(|t| t.address == addr)
-                    && !missing.contains(&addr) {
-                    missing.push(addr);
+                    && !missing.iter().any(|(a, _)| a == &addr) {
+                    missing.push((addr, owner.clone()));
                 }
             }
         }
-        for addr in missing {
+        for (addr, owner) in missing {
             let mut e = hc::starting_entry(
                 &addr, "unavailable", None, None, None, None);
             e.address = addr.clone();
+            e.space = Some(owner);
             e.label = format!("{addr} unavailable");
             e.detail = "unavailable".into();
             e.status = Some("unavailable".into());
             e.output = vec![
                 "pane unavailable \u{2014} gone, never replaced".into(),
-                "prefix+x removes this slot only".into(),
+                "prefix+x removes this slot only \u{00b7} \u{2261} menu removes all".into(),
             ];
             snap.terminals.push(e);
         }
@@ -4079,6 +4598,7 @@ impl App {
         tab.flagged = true;
         tab.split = self.split.clone();
         tab.stack = self.stack;
+        tab.stack_restore = self.stack_restore.clone();
         tab.selected_address = selected;
         tab.focus_pane = self.focus_pane;
         tab.input = self.input.clone();

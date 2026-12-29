@@ -641,6 +641,11 @@ if (typeof globalThis.localStorage === "undefined") {
       if (t.active) { t.bold = true; styleKids(t); } },
     disabled: (t, v) => { t.disabled = v === undefined || !!v;
       if (t.disabled) { t.dim = true; styleKids(t); } },
+    // Bracket-free clickable word (refs #742): .plain()
+    // before or after .on_click(fn) — the flag rides the
+    // node through the div->button conversion. Also
+    // button(label, fn, {plain: true}) / JSON "plain": true.
+    plain: (t, v) => { t.plain = v === undefined || !!v; },
     on_click: (t, fn) => {
       if (typeof fn === "string") { t.on_click = fn; return; }
       if (typeof fn === "function") {
@@ -649,9 +654,15 @@ if (typeof globalThis.localStorage === "undefined") {
         t.on_click = id;
         if (t.type === "div" || t.type === "v_flex" || t.type === "h_flex") {
           // Clickable container: render as a button row carrying
-          // its text, keeping children for the tree shape.
-          const firstText = (t.children || []).find((c) => c.type === "text");
-          if (!t.text && firstText) t.text = firstText.text;
+          // its text. The copied first text child is removed,
+          // else render paints label + child = "details details"
+          // (refs #742 real-frame catch); other children stay.
+          const kids = t.children || [];
+          const firstText = kids.find((c) => c.type === "text");
+          if (!t.text && firstText) {
+            t.text = firstText.text;
+            t.children = kids.filter((c) => c !== firstText);
+          }
           t.type = "button";
         }
       }
@@ -1714,7 +1725,7 @@ globalThis.herdr = (() => {
       nodeKinds: 15,
       exports: { same: 4, approximated: 86,
                  unsupported: 73, untested: 117 },
-      rtuiOnly: 31, verdict: "computed-by-verify",
+      rtuiOnly: 32, verdict: "computed-by-verify",
     }),
     hotkey: (key, action) => {
       globalThis.__rtui_hotkey_regs.push([String(key), String(action)]);
@@ -1898,6 +1909,11 @@ globalThis.herdr = (() => {
     // supplied (d.home). Real in demo/check/snapshot too —
     // pure info, never silently faked as "".
     home: () => String(d.home ?? ""),
+    // rtui extension username() (refs #766; upstream
+    // herdr.d.ts has home() only): bare OS account name,
+    // host-supplied (d.username), "" when unknown. Pure
+    // info — real in demo/check/snapshot/headless too.
+    username: () => String(d.username ?? ""),
     // Host-resolved herdr-cm config path (same file host
     // llmComplete reads); "" when host did not supply one.
     herdrCmConfig: () => String(d.herdr_cm_config ?? ""),
@@ -2707,6 +2723,7 @@ export const setShared = (k, v) => h().setShared(k, v);
 export const run = (n, a) => h().run(n, a);
 export const checking = () => h().checking();
 export const home = () => h().home();
+export const username = () => h().username();
 export const herdrCmConfig = () => h().herdrCmConfig();
 export const appHome = () => h().appHome();
 export const layouts = () => h().layouts();
@@ -6053,6 +6070,36 @@ mod tests {
 
     #[cfg(feature = "quickjs")]
     #[test]
+    fn username_returns_host_supplied_account_name() {
+        // rtui extension username() (refs #766): host-supplied
+        // bare account name, also in demo data (pure info);
+        // unsupplied/unknown stays honest "".
+        let data = HerdrData {
+            live: false,
+            source: "demo data (test)".into(),
+            username: "alice".into(),
+            ..Default::default()
+        };
+        let n = parse_mod_source_with(
+            "import { username } from \"herdr\";\n\
+             import { text } from \"ratatui-shell\";\n\
+             export default () => text(username());",
+            &data,
+        )
+        .unwrap();
+        assert_eq!(n.text.as_deref(), Some("alice"));
+        let n = parse_mod_source_with(
+            "import { username } from \"herdr\";\n\
+             import { text } from \"ratatui-shell\";\n\
+             export default () => text('[' + username() + ']');",
+            &HerdrData::default(),
+        )
+        .unwrap();
+        assert_eq!(n.text.as_deref(), Some("[]"));
+    }
+
+    #[cfg(feature = "quickjs")]
+    #[test]
     fn imports_herdr_and_ratatui_shell() {
         use crate::HerdrEntry;
         let data = HerdrData {
@@ -7510,6 +7557,46 @@ export default class M extends View {
 
     #[cfg(feature = "quickjs")]
     #[test]
+    fn plain_button_option_fluent_and_div_order() {
+        // Refs #742: {plain:true} option, .plain() fluent,
+        // and div().on_click(fn).plain() / .plain() first —
+        // the flag rides the div->button conversion.
+        let n = parse_mod_source(
+            "import { v_flex, h_flex, div, text, button } from \"ratatui-shell\";\n\
+             export default v_flex([\n\
+               button(\"dm\", \"dm\", { plain: true }),\n\
+               button(\"pair\", \"pair\").plain(),\n\
+               div().child(\"details\")\
+                 .on_click((_e, cx) => cx.notify()).plain(),\n\
+               div().child(\"rename\").plain()\
+                 .on_click((_e, cx) => cx.notify()),\n\
+               button(\"Go\", \"go\"),\n\
+               button(\"off\", \"off\").plain(true).plain(false),\n\
+             ]);",
+        )
+        .unwrap();
+        for (i, label) in ["dm", "pair", "details", "rename"].iter().enumerate() {
+            let c = &n.children[i];
+            assert_eq!(c.kind, "button", "{label} kind");
+            assert!(c.plain, "{label} plain");
+            assert!(c.on_click.is_some(), "{label} on_click kept");
+        }
+        assert_eq!(n.children[2].button_label(), "details",
+            "div label not duplicated");
+        assert!(!n.children[4].plain, "default button not plain");
+        assert!(!n.children[5].plain, ".plain(false) clears");
+        // JSON form rides serde: "plain": true.
+        let n: crate::UiNode = serde_json::from_str(
+            r#"{"type":"button","text":"dm","on_click":"dm","plain":true}"#,
+        )
+        .unwrap();
+        assert!(n.plain);
+        let s = serde_json::to_string(&n).unwrap();
+        assert!(s.contains(r#""plain":true"#), "{s}");
+    }
+
+    #[cfg(feature = "quickjs")]
+    #[test]
     fn compat_view_class_click_and_notify() {
         let dir = temp_dir("compat-view");
         let p = dir.join("mod.js");
@@ -7653,7 +7740,7 @@ export default class M extends View {
         .unwrap();
         assert_eq!(
             n.text.as_deref(),
-            Some("rtui v1 rows=9 kinds=15 rtuiOnly=31 computed-by-verify")
+            Some("rtui v1 rows=9 kinds=15 rtuiOnly=32 computed-by-verify")
         );
     }
 

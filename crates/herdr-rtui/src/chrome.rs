@@ -8,7 +8,7 @@
 //! Stock upstream: works — rtui chrome only.
 
 use crate::{config, hc, App};
-use crate::{Borders, Color, FocusPane, HOVER_TOOLTIP_DELAY_MS, LayoutState, MERGED_CLUSTER_W, Modifier, SidebarRow, SplitDir, StatusKind, Style, blend_color, brand_width, char_width, color, display_width, fg_on, is_main_tab, machine_nodes, merged_cluster_x, main_identity_parts, outer_borders, pane_geometry, pane_geometry_strips, prefix_label, prefix_short_label, sidebar_inner_height, sidebar_title_rows, split_refusal, stack_active, status_style, status_symbol, strip_rows_len, tab_bar_right_len, tab_bar_layout, tab_suffix_w, tab_full_name, tab_labels_snap, tab_number, terminal_dir, terminal_machine_id, trust_prompt_rect, visible_panes, windowed_sidebar_rows, zoomed_geometry_strips};
+use crate::{Borders, Color, FocusPane, HOVER_TOOLTIP_DELAY_MS, LayoutState, MERGED_CLUSTER_W, Modifier, SidebarRow, SplitDir, StackState, StatusKind, Style, blend_color, brand_width, char_width, color, display_width, fg_on, is_main_tab, machine_nodes, merged_cluster_x, main_identity_parts, outer_borders, pane_geometry, pane_geometry_strips, prefix_label, prefix_short_label, sidebar_inner_height, sidebar_title_rows, sidebar_zones, SidebarHit, split_refusal, stack_active, stack_icon_glyph, stack_toggle_label, tab_stack_state, status_style, status_symbol, strip_rows_len, tab_bar_right_len, tab_bar_layout, tab_suffix_w, tab_full_name, tab_labels_snap, tab_number, terminal_dir, terminal_machine_id, trust_prompt_rect, visible_panes, windowed_sidebar_rows, zoomed_geometry_strips};
 use std::time::Duration;
 
 /// M1 mouse-clickable chrome target (refs #301). One kind
@@ -60,6 +60,10 @@ pub(crate) enum ChromeKind {
     /// row is selected or hovered. Click closes /
     /// removes that pane only, never the tab.
     CloseUnavailable(usize),
+    /// Menu-only: remove every unavailable slot from
+    /// every non-pin layout in one action (refs
+    /// #754); row label carries the `?N` count.
+    RemoveAllUnavailable,
     ToggleSidebar,
     ModPicker,
     CloseMod,
@@ -100,6 +104,8 @@ pub(crate) enum ChromeKind {
     Quit,
     /// Share this pane (refs #472).
     SharePane(usize),
+    /// Share this tab/layout (refs #735).
+    ShareTab,
     /// Join a shared pane by invite (menu row).
     JoinShare,
     /// Live shares list/revoke/extend (menu row).
@@ -110,6 +116,14 @@ pub(crate) enum ChromeKind {
     ModeCommand,
     /// Menu-only HANDOVER toggle (refs #525).
     Handover,
+    /// Sidebar branch row name (refs #768): hover
+    /// vivid + tooltip names the door; click stacks
+    /// that worktree's panes. (space idx, group idx)
+    SidebarGroup(usize, usize),
+    /// Sidebar summary-count cluster (refs #768):
+    /// click expands/re-collapses plain panes in
+    /// place. (space idx, group idx or None)
+    SidebarCounts(usize, Option<usize>),
 }
 
 /// Which mod session owns the status-bar badge (#355).
@@ -1112,7 +1126,8 @@ pub(crate) fn chrome_glyph(kind: ChromeKind, cfg: &config::Config, sidebar_visib
         ChromeKind::PinPane(_) | ChromeKind::FlagTab(_) => {
             if ascii { "*" } else { "\u{2691}" }
         }
-        ChromeKind::PinTab(_) | ChromeKind::TabOverflow | ChromeKind::CopyPaneId(_) => "",
+        ChromeKind::PinTab(_) | ChromeKind::TabOverflow | ChromeKind::CopyPaneId(_)
+        | ChromeKind::SidebarGroup(..) | ChromeKind::SidebarCounts(..) => "",
         ChromeKind::ToggleSidebar => match (ascii, sidebar_visible) {
             (true, true) => "<",
             (true, false) => ">",
@@ -1141,8 +1156,9 @@ pub(crate) fn chrome_glyph(kind: ChromeKind, cfg: &config::Config, sidebar_visib
         | ChromeKind::ModeType
         | ChromeKind::ModeCommand
         | ChromeKind::Handover
+        | ChromeKind::RemoveAllUnavailable
         | ChromeKind::Quit => "",
-        ChromeKind::SharePane(_) | ChromeKind::JoinShare | ChromeKind::SharesList => {
+        ChromeKind::SharePane(_) | ChromeKind::ShareTab | ChromeKind::JoinShare | ChromeKind::SharesList => {
             if ascii { "S" } else { "\u{2197}" }
         }
     }
@@ -1379,13 +1395,9 @@ pub(crate) fn chrome_targets(
                 .min()
                 .unwrap_or(frame.width.saturating_sub(right_len as u16));
             if plus_x + 1 < limit {
-                // #427: `+` is always a real tab; prefix+c
-                // only means that while stack is off.
-                let hint = if app.stack {
-                    "menu: new tab".to_string()
-                } else {
-                    format!("{prefix} c")
-                };
+                // #723: `+` is always a real tab;
+                // prefix+c never makes a tab.
+                let hint = "menu: new tab".to_string();
                 push!(ChromeKind::NewTab, plus_x, geo.tab_bar.y, "new tab", hint, true);
             }
         }
@@ -1540,13 +1552,7 @@ pub(crate) fn chrome_targets(
                 ChromeKind::StackPane(idx),
                 x,
                 y,
-                if app.space_stack.is_some() {
-                    "exit space stack"
-                } else if app.stack && app.zoom.is_none() {
-                    "split view"
-                } else {
-                    "stack view"
-                },
+                stack_toggle_label(app),
                 if app.space_stack.is_some() {
                     "~ exits".into()
                 } else if outside_tree {
@@ -1556,6 +1562,20 @@ pub(crate) fn chrome_targets(
                 },
                 app.space_stack.is_some() || !outside_tree,
             );
+            // Filled/half/outline by tab stack state
+            // (refs #723); space stack keeps filled.
+            if let Some(target) = out.last_mut() {
+                let state = if app.space_stack.is_some() {
+                    StackState::All
+                } else {
+                    tab_stack_state(app)
+                };
+                target.glyph = stack_icon_glyph(
+                    state,
+                    cfg.icons == config::IconSet::Ascii,
+                )
+                .to_string();
+            }
             // Flag only current/focused pane — and only
             // when the tab-bar flag is not showing (refs
             // #631): exactly one flag, beside the active
@@ -1597,8 +1617,11 @@ pub(crate) fn chrome_targets(
                             .unwrap()
                             .saturating_sub(short_w + 1) as u16
                     } else {
-                        let stack_off = if idx == app.selected
-                            && stack_active(app, snap) { 2 } else { 0 };
+                        let stack_off = if app.zoom.is_none()
+                            && (app.space_stack.is_some()
+                                || app.split.as_ref().is_some_and(|tree| {
+                                    tree.stack_for(&t.address).is_some()
+                                })) { 2 } else { 0 };
                         // Title padding space + left border
                         // cell when drawn (borderless edge:
                         // padding only).
@@ -1618,6 +1641,36 @@ pub(crate) fn chrome_targets(
                     });
                 }
             }
+        }
+    }
+    // Sidebar branch door + summary counts (refs
+    // #768): hover/tooltip/status-hint targets over
+    // the exact drawn cells (sidebar_zones). Pushed
+    // before the unavailable-row `×` below so its
+    // cell wins where they overlap. Glyph-free: the
+    // row text itself is the target, hover vivid is
+    // painted by draw.
+    if cfg.sidebar_visible && geo.sidebar.width >= 10 {
+        for zone in sidebar_zones(app, snap, cfg, &geo) {
+            let kind = match zone.hit {
+                SidebarHit::Group(si, gi) => {
+                    ChromeKind::SidebarGroup(si, gi)
+                }
+                SidebarHit::Counts(si, gi) => {
+                    ChromeKind::SidebarCounts(si, gi)
+                }
+                _ => continue,
+            };
+            out.push(ChromeTarget {
+                kind,
+                x: zone.x,
+                y: zone.y,
+                w: zone.w,
+                glyph: String::new(),
+                label: zone.label,
+                hint: zone.hint,
+                enabled: true,
+            });
         }
     }
     // Sidebar unavailable-row `×` (refs #638): one
@@ -2018,11 +2071,7 @@ pub(crate) fn menu_items(
         ),
         (
             "new tab".into(),
-            if app.stack || app.space_stack.is_some() {
-                "menu".into()
-            } else {
-                format!("{prefix} c")
-            },
+            "menu".into(),
             ChromeKind::NewTab,
             true,
         ),
@@ -2030,17 +2079,11 @@ pub(crate) fn menu_items(
             if app.space_stack.is_some() {
                 "new pane in space stack".into()
             } else {
-                "new pane in stack".into()
+                "new stacked pane".into()
             },
-            if app.space_stack.is_some() {
-                format!("{prefix} c")
-            } else if !app.stack {
-                format!("stack off \u{2014} {prefix} Shift+s")
-            } else {
-                format!("{prefix} c")
-            },
+            format!("{prefix} c"),
             ChromeKind::NewStackPane(sel),
-            app.space_stack.is_some() || app.stack,
+            true,
         ),
         (
             "name focused (space/pane)".into(),
@@ -2101,13 +2144,7 @@ pub(crate) fn menu_items(
             true,
         ),
         (
-            if app.space_stack.is_some() {
-                "exit space stack".into()
-            } else if app.stack && app.zoom.is_none() {
-                "split view".into()
-            } else {
-                "stack view".into()
-            },
+            stack_toggle_label(app).into(),
             if app.space_stack.is_some() {
                 "~ exits".into()
             } else if app.split.as_ref().is_some_and(|t| {
@@ -2194,6 +2231,12 @@ pub(crate) fn menu_items(
             ChromeKind::SharePane(sel),
             snap.live,
         ),
+        (
+            "share this tab".into(),
+            if snap.live { "menu".into() } else { "needs live hc".into() },
+            ChromeKind::ShareTab,
+            snap.live,
+        ),
         ("join shared pane".into(), "menu".into(), ChromeKind::JoinShare, true),
         (
             format!("shares ({})", app.sharing.shares.len()),
@@ -2204,6 +2247,31 @@ pub(crate) fn menu_items(
         ("report issue".into(), "".into(), ChromeKind::ReportIssue, true),
         ("quit".into(), format!("{prefix} q"), ChromeKind::Quit, true),
     ];
+    // Remove-all unavailable (refs #754): only when
+    // slots exist, right after close pane so the
+    // cleanup sits beside the per-slot route. Kills
+    // nothing; a lone unavailable pin stays.
+    {
+        let slots = app.unavailable_slot_addresses(snap).len();
+        if slots > 0 {
+            let at = items
+                .iter()
+                .position(|(_, _, kind, _)| {
+                    matches!(kind, ChromeKind::ClosePane(_))
+                })
+                .map(|i| i + 1)
+                .unwrap_or(items.len());
+            items.insert(
+                at,
+                (
+                    format!("?{slots} unavailable \u{b7} remove all"),
+                    "kills nothing \u{b7} lone pin stays".into(),
+                    ChromeKind::RemoveAllUnavailable,
+                    true,
+                ),
+            );
+        }
+    }
     // Every tab is a switch row (refs #646): the
     // tab bar windows with a +N marker, tabs past 9
     // have no digit route — the ≡ menu is where every

@@ -70,6 +70,12 @@ Do not start editing until 1–3 are true. Do not claim done until 4–9 are.
 
 Merge rule: **squash merge, CI green, PR references the issue**
 (`refs #N` in title or body). One PR = one commit on `main`.
+The squash title must end `(refs #issue) (#PR)` — check the
+title in the merge box before confirming merge (refs #751).
+A title ending only `(refs #issue)` loses the PR number the
+dev stamp is traced by; the workflow now resolves the PR from
+the commit as a safety net, but the title discipline is the
+first layer, not optional.
 
 Parallel topics: main Muse checks conflict risk before dispatching
 an implementation (-I) chat (files/hotspots vs active branches/PRs)

@@ -22,19 +22,19 @@
 # transport/build (Windows, Android/Termux).
 set -eu
 HC_VERSION="0.1.23"
-HC_FORK_COMMIT="dd7b7b1085d9c78f2e6f7ddf23ecfdd22a77e9ad"
+HC_FORK_COMMIT="76feb7b21b3628ac9aecb1e8b07f2878718ed04a"
 target="${1:?rust target required}"
 pkg="${2:?package dir required}"
 case "$target" in
   x86_64-unknown-linux-gnu|x86_64-unknown-linux-musl)
     hc_target="linux-x86_64"
-    sha="0084f653c98cf97bc95a507f22dcbb1a323e587244579b0444191eb6057fcf4a"
-    url="https://github.com/jshawnwang/herdr-core/releases/download/dev-dd7b7b1085d9/herdr-core-${hc_target}.tar.gz"
+    sha="dacdfce46cb10d7126086f681dfe279f6929126edfe2b947a0fd6ad8d6016033"
+    url="https://github.com/jshawnwang/herdr-core/releases/download/dev-76feb7b21b36/herdr-core-${hc_target}.tar.gz"
     source_desc="fork jshawnwang/herdr-core commit ${HC_FORK_COMMIT}" ;;
   aarch64-unknown-linux-musl)
     hc_target="linux-aarch64"
-    sha="8b09b27062127c046cf0aeafc883239fb87e7f96dc0c0470fb25c32bd54a207f"
-    url="https://github.com/jshawnwang/herdr-core/releases/download/dev-dd7b7b1085d9/herdr-core-${hc_target}.tar.gz"
+    sha="2a49f99c2fde0c2404289adae4e303c12a692b2bb4418bf8b0c4b342697d2ca5"
+    url="https://github.com/jshawnwang/herdr-core/releases/download/dev-76feb7b21b36/herdr-core-${hc_target}.tar.gz"
     source_desc="fork jshawnwang/herdr-core commit ${HC_FORK_COMMIT}" ;;
   aarch64-apple-darwin)
     hc_target="macos-aarch64"
@@ -45,8 +45,8 @@ case "$target" in
     sha="e0fb56a1ed6209bfff082ad78344e2b5847fbe3122db55df355d5bbb4c2a8e33"
         source_desc="official herdr-core ${HC_VERSION} (fork publishes no macOS build yet)" ;;
   x86_64-pc-windows-msvc)
-    hc_target="windows-x86_64"; sha="ee9bed912b86753f95cc2dcb9bb3276e1ed883abe087bbf087a3d7a1cca710c2"
-    url="https://github.com/jshawnwang/herdr-core/releases/download/dev-dd7b7b1085d9/herdr-core-windows-x86_64.zip"
+    hc_target="windows-x86_64"; sha="8bf5328f628f624945684ab67bc80c326a2011d0208f2d190e8c098d51985d71"
+    url="https://github.com/jshawnwang/herdr-core/releases/download/dev-76feb7b21b36/herdr-core-windows-x86_64.zip"
     source_desc="fork jshawnwang/herdr-core commit ${HC_FORK_COMMIT} (refs #677; live-hc RPC stub, UNVERIFIED device)" ;;
   *)
     echo "bundle-hc: no bundled herdr-core for $target (notify-only)"

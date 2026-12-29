@@ -44,10 +44,23 @@ Input + agents (guide: Using the TUI; Keyboard, mouse, and legacy hotkeys)
 
 Layout + spaces (guide: Using the TUI; Configuration)
 
-- Tab = pin + flagged layout (`prefix+Shift+p` multi-pane: name prompt, copy tree+stack+selected to named numbered tab, persists `flagged:true` in `layout_tabs`, unflag keeps panes running; single pane pins; #631). Clicking the active tab or its Alt+number restores its layout when selection is outside the tree (remembered in-tree pane, else first live tree pane; inside-tree no-op; main unchanged; save/load keep layout tabs in-tree, stranded persisted selection repaired on load; #639). Leaving a pin tab by selecting another pane lands on that pane's owning layout/flagged tab (layout shown, pane selected) or main when unowned — never first non-pin, no other tab's saved selection rewritten (#642). Stack persisted per tab (`stack_default` only new tabs/main), restart lands last active tab (`active` row, else main), restore dedupes pins/flagged first-wins, rejects second ordinary main / pin+flagged hybrid / empty-address pin with status+`--check` notice, `pinned_tabs`-only pins merge in, dead single-pane tab = unavailable slot, dead main `main·unavailable` (#645). Many tabs window around active with a `+N` overflow marker; clicking it opens the ≡ menu listing every tab as a switch row (full name, active marked, dead unavailable, menu windows to selection), so tabs past 9 stay reachable; every visible tab hovers its full name with an honest hint (Alt+1..9 only), close `×` only in label-reserved cells (folded/main/capped get none), merged suffix reserves cells, ⚑ works chrome-off/narrow/Shift+click (#646). Persisted `layout_tabs`/`pinned_tabs`,
-  unavailable slot remove-only); Space = machine + repo (worktrees
+- Tab = pin + flagged layout (`prefix+Shift+p` multi-pane: name prompt, copy tree+stack+selected to named numbered tab, persists `flagged:true` in `layout_tabs`, unflag keeps panes running; single pane pins; #631). Clicking the active tab or its Alt+number restores its layout when selection is outside the tree (remembered in-tree pane, else first live tree pane; inside-tree no-op; main unchanged; save/load keep layout tabs in-tree, stranded persisted selection repaired on load; #639). Leaving a pin tab by selecting another pane lands on that pane's owning layout/flagged tab (layout shown, pane selected) or main when unowned — never first non-pin, no other tab's saved selection rewritten (#642). Stack persisted per layout/flagged tab (main session-only) (`stack_default` only new tabs/main), restart lands last active tab (`active` row, else main), restore dedupes pins/flagged first-wins, rejects second ordinary main / pin+flagged hybrid / empty-address pin with status+`--check` notice, `pinned_tabs`-only pins merge in, dead single-pane tab = unavailable slot, dead main `main·unavailable` (#645). Many tabs window around active with a `+N` overflow marker; clicking it opens the ≡ menu listing every tab as a switch row (full name, active marked, dead unavailable, menu windows to selection), so tabs past 9 stay reachable; every visible tab hovers its full name with an honest hint (Alt+1..9 only), close `×` only in label-reserved cells (folded/main/capped get none), merged suffix reserves cells, ⚑ works chrome-off/narrow/Shift+click (#646). Persisted `layout_tabs`/`pinned_tabs`,
+  unavailable slot remove-only; provably-dead leaves
+  auto-pruned from main/ordinary at startup+refresh, status
+  `pruned N unavailable`, flagged/pin keep slot grouped under
+  owning layout, ≡ menu `?N unavailable · remove all` clears
+  every layout incl pin tabs (lone pin stays), stack cycle
+  skips slots, offline proves
+  nothing, #754); Space = machine + repo (worktrees
   are `↳ branch` groups), exact dir outside git; `cd` moves the
-  pane; bookmarks (`prefix+B`, `bookmarks`); naming `prefix+n` /
+  pane; branch row is a door (hover vivid+tooltip, click or
+  `j`/`k`+Enter stacks that worktree view-only, `↳` folds only,
+  never a git checkout) and plain idle panes collapse to
+  `◆`/`○`/`!` summary counts on the space/branch row (singular
+  drops the number, pane row only with news: working/blocked/
+  error/unknown, read error/unavailable, renamed, selected;
+  count click expands in place, `sidebar_idle_panes: "show"`
+  restores every row) (#768); bookmarks (`prefix+B`, `bookmarks`); naming `prefix+n` /
   `prefix+Shift+N` (`space_names`) (#497/#553).
 - Close pane (`×` / menu) kills everywhere, lands on the
   previous remaining pane in the same tab, count drops, no
@@ -67,12 +80,13 @@ Layout + spaces (guide: Using the TUI; Configuration)
   the pin enterable, move-to-new-tab lands on the new tab
   even if a flagged tab shares the pane, last pane out
   leaves no empty tab (main/pin stay) (#643).
-- Stack on by default in new tabs/main (`"stack_default": false` opts out; restored tabs keep saved stack, #645),
-  `prefix+c` = new pane in stack; space stack `~` / click space
+- Stack is a layout-tree node (partial/multi-stack, #723); new tabs start root-stacked (`"stack_default": false` starts split; restored tabs keep saved tree, #645),
+  `prefix+c` = new stacked pane focused-based, never a new tab; `prefix+Shift+s`/icon = Stack all / Unstack, never spawns; space stack `~` / click space
   name, view-only (#427/#556). No split limit; splitting a
   pane outside the active tree follows it to its own tab
   (owning layout tab, else new tab named for the pane),
   previous tree preserved (#630).
+- Divider mouse resize (#300/#723, rtui-only): drag internal divider incl. beside a stack node (1-cell tolerance, hover vivid + status hint), neighbours only, live, clamp 8x4 feedback, no focus/typing/selection steal, weights persist with layout tab; keyboard resize slice 2 pending.
 - Floatable pane (`prefix+f`, #667): focused split pane floats as
   a window over the tiled area, siblings fill its slot, one per
   tab, drag title/corner resize, rect persisted `float_pane_rect`,
@@ -103,7 +117,10 @@ Mouse + graphics (guide: Keyboard, mouse, and legacy hotkeys; Mods)
   panel is cells by default, `cells|pixels` toggle keeps the
   SVG path; node data rides the panel wire (#686).
 - Host button feedback: every mod button gets hover/pressed/active
-  by default; disabled gets none (#571).
+  by default; disabled gets none (#571). Bracket-free clickable
+  words: `button(label, fn, {plain: true})` / `.plain()` /
+  `div().child(label).on_click(fn).plain()` — label only, accent
+  at rest, intrinsic `h_flex` width, same dispatch (#742).
 
 Mods (host) (guide: Mod discovery; Mods)
 
@@ -190,12 +207,12 @@ says otherwise — `docs/compat-test-report.md`, user guide):
 | Feature | upstream (herdr-app / hc) | rtui (ours) |
 |---|---|---|
 | Config/keys/themes | shared `settings.json`/`keys.json`/themes/layouts/mods format + settings mod (herdr-app GUI UNVERIFIED); font/sounds/zoom/telemetry keys have no cell equivalent (reported, not applied) | same format + rtui-extension keys (gate-checked list below), ASCII icon/motion escape hatches, `/config` Settings\|Keys hub (#636) |
-| JS mods | gpui-style mods, `main.js`; gallery `yes*` = code-compatible, GUI UNVERIFIED | `mod.js` (rename to install upstream) + host extensions: pinned/dir/project mods (project `"primary": true` chooses the badge, #598), `herdr.bundle`, canvas/`svg()`/inline image regions, `flowchart()` cell node (#690) |
+| JS mods | gpui-style mods, `main.js`; gallery `yes*` = code-compatible, GUI UNVERIFIED | `mod.js` (rename to install upstream) + host extensions: pinned/dir/project mods (project `"primary": true` chooses the badge, #598), `herdr.bundle`, `herdr.username()` (#766), canvas/`svg()`/inline image regions, `flowchart()` cell node (#690) |
 | Input | prefix + hotkeys, `layout.switch` | modal TYPE/COMMAND/HANDOVER, `?ask`/`@`, `/commands`, Smart Esc, Alt layers; no equivalent in in-repo upstream docs (GUI UNVERIFIED) |
-| Layout | layout presets + switch | tab = pin + flagged layout (#631), active-tab restore (#639), pin-leave lands owning tab/main (#642), space = machine + repo, stack on by default, space stack, bookmarks, split follows visible pane, main anchor unremovable/unrenamable, mod addressed close/select/pin resolves owning tab, stack persisted per tab + restart last active, inactive close keeps place, move/drag pin-safe, space-stack exit uniform across tab/Alt/prefix/menu/mod paths, tab-bar `+N` overflow + ≡ menu tab rows (#630/#640/#641/#643/#644/#645/#646) |
-| Mouse | mod `.hover()`/`.cursor_pointer()` APIs (compat report) | clickable chrome, X-style hover/halo/tooltip, host button hover/pressed/active by default |
+| Layout | layout presets + switch | tab = pin + flagged layout (#631), active-tab restore (#639), pin-leave lands owning tab/main (#642), space = machine + repo, partial/multi-stack tree node (#723), space stack, branch door + idle-pane collapse to summary counts (#768), bookmarks, split follows visible pane, main anchor unremovable/unrenamable, mod addressed close/select/pin resolves owning tab, stack persisted per layout/flagged tab (main session-only) + restart last active, inactive close keeps place, move/drag pin-safe, space-stack exit uniform across tab/Alt/prefix/menu/mod paths, tab-bar `+N` overflow + ≡ menu tab rows, split divider mouse resize, provably-dead auto-prune main/ordinary + remove-all unavailable (#630/#640/#641/#643/#644/#645/#646/#300/#754) |
+| Mouse | mod `.hover()`/`.cursor_pointer()` APIs (compat report) | clickable chrome, X-style hover/halo/tooltip, host button hover/pressed/active by default, bracket-free plain clickable words (#742) |
 | Graphics | GPUI `paint_path`, asset `image()` | kitty pixels (pane/mod/paint), inline SVG `<text>` system font + click regions, braille/glyph fallback, `flowchart()` terminal-cell boxes/edges (no graphics protocol, #690) |
-| Sharing | hc machines; invite RPC unverified/unsent in guide | `hc-share://`/`hc-share-local://` pane invite, needs fork hc; cross-machine spawn stays on that machine |
+| Sharing | hc machines; invite RPC unverified/unsent in guide | `hc-share://`/`hc-share-local://` pane invite, needs fork hc; cross-machine spawn stays on that machine; layout tab sharing Viewer, dev builds (#735): `--tab-share-daemon`, `--join-tab-file … --watch` |
 | Diagnostics | `herdr-app check` runs mod `init()` | `--debug`/`--check`/`--snapshot`/`--list-mods`, DBG overlay, `--report-issue`, `--skill` (this text) |
 | Headless protocol | no equivalent in in-repo upstream docs (GUI UNVERIFIED) | `--headless` protocol v1 (#617/#620/#626/#673): 0600 Unix socket, JSON-lines `hello`/`snapshot` (machines/spaces/panes/mods, agent reach when hc reports it, per-frontend focus/space, one-writer `handover`) + `focus`/`ask`/`send`/`handover`/`space`/`open-terminal`/`mod` commands + events; unknown verb errors, never demo data, Windows/remote UNVERIFIED |
 
@@ -309,6 +326,7 @@ reported in `--check`, fall back to rounded; colors via
 `icons`, `motion`, `agent_colors`, `pane_graphics`, `mod_graphics`,
 `paint_graphics`, `stack_default`, `which_key`,
 `which_key_delay_ms`, `space_color`, `space_colors`, `space_fold`,
+`sidebar_idle_panes` (`collapse` default|`show`, #768),
 `click_bar`, `debug_overlay`, `padding` (`0` default tight|`1`|`2`
 horizontal cells inside pane borders, CLI `--padding`),
 `show_tab_bar` / `show_status_bar` / `show_sidebar` (default true;
@@ -372,7 +390,7 @@ export default v_flex([text(source()), table([["terminal","detail"],
   `refresh`, `select_next`, `select_prev`, `select_index:<n>`,
   `focus`, `unfocus`, `toggle_sidebar`, `help`, `reload_config`,
   `report_issue`, `new_tab` (always a real tab),
-  `new_tab_or_stack_pane` (prefix+c context key), `new_stack_pane`,
+  `new_tab_or_stack_pane` (prefix+c, focused-based stacked pane), `new_stack_pane`,
   `tab_next`, `tab_prev`,
   `tab_select:<n>`, `close_tab`, `split_vertical`,
   `split_horizontal`, `new_terminal`.
@@ -385,8 +403,8 @@ export default v_flex([text(source()), table([["terminal","detail"],
   `[{version, date, title, body, lines, sections, current}]`,
   newest first, `current` marking this build. Viewer mod:
   `mods/changelog/mod.js`; plain text: `herdr-rtui --changelog`.
-- Mouse: click mod buttons (host hover/pressed/active feedback by
-  default, #571); clickable chrome has X-style hover + tooltip
+- Mouse: click mod buttons and plain clickable words (host
+  hover/pressed/active feedback by default, #571/#742); clickable chrome has X-style hover + tooltip
   (#301/#486). Left-drag selects frame text and
   copies on release via OSC 52 (status `copied N chars`);
   Ctrl+C/y re-copy a selection, Esc clears, Shift+drag is the
@@ -458,7 +476,13 @@ upstream-shaped (#353): argv only, real env, resolves
 `{code,stdout,stderr,truncated}`, 8 MiB/stream, timeout
 30 s default/600 s cap, max 4 concurrent, `options.on`
 rejected (#71), demo/check/snapshot reject and never spawn;
-installed mods are trusted code. `herdr.notify({title,body})` queues gesture-free, status +
+installed mods are trusted code. `herdr.username()` is an
+rtui extension (refs #766; upstream `api/herdr.d.ts` has
+`home()` only): bare OS account name from the OS account
+database, never `$USER`/`%USERNAME%` env, no Windows
+`DOMAIN\` prefix; real in live/demo/`--check`/`--snapshot`/
+headless `--run-mod`, `""` when unknown.
+`herdr.notify({title,body})` queues gesture-free, status +
 bell/OSC 9, rate-limited. Unsupported host APIs (`run`,
 file IO/pickers, `watchFolder`, `terminalRows`,
 `child_process`) throw clearly.
@@ -518,7 +542,7 @@ rtui; see `docs/compat-test-report.md`.
   Help: `/help`, `prefix+?`, menu.
 - `/config` hub (#636): Settings page editable safe scalars live
   (theme/appearance/icons/motion/which_key/stack_default/
-  space_fold/click_bar/border_style/padding/sidebar_width/
+  space_fold/sidebar_idle_panes/click_bar/border_style/padding/sidebar_width/
   show_sidebar/show_tab_bar/show_status_bar/debug_overlay/
   project_mods; start_mode restart-labelled; complex keys
   read-only edit settings.json; source settings/default/CLI;

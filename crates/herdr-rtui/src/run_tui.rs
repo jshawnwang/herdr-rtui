@@ -7,7 +7,7 @@
 //! Stock upstream: works — no upstream shape of its own.
 
 use crate::{config, hc, App};
-use crate::{ASK_VERBS, AltOutcome, Args, AskChip, AskChipKind, AskKind, BadgeClick, BadgeOwner, ChromeKind, EVENT_REFRESH_MIN, FocusDir, FocusPane, HostRequestDispatcher, HostRequestDone, InputMode, KeyDispatch, LayoutState, MOTION_FRAME, MachineState, ModDock, ModPicker, NotifyLimiter, PaneTree, PendingSpawn, PickerRow, RenameTarget, RequestTarget, ResizeDrag, ResizeKind, Selection, SelectionWrap, SidebarHit, SpaceId, SplitDir, alt_digit, alt_direction, alt_direction_action, alt_direction_outcome, alt_page, alt_pass_hint, alt_pass_reason, alt_shift_digit, apply_direction_action, apply_reach, apply_read_result, apply_resize_drag, apply_set_badge, apply_space_labels, ask_at_tokens, ask_close_return, ask_delivered_text, ask_line_rect, ask_master, ask_open, ask_picker_rows, ask_refresh_picker, ask_resolve_token, ask_sent_toast, ask_source, attach, attach_backoff, attach_mouse_forward, badge_click, badge_owner_alive, blocked_indices, blocked_jump, chord_for_key, chord_label, chrome_at, chrome_hover_at, chrome_vivid, close_nothing_hint, cm_acknowledge, color, commit_rename, copy_selection, cross_pane_interiors, cycle_stack, debug_panel_rect, demo_echo, demo_new_terminal_in, dir_door_claimed, dir_mod_matches, dispatch_program_keys, display_width, dock_label, drag_zone, draw, enrich_agent_detection, event_refresh_now, events_label, execute_effects, leave_space_stack, fail_placeholder, graphics, hc_key_name, help_lines, herdr_data, hover_deadlines, hover_tooltip_box_at, hover_tooltip_icon_name, hover_tooltip_svg, hover_tooltip_target, hover_wake_in, inherit_space_identity, is_main_anchor, is_main_tab, llm_config_path, machine_nodes, menu_items, menu_rect, menu_window_start, merged_cluster_x, tab_bar_layout, tab_suffix_w, mod_graphics, mod_input_cycle, mod_input_op, mod_short_name, mode_after_action, motion_active, needs_you_strip_at, origin_spawn_machine, osc52_copy, overlay, pane_at, pane_copy_id, pane_geometry, pane_geometry_strips, pane_neighbor, pending_candidate, picker_rect, picker_visible_rows, prefix_label, pretty_mod_hotkey, project_mods_here, project_mods_refresh, read_poll_delay, read_poll_want, refresh_output, refresh_split_output, report_issue_effects, resize_hit, resolve_key_dispatch, run_command_verb, ConfigPage, config_cycle_value, config_panel_rect, config_panel_window, config_panel_close, config_apply_change, run_spawn_machine, run_spawn_opens_new_tab, selected_pane_inner, selection_bounds, set_motion_phase, sharing, sharing_create, sharing_dialog_layout, sharing_fetch, sharing_poll, sharing_rpc, sharing_rpc_checked, sidebar_click, sidebar_inner_height, sidebar_title_rows, sidebar_wheel, smart_esc_rule, snapshot_same, space_default_name, space_spawn_labels, space_stack_view_only_refusal, split_click_index, split_refusal, stack_active, stack_indices, stack_pane_route, start_resize_drag, step_dock_size, step_sidebar_width, strip_rows_len, swap_placeholder, switch_mod, tab_bar_right_len, tab_index_for_number, terminal_machine_id, terminal_space_id, time_deadline_dirty, toggle_float, float_rect, toggle_space_stack, toggle_stack, unfocus_feedback, unique_terminal_name, unknown_command_hint, which_key_deadline, which_key_wake_in, windowed_sidebar_rows, worktree_root, xwindow, zoomed_geometry_strips};
+use crate::{ASK_VERBS, AltOutcome, Args, AskChip, AskChipKind, AskKind, BadgeClick, BadgeOwner, ChromeKind, EVENT_REFRESH_MIN, FocusDir, FocusPane, HostRequestDispatcher, HostRequestDone, InputMode, KeyDispatch, LayoutState, MOTION_FRAME, MachineState, ModDock, ModPicker, NotifyLimiter, PaneTree, PendingSpawn, PickerRow, RenameTarget, RequestTarget, ResizeDrag, ResizeKind, Selection, SplitResizeDrag, SelectionWrap, StackState, SidebarHit, SpaceId, SplitDir, alt_digit, alt_direction, alt_direction_action, alt_direction_outcome, alt_page, alt_pass_hint, alt_pass_reason, alt_shift_digit, apply_direction_action, apply_reach, apply_read_result, apply_resize_drag, apply_set_badge, apply_space_labels, ask_at_tokens, ask_close_return, ask_delivered_text, ask_line_rect, ask_master, ask_open, ask_picker_rows, ask_refresh_picker, ask_resolve_token, ask_sent_toast, ask_source, attach, attach_backoff, attach_mouse_forward, badge_click, badge_owner_alive, blocked_indices, blocked_jump, chord_for_key, chord_label, chrome_at, chrome_hover_at, chrome_vivid, close_nothing_hint, cm_acknowledge, color, commit_rename, copy_selection, cross_pane_interiors, cycle_stack, debug_panel_rect, demo_echo, demo_new_terminal_in, dir_door_claimed, dir_mod_matches, dispatch_program_keys, display_width, dock_label, divider_at, drag_zone, draw, enrich_agent_detection, event_refresh_now, events_label, execute_effects, leave_space_stack, fail_placeholder, graphics, hc_key_name, help_lines, herdr_data, hover_deadlines, hover_tooltip_box_at, hover_tooltip_icon_name, hover_tooltip_svg, hover_tooltip_target, hover_wake_in, inherit_space_identity, is_main_anchor, is_main_tab, llm_config_path, machine_nodes, menu_items, menu_rect, menu_window_start, merged_cluster_x, tab_bar_layout, tab_suffix_w, mod_graphics, mod_input_cycle, mod_input_op, mod_short_name, mode_after_action, motion_active, needs_you_strip_at, origin_spawn_machine, osc52_copy, overlay, pane_at, pane_copy_id, pane_geometry, pane_geometry_strips, pane_neighbor, pending_candidate, picker_rect, picker_visible_rows, prefix_label, pretty_mod_hotkey, project_mods_here, project_mods_refresh, read_poll_delay, read_poll_want, refresh_output, refresh_split_output, report_issue_effects, resize_hit, resolve_key_dispatch, run_command_verb, ConfigPage, config_cycle_value, config_panel_rect, config_panel_window, config_panel_close, config_apply_change, run_spawn_machine, run_spawn_opens_new_tab, selected_pane_inner, selection_bounds, set_motion_phase, sharing, sharing_create, sharing_dialog_layout, sharing_fetch, sharing_poll, sharing_rpc, sharing_rpc_checked, idle_expand_key, select_sidebar_row, sidebar_click, sidebar_inner_height, sidebar_zones, sidebar_title_rows, sidebar_wheel, smart_esc_rule, snapshot_same, space_default_name, space_spawn_labels, space_stack_view_only_refusal, split_click_index, split_refusal, stack_active, stack_indices, stack_pane_route, start_resize_drag, step_dock_size, step_sidebar_width, strip_rows_len, swap_placeholder, switch_mod, tab_bar_right_len, tab_index_for_number, terminal_machine_id, terminal_space_id, time_deadline_dirty, toggle_float, float_rect, toggle_space_stack, toggle_stack, unfocus_feedback, unique_terminal_name, unknown_command_hint, which_key_deadline, which_key_wake_in, windowed_sidebar_rows, worktree_root, xwindow, zoomed_geometry_strips};
 use crossterm::event::{
     self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
     Event, KeyCode, KeyModifiers, MouseButton, MouseEventKind,
@@ -180,6 +180,15 @@ pub(crate) fn run_tui(mut args: Args) -> Result<(), String> {
     }
     let mut app = App::default();
     app.restore_layout_tabs(&args.cfg);
+    // Auto-prune provably-dead leaves from main +
+    // ordinary tabs before slot sync (refs #754):
+    // startup-dead panes stop re-synthesizing as
+    // unavailable slots; flagged/pin keep theirs.
+    // Status names the prune once, below.
+    let pruned = app.prune_dead_slots(&mut snap);
+    let prune_notice = (!pruned.is_empty()).then(|| {
+        format!("pruned {} unavailable", pruned.len())
+    });
     // Restart lands the last active tab (refs #645):
     // sync its dead-pane slot first, then load it so
     // selection/stack/tree are that tab's, never an
@@ -289,6 +298,7 @@ pub(crate) fn run_tui(mut args: Args) -> Result<(), String> {
     // start_*) surface in the status bar at startup, not
     // only in --check (#163 PR2).
     let mut last_action: Option<String> = overlay_notice
+        .or(prune_notice)
         .or_else(|| {
             // Tab-restore repairs (refs #645) surface
             // at startup, like config errors below.
@@ -406,6 +416,10 @@ pub(crate) fn run_tui(mut args: Args) -> Result<(), String> {
     // offset inside the float rect). Title row moves,
     // bottom-right corner resizes; release persists.
     let mut float_drag: Option<(bool, u16, u16)> = None;
+    // Split divider drag (refs #300 slice 1): anchored
+    // at grab-time weights; release keeps the new
+    // weights (layout_tabs persist on change).
+    let mut split_resize_drag: Option<SplitResizeDrag> = None;
     // M1 chrome clicks (refs #301) queue the same Action
     // the keyboard would dispatch; the loop feeds them
     // through the one dispatch match next iteration, so
@@ -1330,6 +1344,44 @@ pub(crate) fn run_tui(mut args: Args) -> Result<(), String> {
                         pending_actions
                             .push_back(config::Action::KillPane(i));
                     }
+                    ChromeKind::RemoveAllUnavailable => {
+                        app.menu = None;
+                        last_action = Some(
+                            app.remove_all_unavailable_slots(&mut snap),
+                        );
+                        watcher.set_data(herdr_data(&snap, &app, &args));
+                    }
+                    ChromeKind::SidebarGroup(si, gi) => {
+                        // Branch door (refs #768): same
+                        // action as the sidebar row click.
+                        app.focus_pane = FocusPane::Sidebar;
+                        let (msg, refresh) = sidebar_click(
+                            &mut app,
+                            &snap,
+                            &args.cfg,
+                            SidebarHit::Group(si, gi),
+                        );
+                        if refresh {
+                            refresh_output(&mut snap, app.selected);
+                        }
+                        if msg.is_some() {
+                            last_action = msg;
+                        }
+                        watcher.set_data(herdr_data(&snap, &app, &args));
+                    }
+                    ChromeKind::SidebarCounts(si, gi) => {
+                        app.focus_pane = FocusPane::Sidebar;
+                        let (msg, _) = sidebar_click(
+                            &mut app,
+                            &snap,
+                            &args.cfg,
+                            SidebarHit::Counts(si, gi),
+                        );
+                        if msg.is_some() {
+                            last_action = msg;
+                        }
+                        watcher.set_data(herdr_data(&snap, &app, &args));
+                    }
                     ChromeKind::ToggleSidebar => pending_actions
                         .push_back(config::Action::ToggleSidebar),
                     ChromeKind::ModPicker => {
@@ -1386,6 +1438,59 @@ pub(crate) fn run_tui(mut args: Args) -> Result<(), String> {
                             last_action = Some(
                                 "share: j/k field, h/l change, Enter create, Esc cancel".into(),
                             );
+                        }
+                    }
+                    ChromeKind::ShareTab => {
+                        app.menu = None;
+                        let tab = &app.tabs[app.active_tab];
+                        if is_main_anchor(tab) {
+                            last_action = Some(
+                                "share tab: main follows the sidebar — flag/copy it to a named tab first".into(),
+                            );
+                        } else {
+                            let tree = tab.split.clone().or_else(|| {
+                                tab.selected_address
+                                    .clone()
+                                    .map(|a| crate::layout::PaneTree::leaf(&a))
+                            });
+                            match tree {
+                                None => {
+                                    last_action =
+                                        Some("share tab: no pane in this tab".into());
+                                }
+                                Some(tree) => {
+                                    let descriptor = crate::tab_share::descriptor_for_tab(
+                                        &format!("tab-{}", app.active_tab),
+                                        &tab.name,
+                                        tree,
+                                        tab.float.as_ref().map(|f| f.address.clone()),
+                                        None,
+                                        false,
+                                    );
+                                    match crate::tab_share::host_share_tab(
+                                        &descriptor,
+                                        args.cfg.session.as_deref(),
+                                        "guest",
+                                    ) {
+                                        Ok((invite, qr)) => {
+                                            app.sharing.dialog =
+                                                Some(sharing::Dialog::Created {
+                                                    invite,
+                                                    qr,
+                                                    summary: format!(
+                                                        "tab {} · viewer · 1h · dock mod not included",
+                                                        descriptor.name
+                                                    ),
+                                                    scroll: 0,
+                                                });
+                                            last_action = Some(
+                                                "share tab: invite shown once — c copies, Esc closes".into(),
+                                            );
+                                        }
+                                        Err(e) => last_action = Some(e),
+                                    }
+                                }
+                            }
                         }
                     }
                     ChromeKind::JoinShare => {
@@ -3200,7 +3305,19 @@ pub(crate) fn run_tui(mut args: Args) -> Result<(), String> {
             }
             // Persisted tabs/layouts (refs #497 slice 3):
             // write on change; unavailable slots sync.
+            // Auto-prune first (refs #754): a pane that
+            // died while another tab was active leaves
+            // main/ordinary trees here, and the persist
+            // below writes the cleaned layout.
             {
+                let pruned = app.prune_dead_slots(&mut snap);
+                if !pruned.is_empty() {
+                    last_action = Some(format!(
+                        "pruned {} unavailable",
+                        pruned.len()
+                    ));
+                    frame_dirty = true;
+                }
                 let terminals_before = snap.terminals.len();
                 app.sync_unavailable_slots(&mut snap);
                 if snap.terminals.len() != terminals_before {
@@ -5512,12 +5629,12 @@ pub(crate) fn run_tui(mut args: Args) -> Result<(), String> {
                                         _ => FocusDir::Right,
                                     };
                                     let was_zoomed = app.zoom.is_some();
-                                    // Stack view (refs #351):
-                                    // j/k cycle the expanded
-                                    // pane in tree order (wrap);
-                                    // h/l stay region focus, so
-                                    // they skip the spatial tree
-                                    // neighbor below.
+                                    // Focused stack (refs
+                                    // #351/#723): j/k cycle
+                                    // only that stack; h/l and
+                                    // plain-pane j/k move
+                                    // spatially between visible
+                                    // panes below.
                                     let mut stack_msg = None;
                                     if app.focused() && stack_active(&app, &snap) {
                                         stack_msg = match dir {
@@ -5533,8 +5650,7 @@ pub(crate) fn run_tui(mut args: Args) -> Result<(), String> {
                                             refresh_output(&mut snap, app.selected);
                                         }
                                     }
-                                    let in_stack =
-                                        app.focused() && stack_active(&app, &snap);
+                                    let in_stack = stack_msg.is_some();
                                     // Tree panes first (#293):
                                     // hjkl/arrows move selection
                                     // spatially across nested
@@ -6380,6 +6496,7 @@ report_issue_effects(&args, &snap),
                                                 if matches!(app.split, Some(PaneTree::Leaf(_))) {
                                                     app.split = None;
                                                 }
+                                                app.sync_stack_flag();
                                                 if let Some(n) = neighbor {
                                                     if let Some(i) = snap
                                                         .terminals
@@ -6424,6 +6541,7 @@ report_issue_effects(&args, &snap),
                                                 PaneTree::Leaf(_) => None,
                                                 tree => Some(tree),
                                             };
+                                            app.sync_stack_flag();
                                             if let Some(neighbor) = neighbor {
                                                 if let Some(i) = snap
                                                     .terminals
@@ -6656,11 +6774,8 @@ report_issue_effects(&args, &snap),
                                         if space_stack_spawn {
                                             (false, false)
                                         } else {
-                                            stack_pane_route(&action, app.stack)
+                                            stack_pane_route(&action)
                                         };
-                                    if stack_pane {
-                                        app.stack = true;
-                                    }
                                     let dir = match action {
                                         config::Action::SplitVertical => {
                                             Some(SplitDir::Vertical)
@@ -6676,6 +6791,32 @@ report_issue_effects(&args, &snap),
                                     let prev_address =
                                         app.selected_address(&snap);
                                     let refusal = match (dir, &prev_address) {
+                                        (Some(_), None) if stack_pane => Some(
+                                            "stacked pane refused \u{2014} no selected pane to stack with; select a pane first, nothing spawned"
+                                                .into(),
+                                        ),
+                                        (Some(_), Some(prev)) if stack_pane
+                                            && app.split.as_ref().is_some_and(|t| !t.contains(prev)) => Some(
+                                            "stacked pane refused \u{2014} selected pane is not in this tab layout; select a layout pane first, nothing spawned"
+                                                .into(),
+                                        ),
+                                        (Some(_), None)
+                                            if matches!(
+                                                action,
+                                                config::Action::SplitVertical
+                                                    | config::Action::SplitHorizontal
+                                            ) =>
+                                        {
+                                            // Never spawn a lone
+                                            // pane and call it a
+                                            // split (refs #727
+                                            // silent split).
+                                            Some(
+                                                "split refused \u{2014} no selected pane to split; select a pane first, nothing spawned"
+                                                    .into(),
+                                            )
+                                        }
+                                        (Some(_), Some(_)) if stack_pane => None,
                                         (Some(d), Some(prev)) => {
                                             let frame = last_frame
                                                 .as_ref()
@@ -6715,6 +6856,7 @@ report_issue_effects(&args, &snap),
                                         }
                                         app.selected = idx;
                                         app.enter_type(snap);
+                                        let mut split_note = String::new();
                                         if let (Some(d), Some(prev)) =
                                             (dir, &prev_address)
                                         {
@@ -6728,9 +6870,25 @@ report_issue_effects(&args, &snap),
                                                 .address
                                                 .clone();
                                             if new_addr != *prev {
-                                                match &mut app.split {
+                                                // Stack pane joins /
+                                                // starts a Stack node
+                                                // (refs #723); split
+                                                // lands beside the
+                                                // focused node/stack.
+                                                app.normalize_legacy_stack(prev);
+                                                let placed = match &mut app.split {
+                                                    Some(tree) if stack_pane => {
+                                                        tree.stack_new(prev, &new_addr)
+                                                    }
                                                     Some(tree) => {
-                                                        tree.split(prev, d, &new_addr);
+                                                        tree.split(prev, d, &new_addr)
+                                                    }
+                                                    None if stack_pane => {
+                                                        app.split = PaneTree::stack(
+                                                            vec![prev.clone(), new_addr.clone()],
+                                                            &new_addr,
+                                                        );
+                                                        app.split.is_some()
                                                     }
                                                     None => {
                                                         app.split = Some(
@@ -6738,9 +6896,32 @@ report_issue_effects(&args, &snap),
                                                                 prev, d, &new_addr,
                                                             ),
                                                         );
+                                                        true
                                                     }
+                                                };
+                                                if placed {
+                                                    app.zoom = None;
+                                                    // Whole-tab stack
+                                                    // flag follows the
+                                                    // tree (refs #723):
+                                                    // partial/multi is
+                                                    // not all-stack.
+                                                    let all = app
+                                                        .split
+                                                        .as_ref()
+                                                        .is_some_and(|t| {
+                                                            t.stack_state()
+                                                                == StackState::All
+                                                        });
+                                                    app.stack = all;
+                                                    if !all {
+                                                        app.stack_restore = None;
+                                                    }
+                                                } else {
+                                                    split_note = " \u{b7} split failed: target pane not in this tab, new pane shown alone".into();
                                                 }
-                                                app.zoom = None;
+                                            } else {
+                                                split_note = " \u{b7} split failed: spawn returned the same pane".into();
                                             }
                                         } else if is_new_tab {
                                             app.split = None;
@@ -6751,11 +6932,11 @@ report_issue_effects(&args, &snap),
                                         // until a tree pane is
                                         // reselected.
                                         format!(
-                                            "{what}: {} \u{b7} TYPE{}",
+                                            "{what}: {} \u{b7} TYPE{}{split_note}",
                                             snap.terminals[idx].label,
                                             if space_stack_spawn {
                                                 " \u{00b7} space stack"
-                                            } else if app.stack && dir.is_some() {
+                                            } else if stack_pane && split_note.is_empty() {
                                                 " \u{00b7} stacked"
                                             } else {
                                                 ""
@@ -7756,6 +7937,10 @@ report_issue_effects(&args, &snap),
                                                                 app.new_tab(&name, &snap);
                                                                 app.split = None;
                                                             }
+                                                            let mut split_note = String::new();
+                                                            if split_dir.is_some() && prev_address.is_none() {
+                                                                split_note = "; split failed: no selected pane, new pane shown alone".into();
+                                                            }
                                                             if let (Some(d), Some(prev)) = (split_dir, &prev_address) {
                                                                 // Split follows
                                                                 // the pane to
@@ -7764,11 +7949,23 @@ report_issue_effects(&args, &snap),
                                                                 app.prepare_split(&snap, prev);
                                                                 let new_addr = snap.terminals[idx].address.clone();
                                                                 if new_addr != *prev {
-                                                                    match &mut app.split {
-                                                                        Some(tree) => { tree.split(prev, d, &new_addr); }
-                                                                        None => app.split = Some(PaneTree::pair(prev, d, &new_addr)),
+                                                                    let placed = match &mut app.split {
+                                                                        Some(tree) => tree.split(prev, d, &new_addr),
+                                                                        None => { app.split = Some(PaneTree::pair(prev, d, &new_addr)); true }
+                                                                    };
+                                                                    if placed {
+                                                                        app.zoom = None;
+                                                                        if app.split.as_ref().is_some_and(|t| {
+                                                                            t.stack_state() != StackState::All
+                                                                        }) {
+                                                                            app.stack = false;
+                                                                            app.stack_restore = None;
+                                                                        }
+                                                                    } else {
+                                                                        split_note = "; split failed: target pane not in this tab, new pane shown alone".into();
                                                                     }
-                                                                    app.zoom = None;
+                                                                } else {
+                                                                    split_note = "; split failed: spawn returned the same pane".into();
                                                                 }
                                                             }
                                                             if focus {
@@ -7778,7 +7975,7 @@ report_issue_effects(&args, &snap),
                                                             refresh_output(&mut snap, app.selected);
                                                             refresh_split_output(&mut snap, &app);
                                                             msg = Some(format!(
-                                                                "{cmd}: {} (approx{}{})",
+                                                                "{cmd}: {} (approx{}{}){split_note}",
                                                                 snap.terminals[idx].label,
                                                                 if snap.live { ", starting" } else { ", demo" },
                                                                 adopt_err
@@ -8508,6 +8705,13 @@ report_issue_effects(&args, &snap),
                                                 )
                                             });
                                         }
+                                    } else if let Some(msg) =
+                                        idle_expand_key(&mut app, &snap, false)
+                                    {
+                                        // h re-collapses expanded
+                                        // plain panes before
+                                        // folding (refs #768).
+                                        last_action = Some(msg);
                                     } else if app.selected_group(&snap).is_some_and(
                                         |(id, group)| {
                                             !app.is_group_folded(&id, &group.key)
@@ -8560,6 +8764,14 @@ report_issue_effects(&args, &snap),
                                                 )
                                             });
                                         }
+                                    } else if let Some(msg) =
+                                        idle_expand_key(&mut app, &snap, true)
+                                    {
+                                        // l expands collapsed
+                                        // plain panes in place
+                                        // (refs #768); folded
+                                        // buckets unfold below.
+                                        last_action = Some(msg);
                                     } else if app.selected_group(&snap).is_some_and(
                                         |(id, group)| {
                                             app.is_group_folded(&id, &group.key)
@@ -8603,7 +8815,33 @@ report_issue_effects(&args, &snap),
                                     {
                                         app.move_machine(&snap, true);
                                         last_action = app.machine_detail(&snap);
+                                    } else if app.focus_pane
+                                        == FocusPane::Sidebar
+                                    {
+                                        // Row stops (refs
+                                        // #768): branch rows
+                                        // are j/k stops, plain
+                                        // collapsed panes are
+                                        // not.
+                                        match select_sidebar_row(
+                                            &mut app, &snap, true,
+                                        ) {
+                                            Some(msg) => {
+                                                if msg.is_some() {
+                                                    last_action = msg;
+                                                }
+                                            }
+                                            None => {
+                                                app.selected_group_row =
+                                                    None;
+                                                app.select_visible(
+                                                    &snap, true,
+                                                );
+                                            }
+                                        }
+                                        refresh_output(&mut snap, app.selected);
                                     } else {
+                                        app.selected_group_row = None;
                                         app.select_visible(&snap, true);
                                         refresh_output(&mut snap, app.selected);
                                     }
@@ -8621,7 +8859,28 @@ report_issue_effects(&args, &snap),
                                     {
                                         app.move_machine(&snap, false);
                                         last_action = app.machine_detail(&snap);
+                                    } else if app.focus_pane
+                                        == FocusPane::Sidebar
+                                    {
+                                        match select_sidebar_row(
+                                            &mut app, &snap, false,
+                                        ) {
+                                            Some(msg) => {
+                                                if msg.is_some() {
+                                                    last_action = msg;
+                                                }
+                                            }
+                                            None => {
+                                                app.selected_group_row =
+                                                    None;
+                                                app.select_visible(
+                                                    &snap, false,
+                                                );
+                                            }
+                                        }
+                                        refresh_output(&mut snap, app.selected);
                                     } else {
+                                        app.selected_group_row = None;
                                         app.select_visible(&snap, false);
                                         refresh_output(&mut snap, app.selected);
                                     }
@@ -8710,6 +8969,53 @@ report_issue_effects(&args, &snap),
                                                 "new terminal on machine: demo (no live hc) — nothing sent".into(),
                                             );
                                         }
+                                    }
+                                    watcher.set_data(herdr_data(&snap, &app, &args));
+                                }
+                                KeyCode::Enter
+                                    if app.focus_pane == FocusPane::Sidebar
+                                        && app.selected_group_row.is_some() =>
+                                {
+                                    // Branch door keyboard
+                                    // parity (refs #768):
+                                    // Enter stacks the
+                                    // worktree j/k landed on.
+                                    let (id, key) = app
+                                        .selected_group_row
+                                        .clone()
+                                        .unwrap();
+                                    let pos = app
+                                        .spaces(&snap)
+                                        .iter()
+                                        .position(|sp| sp.id == id)
+                                        .and_then(|si| {
+                                            app.spaces(&snap)[si]
+                                                .groups
+                                                .iter()
+                                                .position(|g| {
+                                                    g.key == key
+                                                })
+                                                .map(|gi| (si, gi))
+                                        });
+                                    if let Some((si, gi)) = pos {
+                                        let (msg, refresh) =
+                                            sidebar_click(
+                                                &mut app,
+                                                &snap,
+                                                &args.cfg,
+                                                SidebarHit::Group(si, gi),
+                                            );
+                                        if refresh {
+                                            refresh_output(
+                                                &mut snap,
+                                                app.selected,
+                                            );
+                                        }
+                                        if msg.is_some() {
+                                            last_action = msg;
+                                        }
+                                    } else {
+                                        app.selected_group_row = None;
                                     }
                                     watcher.set_data(herdr_data(&snap, &app, &args));
                                 }
@@ -9514,6 +9820,9 @@ report_issue_effects(&args, &snap),
                     // Shift stays the selection escape.
                     Event::Mouse(mouse)
                         if overlays.top_modal().is_none()
+                            && split_resize_drag.is_none()
+                            && resize_drag.is_none()
+                            && float_drag.is_none()
                             && !mouse
                                 .modifiers
                                 .contains(KeyModifiers::SHIFT)
@@ -9630,8 +9939,14 @@ report_issue_effects(&args, &snap),
                     // mouse reporting / scrollback wheel win
                     // inside the pane; sidebar/mod/tab clicks
                     // and Shift+drag stay local (focus route).
+                    // An active local drag (refs #300) wins:
+                    // dragging a divider into the selected
+                    // pane must not become program mouse.
                     Event::Mouse(mouse)
                         if overlays.top_modal().is_none()
+                            && split_resize_drag.is_none()
+                            && resize_drag.is_none()
+                            && float_drag.is_none()
                             && attach_mouse_forward(
                                 &mut attach_state,
                                 last_frame
@@ -9797,6 +10112,44 @@ report_issue_effects(&args, &snap),
                                 app.enter_command(&snap);
                                 float_drag = Some((resize, dx, dy));
                                 selection = None;
+                            } else if let Some(drag) = (!shift_press
+                                && ratatui_shell::action_at(
+                                    &hitboxes, mouse.column, mouse.row,
+                                )
+                                .is_none())
+                            .then(|| {
+                                let hit = divider_at(
+                                    &app, &snap, &geo, &args.cfg,
+                                    mouse.column, mouse.row,
+                                )?;
+                                let bordered = args
+                                    .cfg
+                                    .border_style
+                                    .border_type()
+                                    .is_some();
+                                let pointer = if hit.row {
+                                    mouse.column
+                                } else {
+                                    mouse.row
+                                };
+                                app.split
+                                    .as_ref()?
+                                    .start_split_resize(hit, bordered, pointer)
+                            })
+                            .flatten()
+                            {
+                                // Split divider grab (refs
+                                // #300): resize only — focus,
+                                // selection, typing mode and
+                                // text selection are untouched
+                                // (no enter_command, no select).
+                                app.hover_divider = Some(drag.hit.clone());
+                                split_resize_drag = Some(drag);
+                                selection = None;
+                                last_action = Some(
+                                    "drag divider to resize panes \u{b7} min 8x4"
+                                        .into(),
+                                );
                             } else { match if shift_press
                                 || ratatui_shell::action_at(
                                     &hitboxes, mouse.column, mouse.row,
@@ -10008,6 +10361,12 @@ report_issue_effects(&args, &snap),
                                         // focus that terminal.
                                         let was_stack = stack_active(&app, &snap);
                                         app.selected = i;
+                                        if let (Some(tree), Some(t)) = (
+                                            &mut app.split,
+                                            snap.terminals.get(i),
+                                        ) {
+                                            tree.set_stack_active(&t.address.clone());
+                                        }
                                         app.sidebar_scroll = None;
                                         if shift_press {
                                             app.focus_pane = FocusPane::Pane;
@@ -10067,10 +10426,48 @@ report_issue_effects(&args, &snap),
                                                 app.enter_command(&snap);
                                             }
                                         }
+                                        // Count cluster click
+                                        // (refs #768) also
+                                        // works when chrome
+                                        // targets are off
+                                        // (click_bar off /
+                                        // narrow frame): the
+                                        // zone cells expand
+                                        // plain panes instead
+                                        // of stacking.
+                                        let hit = hit.map(|hit| {
+                                            if matches!(
+                                                hit,
+                                                SidebarHit::Group(..)
+                                                    | SidebarHit::Space(_)
+                                            ) {
+                                                sidebar_zones(
+                                                    &app,
+                                                    &snap,
+                                                    &args.cfg,
+                                                    &geo,
+                                                )
+                                                .into_iter()
+                                                .find(|z| {
+                                                    matches!(
+                                                        z.hit,
+                                                        SidebarHit::Counts(..)
+                                                    ) && mouse.row == z.y
+                                                        && mouse.column
+                                                            >= z.x
+                                                        && mouse.column
+                                                            < z.x + z.w
+                                                })
+                                                .map(|z| z.hit)
+                                                .unwrap_or(hit)
+                                            } else {
+                                                hit
+                                            }
+                                        });
                                         if let Some(hit) = hit {
                                             let picked = matches!(
                                                 hit,
-                                                SidebarHit::Terminal(_) | SidebarHit::Space(_)
+                                                SidebarHit::Terminal(_) | SidebarHit::Space(_) | SidebarHit::Group(..)
                                             );
                                             if let SidebarHit::Terminal(i) = hit {
                                                 app.drag_target = app.selected_address(&snap);
@@ -10187,6 +10584,34 @@ report_issue_effects(&args, &snap),
                                         float.rect.2, float.rect.3
                                     ));
                                 }
+                            } else if let Some(drag) = &mut split_resize_drag {
+                                // Live reflow (refs #300):
+                                // weights follow the pointer,
+                                // neighbours only, 8x4 clamp
+                                // named while it binds.
+                                let pointer = if drag.hit.row {
+                                    mouse.column
+                                } else {
+                                    mouse.row
+                                };
+                                if let Some(tree) = app.split.as_mut() {
+                                    if let Some((a, b)) =
+                                        tree.apply_split_resize(drag, pointer)
+                                    {
+                                        let unit =
+                                            if drag.hit.row { "cols" } else { "rows" };
+                                        last_action = Some(if drag.clamped {
+                                            format!(
+                                                "pane min 8x4 \u{2014} clamped at {a}/{b} {unit}"
+                                            )
+                                        } else {
+                                            format!(
+                                                "resize panes {a}/{b} {unit} \u{2014} release to keep"
+                                            )
+                                        });
+                                    }
+                                }
+                                app.hover_divider = Some(drag.hit.clone());
                             } else if let Some(drag) = resize_drag {
                                 let frame = last_frame
                                     .as_ref()
@@ -10341,6 +10766,19 @@ report_issue_effects(&args, &snap),
                                         },
                                     );
                                 }
+                            } else if let Some(drag) = split_resize_drag.take() {
+                                // Release keeps the weights
+                                // (refs #300); layout_tabs
+                                // persistence writes on change
+                                // for layout/flagged tabs.
+                                // Never a click/selection.
+                                selection = None;
+                                last_action = Some(if drag.clamped {
+                                    "pane resize kept \u{b7} min 8x4".into()
+                                } else {
+                                    "pane resize kept".into()
+                                });
+                                watcher.set_data(herdr_data(&snap, &app, &args));
                             } else if let Some(addr) = app.drag_pane.take() {
                                 app.drag_ghost = None;
                                 selection = None;
@@ -10668,6 +11106,29 @@ report_issue_effects(&args, &snap),
                                 std::time::Instant::now(),
                             );
                             app.pointer = Some((mouse.column, mouse.row));
+                            // Divider hover (refs #300):
+                            // vivid line + status hint in
+                            // draw; Shift is selection, a
+                            // modal owns the pointer.
+                            app.hover_divider = if mouse
+                                .modifiers
+                                .contains(KeyModifiers::SHIFT)
+                                || overlays.top_modal().is_some()
+                                || kind.is_some()
+                            {
+                                None
+                            } else {
+                                let geo = pane_geometry_strips(
+                                    frame,
+                                    &args.cfg,
+                                    &layout,
+                                    strip_rows_len(&snap, &app, &args.cfg),
+                                );
+                                divider_at(
+                                    &app, &snap, &geo, &args.cfg,
+                                    mouse.column, mouse.row,
+                                )
+                            };
                             overlays.mouse_move(mouse.column, mouse.row);
                         }
                         // Wheel over the sidebar scrolls its
@@ -10856,6 +11317,8 @@ report_issue_effects(&args, &snap),
                         // Coordinates no longer match the frame.
                         selection = None;
                         resize_drag = None;
+                        split_resize_drag = None;
+                        app.hover_divider = None;
                     }
                     _ => {}
                 }

@@ -11,8 +11,10 @@
   released `0.2.9`. Ordering: `0.2.10` > `0.2.10-prNNN` > `0.2.9`
   (owner decision, #135: keep the hyphen semver stamp — do not change
   it; tilde `0.2.10~prNNN` is Debian-style, not semver, and a dot form
-  would sort after `0.2.10`). PR number from the merge commit; `pr0`
-  if none) and publishes
+  would sort after `0.2.10`). PR number resolved from the HEAD
+  commit via the GitHub API (refs #751); `g<shortsha>` if no PR
+  is associated (direct commit), never `pr0`, and the squash
+  title must still end `(refs #issue) (#PR)`) and publishes
   it to the rolling `dev` prerelease, replacing the previous
   asset. Download it with plain `wget` — no GitHub login
   (Actions artifacts need one and 404 for `wget`):

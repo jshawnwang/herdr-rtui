@@ -36,6 +36,9 @@ resvg = { version = "0.51", default-features = false, features = ["text", "syste
 # fingerprint (same rustls already in the lockfile via
 # ratatui-shell deps; aws-lc provider like hc).
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std"] }
+# Tab-share daemon self-signed cert for LAN guest TLS;
+# fingerprint pinned in the invite (refs #735).
+rcgen = { version = "0.13", default-features = false, features = ["aws_lc_rs", "pem"] }
 sha2 = "0.10"
 # Invite QR in the share dialog (unicode half-blocks).
 qrcode = { version = "0.15", default-features = false }

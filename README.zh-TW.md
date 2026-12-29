@@ -176,12 +176,12 @@ herdr-app 是我們的 upstream，相容是目標，所以共享的東西標示�
 | 功能 | upstream（herdr-app / hc） | rtui（我們的） |
 |---|---|---|
 | 設定／按鍵／themes | 共享 `settings.json`/`keys.json`/themes/layouts/mods 格式 + settings mod（herdr-app GUI 未驗證）；font/sounds/zoom/telemetry 等 key 沒有 cell 對應（會回報、不套用） | 同一格式 + rtui 擴充 key（見使用者指南），ASCII 圖示／動態逃生口，`/config` Settings\|Keys hub：scalar key 可即時編輯並儲存，Keys 有效綁定表唯讀（#636） |
-| JS mods | gpui 風格 mods、`main.js`；gallery `yes*` = 程式碼相容、GUI 未驗證 | `mod.js`（改名即可裝到 upstream）+ host 擴充：`herdr.bundle`、canvas/`svg()`/inline image regions、`flowchart()` cell node（#690）、型別化 `herdr.hc`/`herdr.exec`/`herdr.llmComplete` |
+| JS mods | gpui 風格 mods、`main.js`；gallery `yes*` = 程式碼相容、GUI 未驗證 | `mod.js`（改名即可裝到 upstream）+ host 擴充：`herdr.bundle`、`herdr.username()`（#766）、canvas/`svg()`/inline image regions、`flowchart()` cell node（#690）、型別化 `herdr.hc`/`herdr.exec`/`herdr.llmComplete` |
 | 輸入 | prefix + hotkeys、`layout.switch` | modal TYPE/COMMAND/HANDOVER、`?ask`/`@`、`/commands`、Smart Esc、Alt layers、每個 agent 自己的 `◆` 顏色 + `◎`/`◉` reach 指示 + `reach read/send` 動詞（#525/#526/#457/#592/#606）；repo 內的 upstream 文件沒有對應功能（GUI 未驗證） |
-| 版面 | layout presets + switch | tab = pin + flagged layout（#631）、space = machine + repo（worktree `↳` 分組）、stack 預設開、space stack、bookmarks、分割跟著可見 pane 到它的分頁、點 active 分頁／Alt+編號還原其版面、離開釘選落在 pane 所屬分頁或 main、main anchor 不可移除／不可改名、mod 指定 close/select/pin 解析所屬分頁、stack 依分頁保存＋重啟回到最後 active 分頁、關非 active tab 不移動位置、move/drag 不破壞 pin、space-stack 從 tab／Alt／prefix／menu／mod 路徑離開一致、tab-bar `+N` overflow + ≡ 選單分頁列（#497/#553/#556/#630/#639/#640/#641/#642/#643/#644/#645/#646） |
-| 滑鼠 | mod `.hover()`/`.cursor_pointer()` API（compat report） | 可點擊 chrome、X 風格 hover/halo/tooltip、host button 預設 hover/pressed/active（#301/#486/#571） |
+| 版面 | layout presets + switch | tab = pin + flagged layout（#631）、space = machine + repo（worktree `↳` 分組）、partial/multi-stack layout-tree node + focused `prefix+c` + Stack all/Unstack 切換（#723）、space stack、bookmarks、分割跟著可見 pane 到它的分頁、點 active 分頁／Alt+編號還原其版面、離開釘選落在 pane 所屬分頁或 main、main anchor 不可移除／不可改名、mod 指定 close/select/pin 解析所屬分頁、layout tree + expanded panes + restore tree 依 layout/flagged 分頁保存（main 只在 session 內）＋重啟回到最後 active 分頁、關非 active tab 不移動位置、move/drag 不破壞 pin、space-stack 從 tab／Alt／prefix／menu／mod 路徑離開一致、branch 列即門（點按／`j`/`k`+Enter stack 該 worktree、`↳` 只摺疊）＋一般 idle pane 收合為 `◆`/`○`/`!` 摘要計數（單數不顯示數字、點計數原地展開、`sidebar_idle_panes: "show"` 還原每一列）（#768）、tab-bar `+N` overflow + ≡ 選單分頁列、分隔線滑鼠調整大小含 stack 旁、main／一般分頁自動清除可證明已死的 leaf + flagged／pin 分頁 slot 的 `?N unavailable · remove all`（#723/#497/#553/#556/#630/#639/#640/#641/#642/#643/#644/#645/#646/#300/#754） |
+| 滑鼠 | mod `.hover()`/`.cursor_pointer()` API（compat report） | 可點擊 chrome、X 風格 hover/halo/tooltip、host button 預設 hover/pressed/active、無括號 plain 可點擊文字（#301/#486/#571/#742） |
 | 圖形 | GPUI `paint_path`、asset `image()` | kitty pixels（pane/mod/paint）、inline SVG `<text>` 系統字型 + 點擊 regions、braille/glyph fallback（#456/#465/#567/#573）、`flowchart()` terminal-cell 方框/邊線（不需 graphics protocol，#690） |
-| 分享 | hc machines；invite RPC 在指南中未驗證／未送出 | `hc-share://`/`hc-share-local://` pane invite，需要 fork hc；跨機器 spawn 留在該機器（#472/#483） |
+| 分享 | hc machines；invite RPC 在指南中未驗證／未送出 | `hc-share://`/`hc-share-local://` pane invite，需要 fork hc；跨機器 spawn 留在該機器（#472/#483）；layout tab 分享 Viewer，dev build（#735） |
 | 診斷 | `herdr-app check` 會跑 mod `init()` | `--debug`/`--check`/`--snapshot`/`--list-mods`、DBG overlay、`--report-issue`、`--skill` |
 | Pinned/dir/project mods | repo 內的 upstream 文件沒有對應功能（GUI 未驗證） | pinned mods（最多 4 個、badge、隱藏時仍運行，#557）；dir mods 在 cd 進去時 badge（#576）；project mods 放在 `.herdr-mods/`、有 trust prompt、`"primary": true` 選 badge（#582/#598） |
 | Headless protocol | repo 內的 upstream 文件沒有對應功能（GUI 未驗證） | `--headless` protocol v1 給其他 frontend：0600 Unix socket、JSON-lines `hello`/`snapshot`（machines/spaces/panes）+ `focus`/`ask`/`send`/`handover`/`space`/`open-terminal` commands + universal mods `mods[]` badge/state/commands + `mod` open/panel declarative tree，含 live data + background ticker + async host requests + read-only pty snapshot（#617/#620/#626/#673/#686） |
@@ -323,6 +323,33 @@ Guest 打字/貼上永遠不會送進 host 程式。Local invite
 `unknown method`：在 herdr-rtui 旁執行
 `./herdr-core server restart` 遷移（terminal 由 holder
 保持運行），再用 `./herdr-core share ls` 驗證後重新分享。
+
+## 分享一個 tab/layout（refs #735）
+
+Layout tab 分享 slice 1 已進 dev build（尚未正式 release）。Headless daemon 主持
+一個共享 tab（layout tree：split、stack、float）；guest 以
+Viewer 在 rtui 加入，看到整個 tab、roster 與彼此的 `◆`
+pointer。打字永遠不送到 host pane；action/edit 控制不存在，
+不是灰掉。
+
+Host：`herdr-rtui --tab-share-daemon`（owner 與 guest socket
+分開；`--tab-share-listen <addr>` 另外以 TLS 1.3 服務
+LAN/tailnet guest——只接受 private/tailnet/loopback，拒絕
+public，invite 釘住憑證 fingerprint）。Guest token 只顯示
+一次、hash-only 儲存、預設 1 小時、可個別 revoke；具名
+成員 invite 可要求 host accept 後才給 snapshot。包含的 mod
+以 footer 文字 relay declarative panel；private mod 預設
+排除，host 明確包含時會警告；mod code 永不在 guest 端執行。
+
+Guest：`herdr-rtui --join-tab-file <invite-file> --watch`
+（或 `--join-tab-env <var>`；token 不上 argv）。`q`/`Esc`
+離開，滑鼠移動是 pointer，斷線時標示 stale。Guest view
+目前是字元 grid——styled grid/cursor、canvas/pty mod 降級、
+完整 panel tree 渲染是後續 slice。
+
+UNVERIFIED：真實第二台裝置 LAN/tailnet、Android guest、
+Windows daemon、browser guest、idle CPU 與 4 pane × 5 guest
+量測。分享只存在記憶體，daemon 重啟即結束。
 UNVERIFIED：真實機器上 old-official -> fork
 `server restart` 遷移。
 
@@ -655,6 +682,12 @@ snapshot 解析；pane/space/tab 合成），`spaces()` 是一個
 解析。`herdr.home()` 回傳使用者的 home 目錄（upstream
 形狀；無從得知時為 `"/"`）——live、demo、`--check`、
 `--snapshot` 都回真值，因為它只是資訊、沒有副作用。
+旁邊的 `herdr.username()`（rtui extension，refs #766；
+upstream `api/herdr.d.ts` 只有 `home()`）從 OS 帳號資料庫
+回傳裸帳號名稱——永遠不讀 `$USER`/`%USERNAME%` env、
+無 Windows `DOMAIN\` 前綴——live、demo、`--check`、
+`--snapshot`、headless `--run-mod` 都回真值；帳號不明時
+為 `""`。
 `herdr.hc(args[])` 是 upstream 形狀：跟 herdr-app 一樣
 直接 exec 找到的 hc binary——cwd = home、30 秒、每串流
 8 MiB（超過丟棄）、非零 exit 以 `code` resolve 在
@@ -695,7 +728,14 @@ highlight、無 flash），mod 標記的 active button
 highlight——panel/toggle 狀態 host 永遠不從上次 click 猜。
 `.active(|s| ...)` 像 `.hover(|s| ...)` 擷取自訂 pressed
 style；disabled button 無 hover/pressed paint。Paint 只有
-label 範圍的顏色、layout 永遠不移、keyboard 路徑不變。
+label 範圍的顏色、layout 永遠不移、keyboard 路徑不變。 無括號可點擊文字（refs #742，rtui
+extension）：`button("dm", fn, {plain: true})` 或 fluent
+`.plain()`（`div().child("dm").on_click(fn).plain()` 亦可，
+順序不限；JSON `"plain": true`）只顯示 label——無 `[ ]`
+chrome——靜止時 accent 色（mod `fg` 優先），hover/pressed/
+active paint 與 click dispatch 相同，`h_flex` 中為 intrinsic
+寬度，`dm · pair · details` 保持一行（分隔符
+`text(" · ", {weight: 0})`）。預設 button 維持 `[ label ]` 不變。
 `herdr.worktree(action, params, {timeoutMs})` 是同形狀的
 worktree binding——只允許 `create` / `list` / `remove` /
 `collect`，repo 由 host 從選取終端機的 cwd 衍生。
@@ -889,7 +929,7 @@ writer；ask 不是接管。延後：agent 接管請求/同意、secret prompt
 Tab/Shift-Tab/Up/Down 進到程式；Smart Esc：TYPE shell prompt Esc=COMMAND，vim/less/全螢幕/未知/ssh/巢狀/agent Esc 給程式，pill `TYPE · shell · Esc=COMMAND` 對 `TYPE · vim · Esc=vim`（限制：tcsh vi-mode、ssh shell、agent TUI 可能騙過偵測；不確定把 Esc 給程式）；COMMAND 裡 plain Tab 循環 focus。
 `prefix+Tab`/`prefix+h/j/k/l`/`prefix+Esc` 在 COMMAND 移動 focus，
 `prefix+Enter` 進入 TYPE，
-`Ctrl+g` 切換 locked、prefix 停頓顯示 which-key、`prefix+z` zoom、`prefix+Shift+s` stack 開/關（預設開，見下），`prefix+f` 把聚焦的 split pane 浮成視窗蓋在 tiled area 上／落回原位（每分頁一個；siblings 填滿它的位置，拖標題列移動、拖角落縮放，rect 記在 `float_pane_rect`，`float_toggle` 可 remap；refs #667），`prefix+m` 開啟 mod picker
+`Ctrl+g` 切換 locked、prefix 停頓顯示 which-key、`prefix+z` zoom、`prefix+Shift+s` Stack all / Unstack 切換（見下），`prefix+f` 把聚焦的 split pane 浮成視窗蓋在 tiled area 上／落回原位（每分頁一個；siblings 填滿它的位置，拖標題列移動、拖角落縮放，rect 記在 `float_pane_rect`，`float_toggle` 可 remap；refs #667），`prefix+m` 開啟 mod picker
 （bundled + installed mods，打字篩選，Enter 依 manifest `place`/`size` 開啟 mod 並 dock——預設右側分割；None 列或重選目前 mod 則關閉；有釘選 mod 時 `prefix+m` 改為切換第一個釘選 dock，選擇器在 `≡` 選單裡），
 `prefix+L`（`prefix+shift+l`）循環切換 layout（六個 bundled
 preset + rtui home 的 `layouts/*.json`，root look + 引用的
@@ -934,6 +974,16 @@ space 名稱仍是改名；點空 bookmark 仍在該處 spawn。
 上可捲動過長的清單（標題顯示 `↑`/`↓`）；settings.json 的
 `"space_fold": "accordion"` 只保持目前 space 展開（預設
 `"manual"`；摺疊狀態只限本次 session，不保存）。
+branch 列即門（refs #768）：hover 變鮮明並顯示 tooltip，
+點按——或 `j`/`k` 移到 branch + `Enter`——以 view-only
+方式 stack 該 worktree 的 pane（永不做 git checkout；
+只有 `↳` 標記摺疊）。一般 idle pane 不占列：收合為
+space/branch 列上的 `◆`/`○`/`!` 摘要計數（圖示單獨
+出現 = 一個，2 以上才顯示數字；ascii `@`/`o`/`!`），
+pane 列只在有消息時保留（working/blocked/error、read
+error/unavailable、已改名、已選取），點計數原地展開
+一般 pane（再點收合）。`"sidebar_idle_panes": "show"`
+列出每一個 pane 列。
 Alt 方向鍵依層級切換：`Alt+↓`/`Alt+↑` 循環 stacked pane、
 `Alt+→`/`Alt+←` 循環 tab（pin 到 main）、
 `Alt+Shift+↓`/`Alt+Shift+↑` 在目前 machine 內循環
@@ -949,7 +999,7 @@ remap/disable 的 action（`stack.next/prev`、`tab.next/prev`、
 `space.next/prev`、`machine.next/prev`）；
 `blocked.next/prev` 也可 remap。
 詞彙：pane 是 machine 上的真實終端機；tab 是 pin（一個
-pane）或 layout（多個 pane）；stack 是 tab mode；main
+pane）或 layout（多個 pane）；stack 是 layout tree 裡的 node（partial/multi-stack，refs #723）；main
 是綠球旁的單 pane tab，跟隨 sidebar。Space = machine +
 repo，自動推導（refs #553；git 外是 machine + exact
 dir，refs #497）：root process（擁有 pane 的
@@ -988,13 +1038,19 @@ space 的 machine+dir 存入/移除設定 `bookmarks`，以星號標示；
 unavailable 列，仍可移除。Tab/layout 跨重啟持久化（設定
 `layout_tabs`：名稱、focus、stack、split tree、最後 active
 標記；main 保持錨定並跟隨側邊欄）；重啟回到最後 active 分頁，
-每個分頁保留保存的 stacked/split 檢視（`stack_default` 只用於
+每個分頁保留保存的 layout tree（stack node、expanded pane、weights、unstack-restore tree）（`stack_default` 只用於
 新分頁與 main），重複的 pin/旗標版面以第一個為準去重，第二個
 普通 `main`、pin+旗標 hybrid、空 address 的 pin 會被拒絕並在
 狀態列／`--check` 誠實告知，只在 `pinned_tabs` 的 pin 會合併
 進來而非被忽略（refs #645）；消失的 pane——包括死掉的單 pane
 分頁的 pane——是誠實的 unavailable slot，只能移除、永不取代，
-死掉的 main 顯示 `main·unavailable`，永不冒充別的 pane。Close 語意：關 tab 殺未共享 pane，共享 pane
+死掉的 main 顯示 `main·unavailable`，永不冒充別的 pane。可證明已死的
+leaf（machine 有回應、pane 不在清單）在啟動與 refresh 時會從 main 與
+一般分頁自動清除——狀態列顯示 `pruned N unavailable`，持久化的 layout
+寫入乾淨狀態——flagged layout 與 pin 保留誠實 slot，在側邊欄歸到所屬
+layout 之下；`≡` 選單的 `?N unavailable · remove all` 一次清除所有
+layout 的 slot，含 pin 分頁（不殺任何 pane，單獨的 unavailable pin 保留），stack 循環跳過
+slot，machine 離線無法證明死亡，其 slot 保留（refs #754）。Close 語意：關 tab 殺未共享 pane，共享 pane
 存活；滑鼠關 tab 在多 pane 或忙碌時先警告（列出 dies/survives，
 Cancel 為預設），hotkey `prefix+Shift+X` 直接關；pane × 全域殺——關閉 focus 中的
 pane 會落在同一 tab 的前一個 pane，數量減少，該 tab 不留 ghost title
@@ -1024,7 +1080,7 @@ dir；用該 machine 自己的 shell，絕不默默 fallback
 時攔截，否則照常送到程式），點擊該列跳到下一個，pane 只在該列顯示時縮小一列。
 空的或 unreachable 狀態同樣有一列下一步提示；平靜且正常時不佔
 任何格子。狀態列提示用短式 `^B` prefix（`^B?` = `Ctrl+B ?`）。聚焦的分隔線以 space 身分色粗線（`┃`）發光。
-滑鼠：點擊彩色 chrome 符號（見上）或 mod 按鈕；左拖選取文字時
+滑鼠：點擊彩色 chrome 符號（見上）或 mod 按鈕；拖曳內部 pane 分隔線（包含 stack node 旁的分隔線）（hover 時亮起並有狀態提示、1 格抓取容差）即時調整相鄰兩個 pane，下限 8x4 並有提示——不偷 focus/typing，weights 隨 layout tab 保存，stack 旁的分隔線調整它的 slot（refs #723）；鍵盤調整仍是 slice 2（refs #300）。其他位置左拖選取文字時
 限制在起始 pane 內（不會越過相鄰的分割 pane）、放開時透過 OSC 52 複製
 （自動折行的長行複製回原本的單行，真正的換行保留）（狀態列顯示
 `copied N chars`；Ctrl+C/y 重新複製選取、Esc 清除）。
@@ -1158,7 +1214,7 @@ herdrdev/herdr-app master 驗證：`src/settings.rs`、
   該層 fallback——永遠不當機。COMMAND 裡 `/config` 開
   Settings|Keys hub（refs #636）：Tab 切頁、打字篩選、
   Left/Right/Enter 即時改安全 scalar（theme/appearance/
-  icons/motion/which_key/stack_default/space_fold/click_bar/
+  icons/motion/which_key/stack_default/space_fold/sidebar_idle_panes/click_bar/
   border_style/padding/sidebar_width/show_sidebar/
   show_tab_bar/show_status_bar/debug_overlay/project_mods）
   並存回 settings.json（保留未知 key）；`start_mode` 標示
@@ -1183,7 +1239,9 @@ rtui home 的 `layouts/<name>.json`，rtui home 覆蓋 preset）、預設 `mod`�
 路徑；啟動時 dock——沒有它就不顯示 mod 面板，僅被發現的 installed mod 不會自動開啟；herdr-app home 的 mods 僅供 import，永不自動執行 — #132）、`mod_sizes`（resize 保存的 per-mod dock 尺寸）、
 `session`/`socket` 給 hc、`sidebar_width`、`prefix`、
 `border_style`/`padding`（下方）、`space_fold`
-（`"manual"` 預設 / `"accordion"`，見上方）、`click_bar`
+（`"manual"` 預設 / `"accordion"`，見上方）、
+`sidebar_idle_panes`（`"collapse"` 預設 / `"show"`，
+見上方）、`click_bar`
 （`"full"` 預設 / `"compact"` / `"off"`，見上方）、以及 `hotkeys`
 啟用／停用／remap（下方）。`keys.json` 中 command 有
 rtui 等價物的綁定即時派發（`agent.next/prev/select`、
@@ -1283,7 +1341,7 @@ mod 的 `gap > 0` 保留其作者間距）、0 垂直 padding。
 遵循 herdr 設定模式（`settings.json` 中 snake_case key、
 顏色作為 tokens）；它與其他 rtui-only keys（`layout`、
 `mod`、`session`、`socket`、`sidebar_width`、`prefix`、
-`hotkeys`、`padding`、`show_tab_bar`、`show_status_bar`、`space_fold`、`click_bar`）
+`hotkeys`、`padding`、`show_tab_bar`、`show_status_bar`、`space_fold`、`sidebar_idle_panes`、`click_bar`）
 是同一檔案／格式中的 extensions——見使用者指南的
 稽核表。
 
@@ -1348,12 +1406,12 @@ Settings 也接受 `"start_focus": "pane"|"sidebar"`、
 `prefix+shift+tab` 循環 focus、`Ctrl+g` locked 切換、
 `prefix+esc`/`prefix+enter` unfocus/focus、`prefix+b` 切換側邊欄、
 `prefix+?` help、`prefix+shift+r` reload config，以及新 pane／分頁
-（#78、#97、#427）：`prefix+c` 在 stack 中新增 pane（stack 關閉時：新分頁；選單／`tab.new` 永遠是真的新分頁）、`prefix+v` 垂直分割（旁邊）、
+（#78、#97、#427）：`prefix+c` 新增 stacked pane（focused-based，永遠不開新分頁；選單／`tab.new` 永遠是真的新分頁）、`prefix+v` 在 focused node/stack 旁分割、
 `prefix+minus` 水平分割（下方）、`prefix+x`／`prefix+shift+x`
 關閉分割 pane，否則關閉分頁——不會關閉 mod dock
 （`prefix+m` → None 才關閉 mod；終端機繼續運行）——即時模式透過 `hc run --bg`
 啟動 shell、選取並聚焦它，分割保留前一個終端機可見（點擊任一
-pane 選取；分割樹、沒有 pane 數量上限（herdr-app layout 模型：同軸分割重用父層、異軸分割巢狀）——分頁標籤顯示 `·Np`（如 `main·4p`），`prefix+hjkl` 在 COMMAND 聚焦任一 pane，點 pane 裡面進入 TYPE，`Ctrl+B x` 關閉聚焦 pane 並收合父層，絕不默默取代任何 pane（每個 pane 不足 8x4 cells 的分割會在啟動前被拒絕）；選取 split tree 外的 terminal 會單獨顯示它，typing target 永遠可見，分割它會跟著可見 pane 到它自己的分頁（有 layout 分頁就切過去，否則開一個以該 pane 命名的分頁），原分頁的樹完整保留（refs #630），status pill 在每個狀態都會標明模式 + 東西（`TYPE · <thing>`／`COMMAND · <thing>`）；`prefix+Tab`／plain Tab 與 `prefix+Esc`／Esc 會退出 zoom；`prefix+hjkl` 在 zoom 內切換 split pane；每個分頁預設 stack 開（`"stack_default": false` 可關閉預設；單一 pane 不顯示標題列，`prefix+c` 在展開的 pane 之後新增 pane 並展開+聚焦，切回 split 時它在來源 pane 下方）；`prefix+Shift+s` 依分頁在同一棵樹上切換 stack（依分頁持久化，refs #645；`stack_default` 只用於新分頁與 main）——collapsed 標題列（`▸` + 狀態 icon/color/文字 + 名稱）依樹順序在上方，選取的 pane 在下方全寬展開、沒有標題列（圖示合併進分頁列，refs #487），點擊標題或 `prefix+j/k` 循環（wrap），`prefix+h/l` 仍是 region focus，pill 顯示 `TYPE · <target>` 或 `COMMAND · <target>`，標題列上限為半高並有誠實的 `+N more` 列，stacked 時 split/close 就地加入/展開，剩一個 pane 時 stack 保持開（不顯示標題列），切換回來還原 exact split 與 weights，keys.json 的 `stack_toggle` 可 remap/disable，`prefix+s` 仍是 legacy settings；`≡` 選單與合併頂列 `▤` 圖示也能切換）；demo 模式
+pane 選取；分割樹、沒有 pane 數量上限（herdr-app layout 模型：同軸分割重用父層、異軸分割巢狀）——分頁標籤顯示 `·Np`（如 `main·4p`），`prefix+hjkl` 在 COMMAND 聚焦任一 pane，點 pane 裡面進入 TYPE，`Ctrl+B x` 關閉聚焦 pane 並收合父層，絕不默默取代任何 pane（每個 pane 不足 8x4 cells 的分割會在啟動前被拒絕）；選取 split tree 外的 terminal 會單獨顯示它，typing target 永遠可見，分割它會跟著可見 pane 到它自己的分頁（有 layout 分頁就切過去，否則開一個以該 pane 命名的分頁），原分頁的樹完整保留（refs #630），status pill 在每個狀態都會標明模式 + 東西（`TYPE · <thing>`／`COMMAND · <thing>`）；`prefix+Tab`／plain Tab 與 `prefix+Esc`／Esc 會退出 zoom；`prefix+hjkl` 在 zoom 內切換 split pane；stack 是 layout tree 裡的 node（refs #723）：partial 與 multi-stack（`Stack[agents] | Stack[logs]`）是正常版面，每個 stack 有自己的 expanded pane；新分頁預設 root stack（`"stack_default": false` 則以 split 開始；單一 pane 不顯示標題列）；`prefix+c` 是 focused-based——在 stack 裡就加入該 stack，在 plain pane 上就把該 slot 變成 stack，split 保留，永遠不開新分頁；`prefix+v`/`-` 在整個 focused stack 旁／下方分割；`prefix+Shift+s` 與 stack 圖示切換 Stack all / Unstack，永遠不 spawn（unstack 還原之前的 tree 與 weights，並調和 stacked 期間新增／關閉的 pane；born-stacked unstack 成 split column），圖示 filled/half/outline = all/partial/split，tooltip 寫下一步動作；collapsed 標題列（`▸` + 狀態 icon/color/文字 + 名稱）在每個 stack slot 上方，上限為 slot 半高並有誠實的 `+N more`，點擊標題展開它，`prefix+j/k` 只循環 focused stack，`prefix+hjkl` 在可見 pane 間移動，collapsed pane 永遠不被 resize 成一列，tree + expanded panes + weights + restore tree 依分頁持久化（refs #645），keys.json 的 `stack_toggle` 可 remap/disable，`prefix+s` 仍是 legacy settings；`≡` 選單也能切換）；demo 模式
 加上標示 demo 的 pane。新 pane 按鍵與 `prefix+?` 也是內建的，
 所以預設 mod 下就能用（優先序：使用者 keys.json > core
 prefix table > mod hotkeys；mod 綁定 core chord 會被 shadow

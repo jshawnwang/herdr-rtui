@@ -409,9 +409,14 @@ fn run_attach(
 }
 
 /// Translate CSI E (CNL) to CSI B + CR and CSI F (CPL) to
-/// CSI A + CR. Returns translated bytes plus any partial
-/// escape sequence at the end, held for the next chunk.
-/// String sequences (OSC/DCS/APC) pass through untouched.
+/// CSI A + CR, and strip ESC k title ST/BEL (screen/tmux
+/// window title): vt100 prints its payload as text, which
+/// garbles prompts that emit it (Cloud Shell under tmux,
+/// refs #729). Defense for an unfixed/stock hc; non-selected
+/// panes render via terminal.read and need the hc fix.
+/// Returns translated bytes plus any partial escape
+/// sequence at the end, held for the next chunk. Other
+/// string sequences (OSC/DCS/APC) pass through untouched.
 fn translate_cnl_cpl(input: &[u8]) -> (Vec<u8>, Vec<u8>) {
     let mut out = Vec::with_capacity(input.len());
     let mut i = 0;
@@ -458,6 +463,43 @@ fn translate_cnl_cpl(input: &[u8]) -> (Vec<u8>, Vec<u8>) {
                     out.extend_from_slice(&input[i..=j]);
                 }
                 i = j + 1;
+            }
+            b'k' => {
+                // Title string: drop until BEL or ST. Partial
+                // holds for the next chunk; over the cap the
+                // held bytes collapse to the opener (plus a
+                // trailing ESC, so a split ST still ends it)
+                // and dropping continues next chunk.
+                const MAX_TITLE: usize = 512;
+                let mut j = i + 2;
+                let mut end = None;
+                while j < input.len() {
+                    if input[j] == 0x07 {
+                        end = Some(j + 1);
+                        break;
+                    }
+                    if input[j] == 0x1b {
+                        if j + 1 >= input.len() {
+                            break;
+                        }
+                        if input[j + 1] == b'\\' {
+                            end = Some(j + 2);
+                            break;
+                        }
+                    }
+                    j += 1;
+                }
+                match end {
+                    Some(e) => i = e,
+                    None if input.len() - i > MAX_TITLE => {
+                        let mut rest = b"\x1bk".to_vec();
+                        if input.last() == Some(&0x1b) {
+                            rest.push(0x1b);
+                        }
+                        return (out, rest);
+                    }
+                    None => return (out, input[i..].to_vec()),
+                }
             }
             b']' | b'P' | b'_' | b'X' | b'^' => {
                 // String sequence: copy until BEL or ST.
@@ -551,9 +593,64 @@ impl VtGrid {
         let cols = cols.max(1);
         let rows = rows.max(1);
         if (cols, rows) != (self.cols, self.rows) {
+            if cols < self.cols {
+                self.erase_stranded_wide(cols);
+            }
             self.cols = cols;
             self.rows = rows;
             self.parser.set_size(rows, cols);
+        }
+    }
+    /// vt100 0.15 resize truncates rows without clearing a
+    /// wide char that lands in the new last column; the
+    /// next erase/delete/overwrite then indexes past the
+    /// row and panics the whole TUI (refs #727, split on
+    /// Windows). Before shrinking, erase any wide char at
+    /// the new edge in both the normal and alternate
+    /// grids (the hidden one strands too). VPA/CHA move
+    /// absolutely regardless of origin mode/scroll region;
+    /// ECH clears the pair while its continuation still
+    /// exists. Cursor and scrollback offset are restored;
+    /// DECSET 47 toggles grids without clearing either.
+    fn erase_stranded_wide(&mut self, new_cols: u16) {
+        for _ in 0..2 {
+            let saved_scroll = self.parser.screen().scrollback();
+            self.parser.set_scrollback(0);
+            let stranded: Vec<u16> = (0..self.rows)
+                .filter(|&row| {
+                    self.parser
+                        .screen()
+                        .cell(row, new_cols - 1)
+                        .is_some_and(|cell| cell.is_wide())
+                })
+                .collect();
+            if !stranded.is_empty() {
+                let (cursor_row, cursor_col) =
+                    self.parser.screen().cursor_position();
+                let mut seq = Vec::new();
+                for row in stranded {
+                    seq.extend_from_slice(
+                        format!("\x1b[{}d\x1b[{}G\x1b[X", row + 1, new_cols)
+                            .as_bytes(),
+                    );
+                }
+                seq.extend_from_slice(
+                    format!(
+                        "\x1b[{}d\x1b[{}G",
+                        cursor_row + 1,
+                        cursor_col + 1
+                    )
+                    .as_bytes(),
+                );
+                self.parser.process(&seq);
+            }
+            self.parser.set_scrollback(saved_scroll);
+            let toggle: &[u8] = if self.parser.screen().alternate_screen() {
+                b"\x1b[?47l"
+            } else {
+                b"\x1b[?47h"
+            };
+            self.parser.process(toggle);
         }
     }
     pub fn alternate_screen(&self) -> bool {
@@ -1000,6 +1097,41 @@ mod tests {
     }
 
     #[test]
+    fn vt_grid_strips_screen_title_sequence() {
+        // Cloud Shell PS1 under tmux (refs #729): ESC k title
+        // ST after `$ ` printed as text in the pane.
+        let row_of = |grid: &VtGrid| {
+            let area = ratatui::layout::Rect::new(0, 0, 40, 4);
+            let mut buf = ratatui::buffer::Buffer::empty(area);
+            grid.render(&mut buf, area, Color::White, Color::Black);
+            (0..40).map(|x| buf[(x, 0)].symbol()).collect::<String>()
+        };
+        for chunks in [
+            vec![&b"user@cloudshell:~$ \x1bkcloudshell\x1b\\pwd"[..]],
+            // Split inside the opener, payload, and ST.
+            vec![&b"user@cloudshell:~$ \x1b"[..], b"kcloud", b"shell\x1b", b"\\pwd"],
+            // BEL-terminated, project-shaped payload.
+            vec![&b"user@cloudshell:~$ \x1bk(project-example-0000000000)\x07pwd"[..]],
+        ] {
+            let mut grid = VtGrid::new(40, 4);
+            for chunk in chunks {
+                grid.process(chunk);
+            }
+            let row = row_of(&grid);
+            assert!(row.starts_with("user@cloudshell:~$ pwd"), "row: {row:?}");
+        }
+        // Over-cap unterminated title: payload never prints,
+        // text after the eventual ST does.
+        let mut grid = VtGrid::new(40, 4);
+        grid.process(b"$ \x1bk");
+        grid.process(&[b'A'; 600]);
+        grid.process(b"tail\x1b");
+        grid.process(b"\\pwd");
+        let row = row_of(&grid);
+        assert!(row.starts_with("$ pwd"), "row: {row:?}");
+    }
+
+    #[test]
     fn vt_grid_cursor_alt_screen_and_colors() {
         let mut grid = VtGrid::new(20, 5);
         grid.process(b"hello\r\n$ ");
@@ -1021,6 +1153,51 @@ mod tests {
         // Exit alt screen returns to the shell grid.
         grid.process(b"\x1b[?1049l");
         assert!(!grid.alternate_screen());
+    }
+
+
+    #[test]
+    fn vt_grid_shrink_stranding_wide_char_never_panics() {
+        // refs #727: 46 cols, 44 narrow + one wide char in
+        // cols 45-46; split/resize shrink to 45 stranded the
+        // wide char in the last column and the next erase /
+        // delete / overwrite panicked inside vt100
+        // (row.rs clear_wide, screen.rs overwrite).
+        for tail in [&b"\x1b[2K"[..], b"\x1b[P", b"\x1b[X", b"\x1b[45GX"] {
+            let mut grid = VtGrid::new(46, 4);
+            let mut line = "a".repeat(44);
+            line.push('\u{754c}');
+            grid.process(line.as_bytes());
+            grid.process(b"\x1b[2;3H");
+            grid.set_size(45, 4);
+            // Cursor survives the sanitize; wide glyph at
+            // the new edge is cleared, not stranded.
+            assert_eq!(grid.cursor_pos(), (1, 2));
+            let area = ratatui::layout::Rect::new(0, 0, 45, 4);
+            let mut buf = ratatui::buffer::Buffer::empty(area);
+            grid.render(&mut buf, area, Color::White, Color::Black);
+            let row0: String = (0..45).map(|x| buf[(x, 0)].symbol()).collect();
+            assert_eq!(row0, format!("{} ", "a".repeat(44)), "tail {tail:?}");
+            grid.process(b"\x1b[1;45H");
+            grid.process(tail);
+        }
+        // Hidden grid too: strand in the normal grid while
+        // the alternate grid is showing, shrink, come back.
+        let mut grid = VtGrid::new(46, 4);
+        let mut line = "a".repeat(44);
+        line.push('\u{754c}');
+        grid.process(line.as_bytes());
+        grid.process(b"\x1b[?1049h\x1b[Halt");
+        grid.set_size(45, 4);
+        grid.process(b"\x1b[?1049l\x1b[1;45H\x1b[2K");
+        // And the reverse: stranded in alt, shrink from
+        // normal, re-enter alt and erase.
+        let mut grid = VtGrid::new(46, 4);
+        grid.process(b"\x1b[?1049h");
+        grid.process(line.as_bytes());
+        grid.process(b"\x1b[?1049l");
+        grid.set_size(45, 4);
+        grid.process(b"\x1b[?1049h\x1b[1;45H\x1b[2K");
     }
 
     #[test]

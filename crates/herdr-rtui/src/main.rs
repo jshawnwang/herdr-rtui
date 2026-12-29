@@ -123,7 +123,7 @@ mod host;
 mod layout;
 mod input;
 pub(crate) use layout::{
-    FocusDir, SplitDir, PaneTree, TabState, pin_label, pin_folded_label, is_main_anchor, is_main_tab, flag_glyph, tab_number, tab_index_for_number, pin_of, stack_indices, stack_active, stack_layout, toggle_stack, FloatPane, float_rect, toggle_float, stack_pane_route, run_spawn_opens_new_tab, cycle_stack, pane_neighbor, split_click_index, ModDock, MIN_TERMINAL_WIDTH, MIN_TERMINAL_HEIGHT, NARROW_FALLBACK_HEIGHT, dock_size_cells, clamp_dock_size, step_dock_size, LayoutState, clamp_sidebar_width, step_sidebar_width, dock_label, ResizeKind, ResizeDrag, start_resize_drag, Geometry, pane_geometry, pane_geometry_strips, zoomed_geometry, zoomed_geometry_strips, resize_hit,
+    FocusDir, SplitDir, PaneTree, StackState, TabState, migrate_stack_tree, pin_label, pin_folded_label, is_main_anchor, is_main_tab, flag_glyph, tab_number, tab_index_for_number, pin_of, stack_indices, stack_active, stack_layout, stack_layouts, tab_stack_state, stack_icon_glyph, UnstackKind, stack_toggle_label, toggle_stack, FloatPane, float_rect, toggle_float, stack_pane_route, run_spawn_opens_new_tab, cycle_stack, pane_neighbor, split_click_index, ModDock, MIN_TERMINAL_WIDTH, MIN_TERMINAL_HEIGHT, NARROW_FALLBACK_HEIGHT, dock_size_cells, clamp_dock_size, step_dock_size, LayoutState, clamp_sidebar_width, step_sidebar_width, dock_label, ResizeKind, ResizeDrag, start_resize_drag, Geometry, pane_geometry, pane_geometry_strips, zoomed_geometry, zoomed_geometry_strips, resize_hit, DividerHit, SplitResizeDrag, split_divider_hit, divider_at, MIN_PANE_WIDTH, MIN_PANE_HEIGHT,
 };
 pub(crate) use header::{
     tab_identity, main_identity_parts, main_identity_label, main_unavailable, tab_focused_full, tab_labels, tab_labels_snap, tab_full_name, merged_suffix_text, tab_suffix_w, brand_text, brand_width, tab_regions, tab_regions_snap, TabBarLayout, tab_bar_layout, tab_at, tab_at_snap, merged_top_row, MERGED_CLUSTER_W, merged_cluster_x, sidebar_title_rows, tab_bar_right, tab_bar_right_len, blend_color, draw_tab_bar,
@@ -132,16 +132,18 @@ pub(crate) use command::{
     AskKind, AskChipKind, AskChip, AskLine, ask_fuzzy, ask_is_agent, ask_agent_label, ask_agent_identity, ask_master, ask_source, ask_overlay_title, ask_delivered_text, ask_sent_toast, handover_writer_label, ask_expand_path, ask_picker_entries, ask_at_tokens, ask_resolve_token, ASK_VERBS, command_picker_entries, ask_refresh_picker, ask_picker_rows, ask_line_rect, draw_ask_line, ask_close_return, ask_open, run_command_verb, ConfigPage, ConfigPanel, config_cycle_value, config_panel_rect, config_panel_window, draw_config_panel, config_panel_close, config_apply_change,
 };
 pub(crate) use space::{
-    SpaceStackState, space_member_indices, enter_space_stack, exit_space_stack, leave_space_stack, toggle_space_stack, reconcile_space_stack, terminal_space, SpaceId, RenameTarget, SpaceRename, MachineInfo, origin_spawn_machine, run_spawn_machine, spawn_failed, PendingSpawn, pending_candidate, swap_placeholder, fail_placeholder, terminal_machine_id, terminal_dir, local_home, fish_label, terminal_git, dir_space_id, terminal_space_id, status_rank, space_default_name, inherit_space_identity, space_spawn_labels, apply_space_labels, commit_rename, machine_nodes, GroupInfo, SpaceInfo, spaces_of,
+    SpaceStackState, space_member_indices, stack_member_indices, enter_space_stack, enter_group_stack, exit_space_stack, leave_space_stack, toggle_space_stack, reconcile_space_stack, terminal_space, SpaceId, RenameTarget, SpaceRename, MachineInfo, origin_spawn_machine, run_spawn_machine, spawn_failed, PendingSpawn, pending_candidate, swap_placeholder, fail_placeholder, terminal_machine_id, terminal_dir, local_home, fish_label, terminal_git, dir_space_id, terminal_space_id, status_rank, space_default_name, inherit_space_identity, space_spawn_labels, apply_space_labels, commit_rename, machine_nodes, GroupInfo, SpaceInfo, spaces_of,
 };
 pub(crate) use sidebar::{
-    SidebarRow, sidebar_rows, sidebar_window_start, sidebar_window, sidebar_scroll_by, sidebar_wheel, windowed_sidebar_rows, sidebar_inner_height, SidebarHit, pane_at, drag_zone, sidebar_click, terminal_row_text, sidebar_status_line, MachineState, machine_state, machine_row_line, group_row_line, space_row_line_rename, SPACE_HUES_DARK, SPACE_HUES_LIGHT, space_hue_index, space_color_hex, space_color_hex_id, machine_color_hex, current_space_color, fg_on, blocked_indices,
+    SidebarRow, sidebar_rows, sidebar_window_start, sidebar_window, sidebar_scroll_by, sidebar_wheel, windowed_sidebar_rows, sidebar_inner_height, SidebarHit, pane_at, drag_zone, sidebar_click, bucket_counts, idle_expand_key, select_sidebar_row, sidebar_zones, terminal_row_text, sidebar_status_line, MachineState, machine_state, machine_row_line, group_row_line, space_row_line_rename, SPACE_HUES_DARK, SPACE_HUES_LIGHT, space_hue_index, space_color_hex, space_color_hex_id, machine_color_hex, current_space_color, fg_on, blocked_indices,
 };
 pub(crate) use status::{
-    StatusKind, status_kind, agent_marker, status_symbol, MOTION_FRAME, set_motion_phase, motion_active, motion_symbol, pulse_dim, pulse_style, status_color_hex, palette_is_light, status_style, status_span, AGENT_HUES, agent_family_hex, AgentGitFacts, agent_colors_with, agent_colors, agent_color_hex, agent_identity_style, pane_icon_span, status_word, sidebar_word_allowed, count_suffix, fit_label, next_action_line, strip_lines, strip_rows_len, strip_lines_mod, needs_you_strip_at,
+    StatusKind, status_kind, agent_marker, status_symbol, MOTION_FRAME, set_motion_phase, motion_active, motion_symbol, pulse_dim, pulse_style, status_color_hex, palette_is_light, status_style, status_span, AGENT_HUES, agent_family_hex, AgentGitFacts, agent_colors_with, agent_colors, agent_color_hex, agent_identity_style, pane_icon_span, status_word, sidebar_word_allowed, count_suffix, PaneCounts, summary_suffix, fit_label, next_action_line, strip_lines, strip_rows_len, strip_lines_mod, needs_you_strip_at,
 };
 #[cfg(test)]
-pub(crate) use status::{count_label, motion_wake, needs_you_strip};
+pub(crate) use status::{count_label, motion_wake, needs_you_strip, summary_count};
+#[cfg(test)]
+pub(crate) use sidebar::{pane_is_news, bucket_indices};
 pub(crate) use draw::{
     stamp_chrome, HOVER_TOOLTIP_DELAY_MS, hover_tooltip_target, hover_tooltip_rect, hover_tooltip_text, hover_tooltip_box_at, hover_tooltip_icon_name, hover_tooltip_svg, sharing_poll, sharing_fetch, sharing_rpc, sharing_rpc_checked, sharing_create, sharing_dialog_layout, trust_prompt_rect, pane_thing_label, mode_pill, smart_esc_rule, smart_esc_thing, reload_label, status_detail, unfocus_feedback, status_line_segments, fit_status_segments, help_sections, help_lines, which_key_visible, which_key_deadline, which_key_wake_in, which_key_entries, which_key_rows, outer_borders, pane_inner, pane_inner_merged, mask_home, debug_panel_width, debug_panel_rect, DebugFields, debug_rows, draw,
 };
@@ -183,6 +185,8 @@ mod pane_io;
 mod picker;
 mod run_tui;
 mod sharing;
+// Layout tab sharing daemon share state (refs #735).
+mod tab_share;
 mod sidebar;
 mod space;
 mod status;
@@ -240,6 +244,16 @@ fn main() {
             || !args.pinned_cli.is_empty())
     {
         Err("--headless cannot combine with --demo/--check/--snapshot/--debug/--report-issue/--install-mod/--list-mods/--run-mod/--join/--x-window/--mod/--pinned-mod".to_string())
+    } else if args.tab_share_daemon && args.join_tab.is_some() {
+        Err("--tab-share-daemon cannot combine with --join-tab".to_string())
+    } else if args.tab_share_daemon {
+        tab_share::run_daemon(&args.cfg.session, args.cfg.socket.clone(), args.tab_share_listen)
+    } else if let Some(token) = &args.join_tab {
+        if args.join_tab_watch {
+            tab_share::join_tab_watch(&args.cfg.session, token)
+        } else {
+            tab_share::join_tab_print(&args.cfg.session, token)
+        }
     } else if args.headless {
         headless::run(headless::HeadlessOpts {
             socket: args.headless_socket.clone(),
@@ -271,6 +285,7 @@ fn main() {
                 home: config::user_home()
                     .to_string_lossy()
                     .into_owned(),
+                username: config::username(),
                 prefix: prefix_spec(&args.cfg.prefix),
                 prefix_label: prefix_label(&args.cfg.prefix),
                 help_sections: help_sections(

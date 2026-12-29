@@ -472,13 +472,83 @@ pub(crate) fn sidebar_word_allowed(kind: StatusKind) -> bool {
     matches!(kind, StatusKind::Working | StatusKind::Blocked)
 }
 
+/// One summary count (refs #768): the icon alone means
+/// one — a number is shown only from 2 up (`◆`, `○2`,
+/// `!`). Zero shows nothing.
+pub(crate) fn summary_count(icon: &str, n: usize) -> String {
+    match n {
+        0 => String::new(),
+        1 => icon.to_string(),
+        _ => format!("{icon}{n}"),
+    }
+}
+
+/// Pane summary for one space/branch bucket (refs
+/// #768), partitioned so the parts sum to the bucket:
+/// `attention` (`!`: blocked/error/read-error/
+/// unavailable/unknown) wins over identity, then
+/// `agents` (`◆`, ascii `@`), then plain `idle` shells
+/// (`○`, ascii `o`). `collapsed` is how many plain
+/// panes have no row right now — the count-click
+/// expand target exists only while it is > 0 (or the
+/// bucket is expanded in place).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PaneCounts {
+    pub(crate) agents: usize,
+    pub(crate) idle: usize,
+    pub(crate) attention: usize,
+    pub(crate) collapsed: usize,
+    /// Bucket expanded in place via its count: suffix
+    /// stays so the re-collapse click has a target.
+    pub(crate) expanded: bool,
+}
+
+impl PaneCounts {
+    pub(crate) fn total(&self) -> usize {
+        self.agents + self.idle + self.attention
+    }
+}
+
+/// ` ◆ ○2 !` summary suffix for an expanded space/
+/// branch row (refs #768). Empty when nothing is
+/// collapsed and the bucket is not expanded in place:
+/// counts exist to represent hidden panes, not to
+/// duplicate the news rows below. Singular counts
+/// drop the number.
+pub(crate) fn summary_suffix(
+    counts: &PaneCounts,
+    icons: config::IconSet,
+) -> String {
+    if counts.collapsed == 0 && !counts.expanded {
+        return String::new();
+    }
+    let idle_icon = match icons {
+        config::IconSet::Unicode => "\u{25cb}",
+        config::IconSet::Ascii => "o",
+    };
+    let parts: Vec<String> = [
+        summary_count(agent_marker(icons), counts.agents),
+        summary_count(idle_icon, counts.idle),
+        summary_count("!", counts.attention),
+    ]
+    .into_iter()
+    .filter(|p| !p.is_empty())
+    .collect();
+    if parts.is_empty() {
+        String::new()
+    } else {
+        format!(" {}", parts.join(" "))
+    }
+}
+
 /// Machine/space count label (space audit 6): `(n)` only
 /// when folded — expanded rows already list their panes,
 /// so the count is redundant; folded rows keep it because
 /// the panes are hidden. Folded rows also carry the
 /// agent count suffix when > 0 (refs #551):
-/// `~/proj (12) ◆2` (ascii `@2`); expanded rows and
-/// zero agents show no suffix.
+/// `~/proj (12) ◆2` (ascii `@2`), singular `◆` with no
+/// number (refs #768); expanded rows and zero agents
+/// show no suffix.
 pub(crate) fn count_suffix(
     count: usize,
     agents: usize,
@@ -489,7 +559,10 @@ pub(crate) fn count_suffix(
         return String::new();
     }
     if agents > 0 {
-        format!(" ({count}) {}{agents}", agent_marker(icons))
+        format!(
+            " ({count}) {}",
+            summary_count(agent_marker(icons), agents)
+        )
     } else {
         format!(" ({count})")
     }
