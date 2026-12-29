@@ -412,14 +412,15 @@ def check_frame_nonsense(snap, label):
         report("FAIL", f"frame/real-tabs[{label}]",
                f"tab bar is labels, not real tabs: {bar.strip()[:70]}")
 
-    # Agent marker + hierarchy (refs #349/#551): agent
+    # Agent marker + hierarchy (refs #349/#551/#768): agent
     # panes show ◆ in the sidebar icon cell (colour =
-    # status), plain shell keeps its symbol, names not
+    # status), the plain idle shell collapses into the
+    # ○ count on its space row, names not
     # ellipsized away, one icon per line: machine/space
     # lines carry only the fold marker (no @, no
     # aggregate status symbol).
     if "◆ claude" in snap and "◆ codex" in snap \
-            and "○ shell" in snap \
+            and "\u25be scratch ○" in snap and "○ shell" not in snap \
             and "\u25be local" in snap and "local (3)" not in snap \
             and "○ shell idle" not in snap \
             and "@ local" not in snap and "@ this machine" not in snap \
@@ -436,7 +437,7 @@ def check_frame_nonsense(snap, label):
     # below and no terminals section.
     order = [snap.find(x) for x in
              ("\u25be local", "\u25be herdr-rtui",
-              "◆ claude", "◆ codex", "\u25be scratch", "○ shell")]
+              "◆ claude", "◆ codex", "\u25be scratch ○")]
     if (all(i >= 0 for i in order) and order == sorted(order)
             and "machines —" not in snap
             and "— terminals" not in snap):
