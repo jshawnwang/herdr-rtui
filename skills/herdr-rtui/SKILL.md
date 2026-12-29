@@ -53,7 +53,14 @@ Layout + spaces (guide: Using the TUI; Configuration)
   skips slots, offline proves
   nothing, #754); Space = machine + repo (worktrees
   are `↳ branch` groups), exact dir outside git; `cd` moves the
-  pane; bookmarks (`prefix+B`, `bookmarks`); naming `prefix+n` /
+  pane; branch row is a door (hover vivid+tooltip, click or
+  `j`/`k`+Enter stacks that worktree view-only, `↳` folds only,
+  never a git checkout) and plain idle panes collapse to
+  `◆`/`○`/`!` summary counts on the space/branch row (singular
+  drops the number, pane row only with news: working/blocked/
+  error/unknown, read error/unavailable, renamed, selected;
+  count click expands in place, `sidebar_idle_panes: "show"`
+  restores every row) (#768); bookmarks (`prefix+B`, `bookmarks`); naming `prefix+n` /
   `prefix+Shift+N` (`space_names`) (#497/#553).
 - Close pane (`×` / menu) kills everywhere, lands on the
   previous remaining pane in the same tab, count drops, no
@@ -202,7 +209,7 @@ says otherwise — `docs/compat-test-report.md`, user guide):
 | Config/keys/themes | shared `settings.json`/`keys.json`/themes/layouts/mods format + settings mod (herdr-app GUI UNVERIFIED); font/sounds/zoom/telemetry keys have no cell equivalent (reported, not applied) | same format + rtui-extension keys (gate-checked list below), ASCII icon/motion escape hatches, `/config` Settings\|Keys hub (#636) |
 | JS mods | gpui-style mods, `main.js`; gallery `yes*` = code-compatible, GUI UNVERIFIED | `mod.js` (rename to install upstream) + host extensions: pinned/dir/project mods (project `"primary": true` chooses the badge, #598), `herdr.bundle`, `herdr.username()` (#766), canvas/`svg()`/inline image regions, `flowchart()` cell node (#690) |
 | Input | prefix + hotkeys, `layout.switch` | modal TYPE/COMMAND/HANDOVER, `?ask`/`@`, `/commands`, Smart Esc, Alt layers; no equivalent in in-repo upstream docs (GUI UNVERIFIED) |
-| Layout | layout presets + switch | tab = pin + flagged layout (#631), active-tab restore (#639), pin-leave lands owning tab/main (#642), space = machine + repo, partial/multi-stack tree node (#723), space stack, bookmarks, split follows visible pane, main anchor unremovable/unrenamable, mod addressed close/select/pin resolves owning tab, stack persisted per layout/flagged tab (main session-only) + restart last active, inactive close keeps place, move/drag pin-safe, space-stack exit uniform across tab/Alt/prefix/menu/mod paths, tab-bar `+N` overflow + ≡ menu tab rows, split divider mouse resize, provably-dead auto-prune main/ordinary + remove-all unavailable (#630/#640/#641/#643/#644/#645/#646/#300/#754) |
+| Layout | layout presets + switch | tab = pin + flagged layout (#631), active-tab restore (#639), pin-leave lands owning tab/main (#642), space = machine + repo, partial/multi-stack tree node (#723), space stack, branch door + idle-pane collapse to summary counts (#768), bookmarks, split follows visible pane, main anchor unremovable/unrenamable, mod addressed close/select/pin resolves owning tab, stack persisted per layout/flagged tab (main session-only) + restart last active, inactive close keeps place, move/drag pin-safe, space-stack exit uniform across tab/Alt/prefix/menu/mod paths, tab-bar `+N` overflow + ≡ menu tab rows, split divider mouse resize, provably-dead auto-prune main/ordinary + remove-all unavailable (#630/#640/#641/#643/#644/#645/#646/#300/#754) |
 | Mouse | mod `.hover()`/`.cursor_pointer()` APIs (compat report) | clickable chrome, X-style hover/halo/tooltip, host button hover/pressed/active by default, bracket-free plain clickable words (#742) |
 | Graphics | GPUI `paint_path`, asset `image()` | kitty pixels (pane/mod/paint), inline SVG `<text>` system font + click regions, braille/glyph fallback, `flowchart()` terminal-cell boxes/edges (no graphics protocol, #690) |
 | Sharing | hc machines; invite RPC unverified/unsent in guide | `hc-share://`/`hc-share-local://` pane invite, needs fork hc; cross-machine spawn stays on that machine; layout tab sharing Viewer, dev builds (#735): `--tab-share-daemon`, `--join-tab-file … --watch` |
@@ -319,6 +326,7 @@ reported in `--check`, fall back to rounded; colors via
 `icons`, `motion`, `agent_colors`, `pane_graphics`, `mod_graphics`,
 `paint_graphics`, `stack_default`, `which_key`,
 `which_key_delay_ms`, `space_color`, `space_colors`, `space_fold`,
+`sidebar_idle_panes` (`collapse` default|`show`, #768),
 `click_bar`, `debug_overlay`, `padding` (`0` default tight|`1`|`2`
 horizontal cells inside pane borders, CLI `--padding`),
 `show_tab_bar` / `show_status_bar` / `show_sidebar` (default true;
@@ -534,7 +542,7 @@ rtui; see `docs/compat-test-report.md`.
   Help: `/help`, `prefix+?`, menu.
 - `/config` hub (#636): Settings page editable safe scalars live
   (theme/appearance/icons/motion/which_key/stack_default/
-  space_fold/click_bar/border_style/padding/sidebar_width/
+  space_fold/sidebar_idle_panes/click_bar/border_style/padding/sidebar_width/
   show_sidebar/show_tab_bar/show_status_bar/debug_overlay/
   project_mods; start_mode restart-labelled; complex keys
   read-only edit settings.json; source settings/default/CLI;
