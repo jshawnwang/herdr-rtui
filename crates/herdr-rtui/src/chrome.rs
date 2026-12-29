@@ -8,7 +8,7 @@
 //! Stock upstream: works — rtui chrome only.
 
 use crate::{config, hc, App};
-use crate::{Borders, Color, FocusPane, HOVER_TOOLTIP_DELAY_MS, LayoutState, MERGED_CLUSTER_W, Modifier, SidebarRow, SplitDir, StackState, StatusKind, Style, blend_color, brand_width, char_width, color, display_width, fg_on, is_main_tab, machine_nodes, merged_cluster_x, main_identity_parts, outer_borders, pane_geometry, pane_geometry_strips, prefix_label, prefix_short_label, sidebar_inner_height, sidebar_title_rows, split_refusal, stack_active, stack_icon_glyph, stack_toggle_label, tab_stack_state, status_style, status_symbol, strip_rows_len, tab_bar_right_len, tab_bar_layout, tab_suffix_w, tab_full_name, tab_labels_snap, tab_number, terminal_dir, terminal_machine_id, trust_prompt_rect, visible_panes, windowed_sidebar_rows, zoomed_geometry_strips};
+use crate::{Borders, Color, FocusPane, HOVER_TOOLTIP_DELAY_MS, LayoutState, MERGED_CLUSTER_W, Modifier, SidebarRow, SplitDir, StackState, StatusKind, Style, blend_color, brand_width, char_width, color, display_width, fg_on, is_main_tab, machine_nodes, merged_cluster_x, main_identity_parts, outer_borders, pane_geometry, pane_geometry_strips, prefix_label, prefix_short_label, sidebar_inner_height, sidebar_title_rows, sidebar_zones, SidebarHit, split_refusal, stack_active, stack_icon_glyph, stack_toggle_label, tab_stack_state, status_style, status_symbol, strip_rows_len, tab_bar_right_len, tab_bar_layout, tab_suffix_w, tab_full_name, tab_labels_snap, tab_number, terminal_dir, terminal_machine_id, trust_prompt_rect, visible_panes, windowed_sidebar_rows, zoomed_geometry_strips};
 use std::time::Duration;
 
 /// M1 mouse-clickable chrome target (refs #301). One kind
@@ -116,6 +116,14 @@ pub(crate) enum ChromeKind {
     ModeCommand,
     /// Menu-only HANDOVER toggle (refs #525).
     Handover,
+    /// Sidebar branch row name (refs #768): hover
+    /// vivid + tooltip names the door; click stacks
+    /// that worktree's panes. (space idx, group idx)
+    SidebarGroup(usize, usize),
+    /// Sidebar summary-count cluster (refs #768):
+    /// click expands/re-collapses plain panes in
+    /// place. (space idx, group idx or None)
+    SidebarCounts(usize, Option<usize>),
 }
 
 /// Which mod session owns the status-bar badge (#355).
@@ -1118,7 +1126,8 @@ pub(crate) fn chrome_glyph(kind: ChromeKind, cfg: &config::Config, sidebar_visib
         ChromeKind::PinPane(_) | ChromeKind::FlagTab(_) => {
             if ascii { "*" } else { "\u{2691}" }
         }
-        ChromeKind::PinTab(_) | ChromeKind::TabOverflow | ChromeKind::CopyPaneId(_) => "",
+        ChromeKind::PinTab(_) | ChromeKind::TabOverflow | ChromeKind::CopyPaneId(_)
+        | ChromeKind::SidebarGroup(..) | ChromeKind::SidebarCounts(..) => "",
         ChromeKind::ToggleSidebar => match (ascii, sidebar_visible) {
             (true, true) => "<",
             (true, false) => ">",
@@ -1632,6 +1641,36 @@ pub(crate) fn chrome_targets(
                     });
                 }
             }
+        }
+    }
+    // Sidebar branch door + summary counts (refs
+    // #768): hover/tooltip/status-hint targets over
+    // the exact drawn cells (sidebar_zones). Pushed
+    // before the unavailable-row `×` below so its
+    // cell wins where they overlap. Glyph-free: the
+    // row text itself is the target, hover vivid is
+    // painted by draw.
+    if cfg.sidebar_visible && geo.sidebar.width >= 10 {
+        for zone in sidebar_zones(app, snap, cfg, &geo) {
+            let kind = match zone.hit {
+                SidebarHit::Group(si, gi) => {
+                    ChromeKind::SidebarGroup(si, gi)
+                }
+                SidebarHit::Counts(si, gi) => {
+                    ChromeKind::SidebarCounts(si, gi)
+                }
+                _ => continue,
+            };
+            out.push(ChromeTarget {
+                kind,
+                x: zone.x,
+                y: zone.y,
+                w: zone.w,
+                glyph: String::new(),
+                label: zone.label,
+                hint: zone.hint,
+                enabled: true,
+            });
         }
     }
     // Sidebar unavailable-row `×` (refs #638): one

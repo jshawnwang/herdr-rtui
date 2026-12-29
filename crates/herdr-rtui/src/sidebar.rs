@@ -8,7 +8,7 @@
 //! Stock upstream: works — rtui space model over upstream terminals.
 
 use crate::{config, hc, App};
-use crate::{Borders, Color, FocusPane, Geometry, GroupInfo, Line, MachineInfo, Modifier, SpaceId, SpaceInfo, SpaceRename, Span, StatusKind, Style, agent_identity_style, color, count_suffix, display_width, ellipsize, enter_space_stack, leave_space_stack, fit_label, outer_borders, palette_is_light, pane_icon_span, pulse_style, reach_glyph, sidebar_title_rows, sidebar_word_allowed, status_kind, status_style, status_word, terminal_git, terminal_space_id};
+use crate::{Borders, Color, FocusPane, Geometry, GroupInfo, Line, MachineInfo, Modifier, PaneCounts, SpaceId, SpaceInfo, SpaceRename, Span, StatusKind, Style, agent_identity_style, ask_is_agent, color, count_suffix, display_width, ellipsize, enter_group_stack, enter_space_stack, fit_label, leave_space_stack, outer_borders, palette_is_light, pane_icon_span, pulse_style, reach_glyph, sidebar_title_rows, sidebar_word_allowed, status_kind, status_style, status_word, summary_suffix, terminal_git, terminal_space_id};
 
 /// One sidebar row (refs #349): machine -> spaces -> all
 /// panes, one icon per line (fold marker on machine/space
@@ -26,6 +26,177 @@ pub(crate) enum SidebarRow {
     /// `(no terminals)` at the given indent (2 = empty
     /// machine, 4 = empty space).
     Empty(usize),
+}
+
+/// A pane row earns its sidebar cells only with news
+/// (refs #768): working/blocked/error/unknown status,
+/// read error, unavailable, renamed by the user, or
+/// selected. Plain idle/live/done shells and idle
+/// agents collapse into the space/branch summary
+/// counts — `shellNN` is an identity, not information;
+/// the where is already on the rows above it.
+pub(crate) fn pane_is_news(app: &App, snap: &hc::Snapshot, i: usize) -> bool {
+    let Some(t) = snap.terminals.get(i) else {
+        return false;
+    };
+    i == app.selected
+        || t.name_override
+            .as_deref()
+            .is_some_and(|n| !n.trim().is_empty())
+        || t.read_error.is_some()
+        || app.entry_unavailable(t)
+        || matches!(
+            status_kind(t.status.as_deref()),
+            Some(
+                StatusKind::Working
+                    | StatusKind::Blocked
+                    | StatusKind::Error
+                    | StatusKind::Unknown
+            )
+        )
+}
+
+/// Attention bucket for the `!` count (refs #768):
+/// blocked/error/unknown, read error, unavailable —
+/// status wins over agent identity.
+fn pane_is_attention(app: &App, t: &hc::Entry) -> bool {
+    t.read_error.is_some()
+        || app.entry_unavailable(t)
+        || matches!(
+            status_kind(t.status.as_deref()),
+            Some(
+                StatusKind::Blocked
+                    | StatusKind::Error
+                    | StatusKind::Unknown
+            )
+        )
+}
+
+/// Terminal indices of one bucket: a space's own panes
+/// (`group_key` None, non-repo space) or one worktree
+/// branch's panes, in snapshot order (stable; activity
+/// never reorders rows, refs #768).
+pub(crate) fn bucket_indices(
+    snap: &hc::Snapshot,
+    id: &SpaceId,
+    group_key: Option<&str>,
+) -> Vec<usize> {
+    snap.terminals
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| {
+            terminal_space_id(snap, t) == *id
+                && match group_key {
+                    None => true,
+                    Some(key) => terminal_git(snap, t)
+                        .is_some_and(|git| git.worktree_root == key),
+                }
+        })
+        .map(|(i, _)| i)
+        .collect()
+}
+
+/// Summary counts for one bucket (refs #768).
+/// `collapsed` counts plain panes with no row under
+/// the current mode: collapse on and the bucket not
+/// expanded in place.
+pub(crate) fn bucket_counts(
+    app: &App,
+    snap: &hc::Snapshot,
+    id: &SpaceId,
+    group_key: Option<&str>,
+) -> PaneCounts {
+    let expanded = app
+        .expanded_idle
+        .contains(&(id.clone(), group_key.map(str::to_string)));
+    let mut counts = PaneCounts { expanded, ..Default::default() };
+    for i in bucket_indices(snap, id, group_key) {
+        let t = &snap.terminals[i];
+        if pane_is_attention(app, t) {
+            counts.attention += 1;
+        } else if ask_is_agent(t) {
+            counts.agents += 1;
+        } else {
+            counts.idle += 1;
+        }
+        if app.sidebar_idle_panes == config::SidebarIdlePanes::Collapse
+            && !expanded
+            && !pane_is_news(app, snap, i)
+        {
+            counts.collapsed += 1;
+        }
+    }
+    counts
+}
+
+/// Whether pane `i` of bucket (`id`, `group_key`) gets
+/// a sidebar row right now (refs #768).
+fn pane_row_shown(
+    app: &App,
+    snap: &hc::Snapshot,
+    id: &SpaceId,
+    group_key: Option<&str>,
+    i: usize,
+) -> bool {
+    app.sidebar_idle_panes == config::SidebarIdlePanes::Show
+        || app
+            .expanded_idle
+            .contains(&(id.clone(), group_key.map(str::to_string)))
+        || pane_is_news(app, snap, i)
+}
+
+/// Keyboard parity for the count click (refs #768):
+/// `l` on an unfolded branch/space with collapsed
+/// plain panes expands them in place; `h` on an
+/// expanded bucket re-collapses before folding.
+/// Returns the status message when it acted; `None`
+/// lets h/l fall through to fold/unfold.
+pub(crate) fn idle_expand_key(
+    app: &mut App,
+    snap: &hc::Snapshot,
+    expand: bool,
+) -> Option<String> {
+    if app.sidebar_idle_panes != config::SidebarIdlePanes::Collapse {
+        return None;
+    }
+    let (id, group) = match app.selected_group(snap) {
+        Some((id, group)) => (id, Some(group)),
+        None => {
+            let t = snap.terminals.get(app.selected)?;
+            (terminal_space_id(snap, t), None)
+        }
+    };
+    if app.is_folded(&id)
+        || group
+            .as_ref()
+            .is_some_and(|g| app.is_group_folded(&id, &g.key))
+    {
+        return None;
+    }
+    let key = (id.clone(), group.as_ref().map(|g| g.key.clone()));
+    let what = match &group {
+        Some(g) => format!("worktree {}", g.label),
+        None => format!("space {}", id.label()),
+    };
+    if expand {
+        if app.expanded_idle.contains(&key) {
+            return None;
+        }
+        let counts = bucket_counts(app, snap, &key.0, key.1.as_deref());
+        if counts.collapsed == 0 {
+            return None;
+        }
+        app.expanded_idle.insert(key);
+        Some(format!(
+            "{what}: {} plain pane{} shown \u{2014} h re-collapses",
+            counts.collapsed,
+            if counts.collapsed == 1 { "" } else { "s" }
+        ))
+    } else if app.expanded_idle.remove(&key) {
+        Some(format!("{what}: plain panes collapsed to counts"))
+    } else {
+        None
+    }
 }
 
 pub(crate) fn sidebar_rows(snap: &hc::Snapshot, app: &App) -> Vec<SidebarRow> {
@@ -68,7 +239,14 @@ pub(crate) fn sidebar_rows(snap: &hc::Snapshot, app: &App) -> Vec<SidebarRow> {
                 if nested.is_empty() {
                     rows.push(SidebarRow::Empty(4));
                 }
-                rows.extend(nested.into_iter().map(SidebarRow::Terminal));
+                rows.extend(
+                    nested
+                        .into_iter()
+                        .filter(|&i| {
+                            pane_row_shown(app, snap, &sp.id, None, i)
+                        })
+                        .map(SidebarRow::Terminal),
+                );
             } else {
                 // Repo space (refs #553): `↳ branch` group
                 // rows, panes shifted one level under them.
@@ -78,16 +256,18 @@ pub(crate) fn sidebar_rows(snap: &hc::Snapshot, app: &App) -> Vec<SidebarRow> {
                         continue;
                     }
                     rows.extend(
-                        snap.terminals
-                            .iter()
-                            .enumerate()
-                            .filter(|(_, t)| {
-                                terminal_space_id(snap, t) == sp.id
-                                    && terminal_git(snap, t).is_some_and(|git| {
-                                        git.worktree_root == group.key
-                                    })
+                        bucket_indices(snap, &sp.id, Some(&group.key))
+                            .into_iter()
+                            .filter(|&i| {
+                                pane_row_shown(
+                                    app,
+                                    snap,
+                                    &sp.id,
+                                    Some(&group.key),
+                                    i,
+                                )
                             })
-                            .map(|(i, _)| SidebarRow::Terminal(i)),
+                            .map(SidebarRow::Terminal),
                     );
                 }
             }
@@ -199,9 +379,16 @@ pub(crate) enum SidebarHit {
     /// Space-row fold marker (`▾`/`▸` zone): toggle fold
     /// only, no switch (refs #311 A).
     SpaceMarker(usize),
-    /// Worktree group-row name (refs #553): unfold +
-    /// select its first pane.
+    /// Worktree group-row name (refs #553/#768): the
+    /// branch is a door — stack that worktree's panes
+    /// view-only, like the space-name click (#556).
+    /// Never a git checkout.
     Group(usize, usize),
+    /// Summary-count cluster on a space row (group
+    /// None) or branch row (refs #768): expand the
+    /// bucket's collapsed plain panes in place, or
+    /// re-collapse them.
+    Counts(usize, Option<usize>),
     /// Worktree group `↳` zone: toggle group fold only.
     GroupMarker(usize, usize),
     Terminal(usize),
@@ -364,6 +551,7 @@ pub(crate) fn sidebar_click(
             // Space row is the focused thing for prefix+n
             // (refs #497), fold click included.
             app.selected_space_row = Some(sp.id.clone());
+            app.selected_group_row = None;
             // Double-click rename (refs #459): a second
             // click on the same space within 450 ms starts
             // the inline rename. First click enters the
@@ -451,35 +639,79 @@ pub(crate) fn sidebar_click(
             let Some(group) = sp.groups.get(gi).cloned() else {
                 return (None, false);
             };
-            // Unfold and land on the group's first pane.
-            app.folded_groups
-                .remove(&(sp.id.clone(), group.key.clone()));
-            app.active_space = Some(sp.id.clone());
-            app.selected_space_row = None;
-            app.selected_machine = None;
-            app.sidebar_scroll = None;
-            if let Some(i) = snap.terminals.iter().position(|t| {
-                terminal_space_id(snap, t) == sp.id
-                    && terminal_git(snap, t)
-                        .is_some_and(|git| git.worktree_root == group.key)
-            }) {
-                app.selected = i;
-                app.enter_command(snap);
+            // The branch is a door (refs #768): stack
+            // that worktree's panes view-only. The `↳`
+            // marker above folds only; this never runs
+            // a git checkout.
+            match enter_group_stack(
+                app,
+                snap,
+                &sp.id,
+                &group.key,
+                &group.label,
+            ) {
+                Some(msg) => {
+                    app.force_leave_pin_tab(snap);
+                    (Some(msg), true)
+                }
+                None => (
+                    Some(format!(
+                        "worktree {}: no live panes to stack",
+                        group.label
+                    )),
+                    false,
+                ),
             }
-            (
-                Some(format!(
-                    "worktree {} ({count} terminal{})",
-                    group.label,
-                    plural(group.terminals),
-                    count = group.terminals
-                )),
-                true,
-            )
+        }
+        SidebarHit::Counts(si, gi) => {
+            let Some(sp) = app.spaces(snap).get(si).cloned() else {
+                return (None, false);
+            };
+            let (key, what) = match gi {
+                Some(gi) => {
+                    let Some(group) = sp.groups.get(gi).cloned()
+                    else {
+                        return (None, false);
+                    };
+                    (
+                        (sp.id.clone(), Some(group.key.clone())),
+                        format!("worktree {}", group.label),
+                    )
+                }
+                None => (
+                    (sp.id.clone(), None),
+                    format!("space {}", sp.id.label()),
+                ),
+            };
+            // Expand in place / re-collapse (refs #768):
+            // rows appear under the same row, stable
+            // order, nothing else moves.
+            if app.expanded_idle.remove(&key) {
+                (
+                    Some(format!(
+                        "{what}: plain panes collapsed to counts"
+                    )),
+                    false,
+                )
+            } else {
+                let counts =
+                    bucket_counts(app, snap, &key.0, key.1.as_deref());
+                app.expanded_idle.insert(key);
+                (
+                    Some(format!(
+                        "{what}: {} plain pane{} shown \u{2014} click the count to collapse",
+                        counts.collapsed,
+                        plural(counts.collapsed)
+                    )),
+                    false,
+                )
+            }
         }
         SidebarHit::Terminal(i) => {
             app.selected = i;
             app.enter_command(snap);
             app.selected_space_row = None;
+            app.selected_group_row = None;
             // Selection mode follows the clicked row kind:
             // j/k move terminals again, not machines.
             app.selected_machine = None;
@@ -779,6 +1011,24 @@ pub(crate) fn group_marker(cfg: &config::Config) -> &'static str {
     }
 }
 
+/// Split `name + suffix` for a row budget (refs
+/// #768): the suffix (summary counts / folded count)
+/// stays whole, the name ellipsizes first — a long
+/// branch name must not hide its counts at 60/80/100
+/// cols. Returns (name part, suffix part); the count
+/// click zone is the suffix part's cells.
+pub(crate) fn fit_label_parts(
+    name: &str,
+    suffix: &str,
+    budget: usize,
+) -> (String, String) {
+    if display_width(name) + display_width(suffix) <= budget {
+        return (name.to_string(), suffix.to_string());
+    }
+    let name_budget = budget.saturating_sub(display_width(suffix));
+    (ellipsize(name, name_budget), suffix.to_string())
+}
+
 /// `    ↳ branch` / folded `    ↳ branch (count) ◆n` —
 /// one icon (the group marker), indented under its repo
 /// space (refs #553). Label dimmer than the space name;
@@ -789,27 +1039,81 @@ pub(crate) fn group_row_line(
     folded: bool,
     width: usize,
     cfg: &config::Config,
+    counts: Option<&PaneCounts>,
+    hovered: bool,
+    cursor: bool,
 ) -> Line<'static> {
     let dim = Style::default().fg(color(&cfg.palette.dim));
-    let marker_style = match status_kind(group.status.as_deref()) {
-        Some(kind @ (StatusKind::Blocked | StatusKind::Working)) => {
-            status_style(kind, cfg)
+    let accent = Style::default()
+        .fg(color(&cfg.palette.accent))
+        .add_modifier(Modifier::BOLD);
+    // The branch is a door (refs #768): hover turns it
+    // vivid so the click is discoverable; the keyboard
+    // cursor fills the row like a selected pane.
+    let sel = Style::default()
+        .fg(color(&cfg.palette.accent))
+        .bg(color(&cfg.palette.selection))
+        .add_modifier(Modifier::BOLD);
+    let marker_style = if cursor {
+        sel
+    } else if hovered {
+        accent
+    } else {
+        match status_kind(group.status.as_deref()) {
+            Some(kind @ (StatusKind::Blocked | StatusKind::Working)) => {
+                status_style(kind, cfg)
+            }
+            _ => dim,
         }
-        _ => dim,
     };
     let marker_style = pulse_style(
         marker_style,
         cfg,
-        group.status.as_deref() == Some("blocked"),
+        group.status.as_deref() == Some("blocked") && !cursor,
     );
     let budget = width.saturating_sub(6);
-    let suffix =
-        count_suffix(group.terminals, group.agents, folded, cfg.icons);
-    Line::from(vec![
-        Span::styled("    ", dim),
+    let suffix = if folded {
+        count_suffix(group.terminals, group.agents, true, cfg.icons)
+    } else {
+        counts
+            .map(|c| summary_suffix(c, cfg.icons))
+            .unwrap_or_default()
+    };
+    let (name, suffix) = fit_label_parts(&group.label, &suffix, budget);
+    let name_style = if cursor {
+        sel
+    } else if hovered {
+        accent
+    } else {
+        dim
+    };
+    let suffix_style = if cursor {
+        sel
+    } else if counts.is_some_and(|c| c.attention > 0) && !folded {
+        status_style(StatusKind::Blocked, cfg)
+    } else if hovered {
+        accent
+    } else {
+        dim
+    };
+    let indent_style = if cursor { sel } else { dim };
+    let mut spans = vec![
+        Span::styled("    ", indent_style),
         Span::styled(group_marker(cfg), marker_style),
-        Span::styled(fit_label(&group.label, &suffix, budget), dim),
-    ])
+        Span::styled(name, name_style),
+        Span::styled(suffix, suffix_style),
+    ];
+    if cursor {
+        let used: usize =
+            spans.iter().map(|sp| display_width(&sp.content)).sum();
+        if used < width {
+            spans.push(Span::styled(
+                " ".repeat(width - used),
+                Style::default().bg(color(&cfg.palette.selection)),
+            ));
+        }
+    }
+    Line::from(spans)
 }
 
 /// `  ▾ name` / folded `  ▸ name (count)` — one icon (the fold marker),
@@ -829,6 +1133,7 @@ pub(crate) fn space_row_line_rename(
     width: usize,
     cfg: &config::Config,
     rename: Option<&SpaceRename>,
+    counts: Option<&PaneCounts>,
 ) -> Line<'static> {
     let identity = space_color_hex_id(&sp.id, cfg)
         .map(|hex| color(&hex))
@@ -881,19 +1186,34 @@ pub(crate) fn space_row_line_rename(
             } else {
                 ""
             };
-            let suffix = format!(
-                "{}{suffix}",
-                count_suffix(sp.terminals, sp.agents, folded, cfg.icons)
-            );
+            // Expanded non-repo space carries the
+            // summary counts (refs #768); folded keeps
+            // `(count) ◆`; a repo space's branch rows
+            // carry theirs, so it shows none (no
+            // duplicate information).
+            let counts_suffix = if folded {
+                count_suffix(sp.terminals, sp.agents, true, cfg.icons)
+            } else {
+                counts
+                    .map(|c| summary_suffix(c, cfg.icons))
+                    .unwrap_or_default()
+            };
+            let suffix = format!("{counts_suffix}{suffix}");
             let style = if sp.unavailable {
                 Style::default().fg(color(&cfg.palette.dim))
             } else {
                 name_style
             };
-            spans.push(Span::styled(
-                fit_label(&sp.name, &suffix, budget),
-                style,
-            ));
+            let (name, suffix) =
+                fit_label_parts(&sp.name, &suffix, budget);
+            spans.push(Span::styled(name, style));
+            let suffix_style =
+                if counts.is_some_and(|c| c.attention > 0) && !folded {
+                    status_style(StatusKind::Blocked, cfg)
+                } else {
+                    style
+                };
+            spans.push(Span::styled(suffix, suffix_style));
         }
     }
     Line::from(spans)
@@ -1022,4 +1342,317 @@ pub(crate) fn blocked_indices(snap: &hc::Snapshot) -> Vec<usize> {
         .filter(|(_, t)| t.status.as_deref() == Some("blocked"))
         .map(|(i, _)| i)
         .collect()
+}
+
+/// j/k over sidebar rows (refs #768): branch rows are
+/// stops, pane rows are the news/expanded panes shown.
+/// Landing on a branch sets the keyboard cursor (Enter
+/// stacks it, h/l folds it) without moving the
+/// selected terminal; landing on a pane selects it and
+/// clears the cursor. Returns the status hint for a
+/// branch landing. None: no row move happened (at the
+/// end, or the current selection has no row — folded
+/// space/machine), so the caller falls back to the
+/// terminal-list move, which also crosses folded
+/// spaces in accordion mode.
+pub(crate) fn select_sidebar_row(
+    app: &mut App,
+    snap: &hc::Snapshot,
+    forward: bool,
+) -> Option<Option<String>> {
+    let rows = sidebar_rows(snap, app);
+    let navigable: Vec<SidebarRow> = rows
+        .into_iter()
+        .filter(|r| {
+            matches!(r, SidebarRow::Group(..) | SidebarRow::Terminal(_))
+        })
+        .collect();
+    if navigable.is_empty() {
+        return None;
+    }
+    let spaces = app.spaces(snap);
+    let current = match &app.selected_group_row {
+        Some((id, key)) => navigable.iter().position(|r| match r {
+            SidebarRow::Group(si, gi) => spaces
+                .get(*si)
+                .is_some_and(|sp| &sp.id == id && sp.groups.get(*gi).is_some_and(|g| &g.key == key)),
+            _ => false,
+        }),
+        None => navigable
+            .iter()
+            .position(|r| *r == SidebarRow::Terminal(app.selected)),
+    }?;
+    let next = if forward {
+        current + 1
+    } else {
+        match current.checked_sub(1) {
+            Some(n) => n,
+            // At the first row: clamp, except accordion
+            // crossing into a folded space above keeps
+            // the terminal-list move.
+            None if app.space_fold == config::SpaceFold::Accordion => {
+                return None;
+            }
+            None => return Some(None),
+        }
+    };
+    let Some(row) = navigable.get(next).copied() else {
+        // At the last row: clamp (collapsed panes are
+        // not j/k stops), except accordion crossing
+        // into a folded space below.
+        if app.space_fold == config::SpaceFold::Accordion {
+            return None;
+        }
+        return Some(None);
+    };
+    // Accordion crossing into another space keeps the
+    // old terminal-list behaviour (unfold + fold rest).
+    if app.space_fold == config::SpaceFold::Accordion {
+        let row_space = match row {
+            SidebarRow::Group(si, _) => {
+                spaces.get(si).map(|sp| sp.id.clone())
+            }
+            SidebarRow::Terminal(i) => snap
+                .terminals
+                .get(i)
+                .map(|t| terminal_space_id(snap, t)),
+            _ => None,
+        };
+        let cur_space = snap
+            .terminals
+            .get(app.selected)
+            .map(|t| terminal_space_id(snap, t));
+        if row_space.is_some() && row_space != cur_space {
+            return None;
+        }
+    }
+    app.sidebar_scroll = None;
+    app.selected_machine = None;
+    match row {
+        SidebarRow::Group(si, gi) => {
+            let sp = spaces.get(si)?;
+            let group = sp.groups.get(gi)?;
+            app.selected_group_row =
+                Some((sp.id.clone(), group.key.clone()));
+            app.selected_space_row = None;
+            Some(Some(format!(
+                "worktree {} — Enter stacks its panes, h/l folds",
+                group.label
+            )))
+        }
+        SidebarRow::Terminal(i) => {
+            app.selected = i;
+            app.selected_group_row = None;
+            app.selected_space_row = None;
+            Some(None)
+        }
+        _ => None,
+    }
+}
+
+/// One clickable zone on a space/branch row (refs
+/// #768): the branch name (door: stack the worktree)
+/// and the summary-count cluster (expand/re-collapse
+/// plain panes). Shared by chrome targets (hover
+/// vivid + tooltip + status hint) and the plain
+/// sidebar click path, so the cells never disagree
+/// with the drawn row.
+#[derive(Debug, Clone)]
+pub(crate) struct SidebarZone {
+    pub(crate) hit: SidebarHit,
+    pub(crate) x: u16,
+    pub(crate) y: u16,
+    pub(crate) w: u16,
+    pub(crate) label: String,
+    pub(crate) hint: String,
+}
+
+pub(crate) fn sidebar_zones(
+    app: &App,
+    snap: &hc::Snapshot,
+    cfg: &config::Config,
+    geo: &Geometry,
+) -> Vec<SidebarZone> {
+    let mut out = Vec::new();
+    if !cfg.sidebar_visible || geo.sidebar.width == 0 {
+        return out;
+    }
+    let bordered = cfg.border_style.border_type().is_some();
+    let borders = outer_borders(geo.sidebar, geo.pane_area);
+    let border_cells = if bordered {
+        borders.contains(Borders::LEFT) as usize
+            + borders.contains(Borders::RIGHT) as usize
+    } else {
+        0
+    };
+    let inner_x = geo.sidebar.x
+        + if bordered && borders.contains(Borders::LEFT) {
+            1
+        } else {
+            0
+        }
+        + cfg.padding.min(2);
+    let height = sidebar_inner_height(geo, app);
+    let all_rows = sidebar_rows(snap, app);
+    let start = sidebar_window_start(&all_rows, app, height);
+    // Same text width draw uses, scroll-hint shrink
+    // included, so zones land on the drawn cells.
+    let mut text_width = (geo.sidebar.width as usize)
+        .saturating_sub(border_cells + 2 * cfg.padding.min(2) as usize);
+    if sidebar_title_rows(app) == 0 && all_rows.len() > height && height > 0 {
+        let hint_w = if start > 0 && start + height < all_rows.len() {
+            2
+        } else {
+            1
+        };
+        text_width = text_width.saturating_sub(hint_w + 1);
+    }
+    let spaces = app.spaces(snap);
+    let collapse =
+        cfg.sidebar_idle_panes == config::SidebarIdlePanes::Collapse;
+    for (pos, row) in all_rows[start..(start + height).min(all_rows.len())]
+        .iter()
+        .enumerate()
+    {
+        let y = geo.sidebar.y + sidebar_title_rows(app) + pos as u16;
+        // (space idx, group idx, indent cells, name,
+        // suffix, counts, expanded-in-place)
+        let (si, gi, indent, name, suffix, counts, expanded) = match row {
+            SidebarRow::Group(si, gi) => {
+                let Some(sp) = spaces.get(*si) else { continue };
+                let Some(group) = sp.groups.get(*gi) else {
+                    continue;
+                };
+                let folded = app.is_group_folded(&sp.id, &group.key);
+                let counts = bucket_counts(
+                    app,
+                    snap,
+                    &sp.id,
+                    Some(&group.key),
+                );
+                let suffix = if folded {
+                    count_suffix(
+                        group.terminals,
+                        group.agents,
+                        true,
+                        cfg.icons,
+                    )
+                } else if collapse {
+                    summary_suffix(&counts, cfg.icons)
+                } else {
+                    String::new()
+                };
+                let expanded = app.expanded_idle.contains(&(
+                    sp.id.clone(),
+                    Some(group.key.clone()),
+                ));
+                (
+                    *si,
+                    Some(*gi),
+                    6usize,
+                    group.label.clone(),
+                    suffix,
+                    (!folded && collapse).then_some(counts),
+                    expanded,
+                )
+            }
+            SidebarRow::Space(si) => {
+                let Some(sp) = spaces.get(*si) else { continue };
+                if !sp.groups.is_empty()
+                    || sp.terminals == 0
+                    || app.is_folded(&sp.id)
+                    || !collapse
+                {
+                    continue;
+                }
+                let counts = bucket_counts(app, snap, &sp.id, None);
+                // Bookmark/gone star rides after the
+                // counts in draw; keep the same suffix
+                // here so the zone cells match.
+                let star = if sp.unavailable {
+                    if cfg.icons == config::IconSet::Ascii {
+                        " ?"
+                    } else {
+                        " \u{26a0}"
+                    }
+                } else if sp.bookmark {
+                    if cfg.icons == config::IconSet::Ascii {
+                        " *"
+                    } else {
+                        " \u{2605}"
+                    }
+                } else {
+                    ""
+                };
+                let suffix =
+                    format!("{}{star}", summary_suffix(&counts, cfg.icons));
+                let expanded =
+                    app.expanded_idle.contains(&(sp.id.clone(), None));
+                (
+                    *si,
+                    None,
+                    4usize,
+                    sp.name.clone(),
+                    suffix,
+                    Some(counts),
+                    expanded,
+                )
+            }
+            _ => continue,
+        };
+        let budget = text_width.saturating_sub(indent);
+        let (name_part, suffix_part) =
+            fit_label_parts(&name, &suffix, budget);
+        let name_w = display_width(&name_part);
+        if let Some(gi) = gi {
+            if name_w > 0 {
+                let marker = match cfg.icons {
+                    config::IconSet::Unicode => "\u{21b3}",
+                    config::IconSet::Ascii => ">",
+                };
+                out.push(SidebarZone {
+                    hit: SidebarHit::Group(si, gi),
+                    x: inner_x + indent as u16,
+                    y,
+                    w: name_w as u16,
+                    label: format!("stack worktree {name}"),
+                    hint: format!("click stacks \u{b7} {marker} folds"),
+                });
+            }
+        }
+        if let Some(counts) = counts {
+            if (counts.collapsed > 0 || expanded)
+                && !suffix_part.is_empty()
+            {
+                let sx = indent + name_w;
+                let w = display_width(&suffix_part)
+                    .min(text_width.saturating_sub(sx));
+                if w > 0 {
+                    let (label, hint) = if expanded {
+                        (
+                            "hide plain panes".to_string(),
+                            "click re-collapses".to_string(),
+                        )
+                    } else {
+                        (
+                            "show plain panes".to_string(),
+                            format!(
+                                "{} collapsed \u{b7} click",
+                                counts.collapsed
+                            ),
+                        )
+                    };
+                    out.push(SidebarZone {
+                        hit: SidebarHit::Counts(si, gi),
+                        x: inner_x + sx as u16,
+                        y,
+                        w: w as u16,
+                        label,
+                        hint,
+                    });
+                }
+            }
+        }
+    }
+    out
 }

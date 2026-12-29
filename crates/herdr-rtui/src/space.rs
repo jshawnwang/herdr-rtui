@@ -18,6 +18,11 @@ use crate::{MachineState, ask_is_agent, is_main_anchor, machine_state, pin_label
 #[derive(Debug, Clone)]
 pub(crate) struct SpaceStackState {
     pub(crate) space: SpaceId,
+    /// Worktree branch stack (refs #768): (worktree
+    /// root, branch label) when the stack is one
+    /// branch's panes, entered from the branch row.
+    /// None = the whole space (refs #556).
+    pub(crate) group: Option<(String, String)>,
     expanded_address: String,
     expanded_pos: usize,
     pub(crate) return_tab: usize,
@@ -41,6 +46,26 @@ pub(crate) fn space_member_indices(
         .collect()
 }
 
+/// Members of the stack `st` names (refs #556/#768):
+/// the whole space, or one worktree branch of it.
+pub(crate) fn stack_member_indices(
+    app: &App,
+    snap: &hc::Snapshot,
+    st: &SpaceStackState,
+) -> Vec<usize> {
+    let members = space_member_indices(app, snap, &st.space);
+    match &st.group {
+        None => members,
+        Some((key, _)) => members
+            .into_iter()
+            .filter(|&i| {
+                terminal_git(snap, &snap.terminals[i])
+                    .is_some_and(|git| &git.worktree_root == key)
+            })
+            .collect(),
+    }
+}
+
 /// Enter the space stack for `id` (refs #556): expanded
 /// is the pane you were on if it is in the space, else
 /// the space's last-used pane, else the first sidebar
@@ -54,19 +79,59 @@ pub(crate) fn enter_space_stack(
     id: &SpaceId,
 ) -> Option<String> {
     let members = space_member_indices(app, snap, id);
+    enter_stack(app, snap, id, None, members, &format!("space {}", id.label()))
+}
+
+/// Enter one worktree branch's stack (refs #768): the
+/// branch row is a door — click / Enter stacks that
+/// worktree's panes view-only, exactly like the
+/// space-name click stacks the space. Never a git
+/// checkout, never a layout change; `~` exits to the
+/// return point. None: no live panes in the branch.
+pub(crate) fn enter_group_stack(
+    app: &mut App,
+    snap: &hc::Snapshot,
+    id: &SpaceId,
+    key: &str,
+    label: &str,
+) -> Option<String> {
+    let members: Vec<usize> = space_member_indices(app, snap, id)
+        .into_iter()
+        .filter(|&i| {
+            terminal_git(snap, &snap.terminals[i])
+                .is_some_and(|git| git.worktree_root == key)
+        })
+        .collect();
+    enter_stack(
+        app,
+        snap,
+        id,
+        Some((key.to_string(), label.to_string())),
+        members,
+        &format!("worktree {label}"),
+    )
+}
+
+fn enter_stack(
+    app: &mut App,
+    snap: &hc::Snapshot,
+    id: &SpaceId,
+    group: Option<(String, String)>,
+    members: Vec<usize>,
+    what: &str,
+) -> Option<String> {
     if members.is_empty() {
         return None;
     }
     let count = members.len();
-    if app
-        .space_stack
-        .as_ref()
-        .is_some_and(|st| &st.space == id)
-    {
+    let plural = if count == 1 { "" } else { "s" };
+    if app.space_stack.as_ref().is_some_and(|st| {
+        &st.space == id
+            && st.group.as_ref().map(|(k, _)| k)
+                == group.as_ref().map(|(k, _)| k)
+    }) {
         return Some(format!(
-            "space {} stack ({count} terminal{}) \u{2014} ~ exits",
-            id.label(),
-            if count == 1 { "" } else { "s" }
+            "{what} stack ({count} terminal{plural}) \u{2014} ~ exits"
         ));
     }
     let expanded = if members.contains(&app.selected) {
@@ -91,14 +156,19 @@ pub(crate) fn enter_space_stack(
     };
     app.active_space = Some(id.clone());
     app.selected_space_row = Some(id.clone());
+    app.selected_group_row = None;
     app.selected_machine = None;
     app.folded_spaces.remove(id);
     app.folded_machines.remove(&id.machine);
+    if let Some((key, _)) = &group {
+        app.folded_groups.remove(&(id.clone(), key.clone()));
+    }
     app.accordion_apply(snap, id);
     app.sidebar_scroll = None;
     app.selected = expanded;
     app.space_stack = Some(SpaceStackState {
         space: id.clone(),
+        group,
         expanded_address: snap.terminals[expanded].address.clone(),
         expanded_pos: members
             .iter()
@@ -109,9 +179,7 @@ pub(crate) fn enter_space_stack(
     });
     app.land_command(snap);
     Some(format!(
-        "space {} stack ({count} terminal{}) \u{2014} Alt+Up/Down cycle, i type, ~ exits",
-        id.label(),
-        if count == 1 { "" } else { "s" }
+        "{what} stack ({count} terminal{plural}) \u{2014} Alt+Up/Down cycle, i type, ~ exits"
     ))
 }
 
@@ -157,7 +225,10 @@ pub(crate) fn exit_space_stack(app: &mut App, snap: &hc::Snapshot) -> Option<Str
     }
     app.sidebar_scroll = None;
     app.land_command(snap);
-    Some(format!("space {} stack off", st.space.label()))
+    Some(match &st.group {
+        Some((_, label)) => format!("worktree {label} stack off"),
+        None => format!("space {} stack off", st.space.label()),
+    })
 }
 
 /// `~` in COMMAND (refs #556): enter the current pane's
@@ -188,7 +259,7 @@ pub(crate) fn reconcile_space_stack(app: &mut App, snap: &hc::Snapshot) {
     let Some(st) = app.space_stack.clone() else {
         return;
     };
-    let members = space_member_indices(app, snap, &st.space);
+    let members = stack_member_indices(app, snap, &st);
     if members.is_empty() {
         exit_space_stack(app, snap);
         return;

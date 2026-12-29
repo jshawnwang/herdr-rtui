@@ -7,7 +7,7 @@
 //! Stock upstream: works — no upstream shape of its own.
 
 use crate::{config, hc, App};
-use crate::{ASK_VERBS, AltOutcome, Args, AskChip, AskChipKind, AskKind, BadgeClick, BadgeOwner, ChromeKind, EVENT_REFRESH_MIN, FocusDir, FocusPane, HostRequestDispatcher, HostRequestDone, InputMode, KeyDispatch, LayoutState, MOTION_FRAME, MachineState, ModDock, ModPicker, NotifyLimiter, PaneTree, PendingSpawn, PickerRow, RenameTarget, RequestTarget, ResizeDrag, ResizeKind, Selection, SplitResizeDrag, SelectionWrap, StackState, SidebarHit, SpaceId, SplitDir, alt_digit, alt_direction, alt_direction_action, alt_direction_outcome, alt_page, alt_pass_hint, alt_pass_reason, alt_shift_digit, apply_direction_action, apply_reach, apply_read_result, apply_resize_drag, apply_set_badge, apply_space_labels, ask_at_tokens, ask_close_return, ask_delivered_text, ask_line_rect, ask_master, ask_open, ask_picker_rows, ask_refresh_picker, ask_resolve_token, ask_sent_toast, ask_source, attach, attach_backoff, attach_mouse_forward, badge_click, badge_owner_alive, blocked_indices, blocked_jump, chord_for_key, chord_label, chrome_at, chrome_hover_at, chrome_vivid, close_nothing_hint, cm_acknowledge, color, commit_rename, copy_selection, cross_pane_interiors, cycle_stack, debug_panel_rect, demo_echo, demo_new_terminal_in, dir_door_claimed, dir_mod_matches, dispatch_program_keys, display_width, dock_label, divider_at, drag_zone, draw, enrich_agent_detection, event_refresh_now, events_label, execute_effects, leave_space_stack, fail_placeholder, graphics, hc_key_name, help_lines, herdr_data, hover_deadlines, hover_tooltip_box_at, hover_tooltip_icon_name, hover_tooltip_svg, hover_tooltip_target, hover_wake_in, inherit_space_identity, is_main_anchor, is_main_tab, llm_config_path, machine_nodes, menu_items, menu_rect, menu_window_start, merged_cluster_x, tab_bar_layout, tab_suffix_w, mod_graphics, mod_input_cycle, mod_input_op, mod_short_name, mode_after_action, motion_active, needs_you_strip_at, origin_spawn_machine, osc52_copy, overlay, pane_at, pane_copy_id, pane_geometry, pane_geometry_strips, pane_neighbor, pending_candidate, picker_rect, picker_visible_rows, prefix_label, pretty_mod_hotkey, project_mods_here, project_mods_refresh, read_poll_delay, read_poll_want, refresh_output, refresh_split_output, report_issue_effects, resize_hit, resolve_key_dispatch, run_command_verb, ConfigPage, config_cycle_value, config_panel_rect, config_panel_window, config_panel_close, config_apply_change, run_spawn_machine, run_spawn_opens_new_tab, selected_pane_inner, selection_bounds, set_motion_phase, sharing, sharing_create, sharing_dialog_layout, sharing_fetch, sharing_poll, sharing_rpc, sharing_rpc_checked, sidebar_click, sidebar_inner_height, sidebar_title_rows, sidebar_wheel, smart_esc_rule, snapshot_same, space_default_name, space_spawn_labels, space_stack_view_only_refusal, split_click_index, split_refusal, stack_active, stack_indices, stack_pane_route, start_resize_drag, step_dock_size, step_sidebar_width, strip_rows_len, swap_placeholder, switch_mod, tab_bar_right_len, tab_index_for_number, terminal_machine_id, terminal_space_id, time_deadline_dirty, toggle_float, float_rect, toggle_space_stack, toggle_stack, unfocus_feedback, unique_terminal_name, unknown_command_hint, which_key_deadline, which_key_wake_in, windowed_sidebar_rows, worktree_root, xwindow, zoomed_geometry_strips};
+use crate::{ASK_VERBS, AltOutcome, Args, AskChip, AskChipKind, AskKind, BadgeClick, BadgeOwner, ChromeKind, EVENT_REFRESH_MIN, FocusDir, FocusPane, HostRequestDispatcher, HostRequestDone, InputMode, KeyDispatch, LayoutState, MOTION_FRAME, MachineState, ModDock, ModPicker, NotifyLimiter, PaneTree, PendingSpawn, PickerRow, RenameTarget, RequestTarget, ResizeDrag, ResizeKind, Selection, SplitResizeDrag, SelectionWrap, StackState, SidebarHit, SpaceId, SplitDir, alt_digit, alt_direction, alt_direction_action, alt_direction_outcome, alt_page, alt_pass_hint, alt_pass_reason, alt_shift_digit, apply_direction_action, apply_reach, apply_read_result, apply_resize_drag, apply_set_badge, apply_space_labels, ask_at_tokens, ask_close_return, ask_delivered_text, ask_line_rect, ask_master, ask_open, ask_picker_rows, ask_refresh_picker, ask_resolve_token, ask_sent_toast, ask_source, attach, attach_backoff, attach_mouse_forward, badge_click, badge_owner_alive, blocked_indices, blocked_jump, chord_for_key, chord_label, chrome_at, chrome_hover_at, chrome_vivid, close_nothing_hint, cm_acknowledge, color, commit_rename, copy_selection, cross_pane_interiors, cycle_stack, debug_panel_rect, demo_echo, demo_new_terminal_in, dir_door_claimed, dir_mod_matches, dispatch_program_keys, display_width, dock_label, divider_at, drag_zone, draw, enrich_agent_detection, event_refresh_now, events_label, execute_effects, leave_space_stack, fail_placeholder, graphics, hc_key_name, help_lines, herdr_data, hover_deadlines, hover_tooltip_box_at, hover_tooltip_icon_name, hover_tooltip_svg, hover_tooltip_target, hover_wake_in, inherit_space_identity, is_main_anchor, is_main_tab, llm_config_path, machine_nodes, menu_items, menu_rect, menu_window_start, merged_cluster_x, tab_bar_layout, tab_suffix_w, mod_graphics, mod_input_cycle, mod_input_op, mod_short_name, mode_after_action, motion_active, needs_you_strip_at, origin_spawn_machine, osc52_copy, overlay, pane_at, pane_copy_id, pane_geometry, pane_geometry_strips, pane_neighbor, pending_candidate, picker_rect, picker_visible_rows, prefix_label, pretty_mod_hotkey, project_mods_here, project_mods_refresh, read_poll_delay, read_poll_want, refresh_output, refresh_split_output, report_issue_effects, resize_hit, resolve_key_dispatch, run_command_verb, ConfigPage, config_cycle_value, config_panel_rect, config_panel_window, config_panel_close, config_apply_change, run_spawn_machine, run_spawn_opens_new_tab, selected_pane_inner, selection_bounds, set_motion_phase, sharing, sharing_create, sharing_dialog_layout, sharing_fetch, sharing_poll, sharing_rpc, sharing_rpc_checked, idle_expand_key, select_sidebar_row, sidebar_click, sidebar_inner_height, sidebar_zones, sidebar_title_rows, sidebar_wheel, smart_esc_rule, snapshot_same, space_default_name, space_spawn_labels, space_stack_view_only_refusal, split_click_index, split_refusal, stack_active, stack_indices, stack_pane_route, start_resize_drag, step_dock_size, step_sidebar_width, strip_rows_len, swap_placeholder, switch_mod, tab_bar_right_len, tab_index_for_number, terminal_machine_id, terminal_space_id, time_deadline_dirty, toggle_float, float_rect, toggle_space_stack, toggle_stack, unfocus_feedback, unique_terminal_name, unknown_command_hint, which_key_deadline, which_key_wake_in, windowed_sidebar_rows, worktree_root, xwindow, zoomed_geometry_strips};
 use crossterm::event::{
     self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
     Event, KeyCode, KeyModifiers, MouseButton, MouseEventKind,
@@ -1349,6 +1349,37 @@ pub(crate) fn run_tui(mut args: Args) -> Result<(), String> {
                         last_action = Some(
                             app.remove_all_unavailable_slots(&mut snap),
                         );
+                        watcher.set_data(herdr_data(&snap, &app, &args));
+                    }
+                    ChromeKind::SidebarGroup(si, gi) => {
+                        // Branch door (refs #768): same
+                        // action as the sidebar row click.
+                        app.focus_pane = FocusPane::Sidebar;
+                        let (msg, refresh) = sidebar_click(
+                            &mut app,
+                            &snap,
+                            &args.cfg,
+                            SidebarHit::Group(si, gi),
+                        );
+                        if refresh {
+                            refresh_output(&mut snap, app.selected);
+                        }
+                        if msg.is_some() {
+                            last_action = msg;
+                        }
+                        watcher.set_data(herdr_data(&snap, &app, &args));
+                    }
+                    ChromeKind::SidebarCounts(si, gi) => {
+                        app.focus_pane = FocusPane::Sidebar;
+                        let (msg, _) = sidebar_click(
+                            &mut app,
+                            &snap,
+                            &args.cfg,
+                            SidebarHit::Counts(si, gi),
+                        );
+                        if msg.is_some() {
+                            last_action = msg;
+                        }
                         watcher.set_data(herdr_data(&snap, &app, &args));
                     }
                     ChromeKind::ToggleSidebar => pending_actions
@@ -8674,6 +8705,13 @@ report_issue_effects(&args, &snap),
                                                 )
                                             });
                                         }
+                                    } else if let Some(msg) =
+                                        idle_expand_key(&mut app, &snap, false)
+                                    {
+                                        // h re-collapses expanded
+                                        // plain panes before
+                                        // folding (refs #768).
+                                        last_action = Some(msg);
                                     } else if app.selected_group(&snap).is_some_and(
                                         |(id, group)| {
                                             !app.is_group_folded(&id, &group.key)
@@ -8726,6 +8764,14 @@ report_issue_effects(&args, &snap),
                                                 )
                                             });
                                         }
+                                    } else if let Some(msg) =
+                                        idle_expand_key(&mut app, &snap, true)
+                                    {
+                                        // l expands collapsed
+                                        // plain panes in place
+                                        // (refs #768); folded
+                                        // buckets unfold below.
+                                        last_action = Some(msg);
                                     } else if app.selected_group(&snap).is_some_and(
                                         |(id, group)| {
                                             app.is_group_folded(&id, &group.key)
@@ -8769,7 +8815,33 @@ report_issue_effects(&args, &snap),
                                     {
                                         app.move_machine(&snap, true);
                                         last_action = app.machine_detail(&snap);
+                                    } else if app.focus_pane
+                                        == FocusPane::Sidebar
+                                    {
+                                        // Row stops (refs
+                                        // #768): branch rows
+                                        // are j/k stops, plain
+                                        // collapsed panes are
+                                        // not.
+                                        match select_sidebar_row(
+                                            &mut app, &snap, true,
+                                        ) {
+                                            Some(msg) => {
+                                                if msg.is_some() {
+                                                    last_action = msg;
+                                                }
+                                            }
+                                            None => {
+                                                app.selected_group_row =
+                                                    None;
+                                                app.select_visible(
+                                                    &snap, true,
+                                                );
+                                            }
+                                        }
+                                        refresh_output(&mut snap, app.selected);
                                     } else {
+                                        app.selected_group_row = None;
                                         app.select_visible(&snap, true);
                                         refresh_output(&mut snap, app.selected);
                                     }
@@ -8787,7 +8859,28 @@ report_issue_effects(&args, &snap),
                                     {
                                         app.move_machine(&snap, false);
                                         last_action = app.machine_detail(&snap);
+                                    } else if app.focus_pane
+                                        == FocusPane::Sidebar
+                                    {
+                                        match select_sidebar_row(
+                                            &mut app, &snap, false,
+                                        ) {
+                                            Some(msg) => {
+                                                if msg.is_some() {
+                                                    last_action = msg;
+                                                }
+                                            }
+                                            None => {
+                                                app.selected_group_row =
+                                                    None;
+                                                app.select_visible(
+                                                    &snap, false,
+                                                );
+                                            }
+                                        }
+                                        refresh_output(&mut snap, app.selected);
                                     } else {
+                                        app.selected_group_row = None;
                                         app.select_visible(&snap, false);
                                         refresh_output(&mut snap, app.selected);
                                     }
@@ -8876,6 +8969,53 @@ report_issue_effects(&args, &snap),
                                                 "new terminal on machine: demo (no live hc) — nothing sent".into(),
                                             );
                                         }
+                                    }
+                                    watcher.set_data(herdr_data(&snap, &app, &args));
+                                }
+                                KeyCode::Enter
+                                    if app.focus_pane == FocusPane::Sidebar
+                                        && app.selected_group_row.is_some() =>
+                                {
+                                    // Branch door keyboard
+                                    // parity (refs #768):
+                                    // Enter stacks the
+                                    // worktree j/k landed on.
+                                    let (id, key) = app
+                                        .selected_group_row
+                                        .clone()
+                                        .unwrap();
+                                    let pos = app
+                                        .spaces(&snap)
+                                        .iter()
+                                        .position(|sp| sp.id == id)
+                                        .and_then(|si| {
+                                            app.spaces(&snap)[si]
+                                                .groups
+                                                .iter()
+                                                .position(|g| {
+                                                    g.key == key
+                                                })
+                                                .map(|gi| (si, gi))
+                                        });
+                                    if let Some((si, gi)) = pos {
+                                        let (msg, refresh) =
+                                            sidebar_click(
+                                                &mut app,
+                                                &snap,
+                                                &args.cfg,
+                                                SidebarHit::Group(si, gi),
+                                            );
+                                        if refresh {
+                                            refresh_output(
+                                                &mut snap,
+                                                app.selected,
+                                            );
+                                        }
+                                        if msg.is_some() {
+                                            last_action = msg;
+                                        }
+                                    } else {
+                                        app.selected_group_row = None;
                                     }
                                     watcher.set_data(herdr_data(&snap, &app, &args));
                                 }
@@ -10286,10 +10426,48 @@ report_issue_effects(&args, &snap),
                                                 app.enter_command(&snap);
                                             }
                                         }
+                                        // Count cluster click
+                                        // (refs #768) also
+                                        // works when chrome
+                                        // targets are off
+                                        // (click_bar off /
+                                        // narrow frame): the
+                                        // zone cells expand
+                                        // plain panes instead
+                                        // of stacking.
+                                        let hit = hit.map(|hit| {
+                                            if matches!(
+                                                hit,
+                                                SidebarHit::Group(..)
+                                                    | SidebarHit::Space(_)
+                                            ) {
+                                                sidebar_zones(
+                                                    &app,
+                                                    &snap,
+                                                    &args.cfg,
+                                                    &geo,
+                                                )
+                                                .into_iter()
+                                                .find(|z| {
+                                                    matches!(
+                                                        z.hit,
+                                                        SidebarHit::Counts(..)
+                                                    ) && mouse.row == z.y
+                                                        && mouse.column
+                                                            >= z.x
+                                                        && mouse.column
+                                                            < z.x + z.w
+                                                })
+                                                .map(|z| z.hit)
+                                                .unwrap_or(hit)
+                                            } else {
+                                                hit
+                                            }
+                                        });
                                         if let Some(hit) = hit {
                                             let picked = matches!(
                                                 hit,
-                                                SidebarHit::Terminal(_) | SidebarHit::Space(_)
+                                                SidebarHit::Terminal(_) | SidebarHit::Space(_) | SidebarHit::Group(..)
                                             );
                                             if let SidebarHit::Terminal(i) = hit {
                                                 app.drag_target = app.selected_address(&snap);
