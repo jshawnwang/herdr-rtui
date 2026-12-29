@@ -785,3 +785,86 @@ test('buildPanelHtml canvas shapes inline SVG, XSS-safe (refs #686)', () => {
   assert.ok(big.includes('canvas over the panel cap'));
   assert.ok(!big.includes('<svg'));
 });
+
+test('renderPanel panel.html: snapshot push, no rebuild (refs #770)', () => {
+  const posted = [];
+  let sets = 0;
+  let html = '';
+  const entry = { panel: { webview: {
+    postMessage(m) { posted.push(m); },
+  } } };
+  Object.defineProperty(entry.panel.webview, 'html', {
+    get() { return html; },
+    set(v) { sets += 1; html = v; },
+  });
+  const tree = (n) => ({ mod: 'counter', title: 'Counter',
+    badge: null, truncated: false, rows: [
+      { kind: 'text', text: 'count: ' + n },
+      { kind: 'button', id: 'inc', label: 'Increment' },
+    ] });
+  const ph = { html: '<p>panel</p><button>Increment</button>',
+    label: 'panel.html + declarative fallback', hash: 'aaa' };
+  assert.equal(renderPanel(entry, tree(0),
+    { panelHtml: ph, panelHtmlRefusal: null }), true);
+  assert.equal(sets, 1);
+  assert.ok(html.includes('sandbox="allow-scripts"'));
+  assert.ok(html.includes('panel.html + declarative fallback'));
+  assert.equal(posted.length, 1);
+  assert.equal(posted[0].type, 'snapshot');
+  // Snapshot tick: push only, host html untouched.
+  assert.equal(renderPanel(entry, tree(1)), true);
+  assert.equal(sets, 1, 'no iframe rebuild on snapshot tick');
+  assert.equal(posted.length, 2);
+  assert.equal(posted[1].panel.rows[0].text, 'count: 1');
+  // Identical snapshot: nothing.
+  assert.equal(renderPanel(entry, tree(1)), false);
+  assert.equal(posted.length, 2);
+  // Hash change rebuilds; id-set change rebuilds.
+  assert.equal(renderPanel(entry, tree(1),
+    { panelHtml: { ...ph, hash: 'bbb' },
+      panelHtmlRefusal: null }), true);
+  assert.equal(sets, 2, 'rebuild on hash change');
+  const tree2 = tree(1);
+  tree2.rows.push({ kind: 'button', id: 'reset', label: 'Reset' });
+  assert.equal(renderPanel(entry, tree2), true);
+  assert.equal(sets, 3, 'rebuild on dispatchable-id change');
+  assert.ok(html.includes('reset'));
+});
+
+test('renderPanel refused panel.html: declarative + named refusal (refs #770)', () => {
+  const entry = { panel: { webview: { html: '',
+    postMessage() {} } } };
+  const tree = { mod: 'counter', title: 'Counter', badge: null,
+    truncated: false, rows: [
+      { kind: 'text', text: 'count: 0' },
+      { kind: 'button', id: 'inc', label: 'Increment' },
+    ] };
+  // Backend refusal (missing/oversize/escape/invalid).
+  assert.equal(renderPanel(entry, tree, {
+    panelHtml: null,
+    panelHtmlRefusal:
+      'panel.html refused: missing (panel.html not found in the mod dir)',
+  }), true);
+  assert.ok(entry.panel.webview.html.includes('count: 0'),
+    'declarative fallback renders, never blank');
+  assert.ok(entry.panel.webview.html.includes('refused: missing'));
+  // Host validation refusal (remote code) also falls back.
+  assert.equal(renderPanel(entry, tree, {
+    panelHtml: { html: '<script src="https://x.invalid/a.js"></script>',
+      label: 'Partial (webview-only, no declarative fallback)',
+      hash: 'ccc' },
+    panelHtmlRefusal: null,
+  }), true);
+  assert.ok(entry.panel.webview.html.includes('count: 0'));
+  assert.ok(entry.panel.webview.html
+    .includes('panel.html refused: external script src'));
+  // Partial label shown when panel.html serves without fallback.
+  assert.equal(renderPanel(entry, tree, {
+    panelHtml: { html: '<p>only</p>',
+      label: 'Partial (webview-only, no declarative fallback)',
+      hash: 'ddd' },
+    panelHtmlRefusal: null,
+  }), true);
+  assert.ok(entry.panel.webview.html
+    .includes('Partial (webview-only, no declarative fallback)'));
+});
