@@ -3129,6 +3129,11 @@ fn start_server_and_poll(
     });
     let started = std::time::Instant::now();
     let mut command: Option<HcCommandOutcome> = None;
+    // When the command outcome arrived (refs #755): the
+    // socket-poll budget (`wait`) runs from here, not
+    // from `started` — a start command slower than
+    // `wait` must not leave the poll already expired.
+    let mut command_exited_at: Option<std::time::Instant> = None;
     loop {
         let retry = snapshot_with(false, socket_override, session_override);
         if retry.live {
@@ -3141,7 +3146,10 @@ fn start_server_and_poll(
         }
         if command.is_none() {
             match rx.try_recv() {
-                Ok(outcome) => command = Some(outcome),
+                Ok(outcome) => {
+                    command = Some(outcome);
+                    command_exited_at = Some(std::time::Instant::now());
+                }
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                     command = Some(HcCommandOutcome {
                         ok: false,
@@ -3149,15 +3157,15 @@ fn start_server_and_poll(
                         stdout: String::new(),
                         stderr: String::new(),
                     });
+                    command_exited_at = Some(std::time::Instant::now());
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => {}
             }
         }
         let failed = command.as_ref().is_some_and(|c| !c.ok);
-        let deadline = if command.is_some() {
-            started + wait
-        } else {
-            started + cap
+        let deadline = match command_exited_at {
+            Some(exited_at) => exited_at + wait,
+            None => started + cap,
         };
         if failed || std::time::Instant::now() >= deadline {
             return ServerStart {
@@ -4917,14 +4925,22 @@ use std::io::{BufReader, Write};
             ..Default::default()
         };
         let mut attempted = false;
+        // wait != cap (refs #755): the poll budget runs
+        // from command exit, not from command start.
+        let started = std::time::Instant::now();
         let (snap, first) = snapshot_with_auto_launch_wait(
             false,
             Some(&socket),
             None,
             &auto,
             &mut attempted,
-            Duration::from_millis(2000),
-            Duration::from_millis(2000),
+            Duration::from_millis(400),
+            Duration::from_secs(5),
+        );
+        assert!(
+            started.elapsed() >= Duration::from_millis(400),
+            "demo only after exit + poll wait: {:?}",
+            started.elapsed()
         );
         assert!(attempted);
         assert!(first.is_none());
@@ -4941,8 +4957,8 @@ use std::io::{BufReader, Write};
             None,
             &auto,
             &mut attempted,
-            Duration::from_millis(2000),
-            Duration::from_millis(2000),
+            Duration::from_millis(400),
+            Duration::from_secs(5),
         );
         assert!(!snap.live);
         assert!(first.is_none());
@@ -5021,6 +5037,119 @@ use std::io::{BufReader, Write};
         assert_eq!(snap.terminals[0].label, "t1 shell");
         let invocations = std::fs::read_to_string(&record).unwrap();
         assert_eq!(invocations.trim(), "server start", "{invocations}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Slow `hc server start` (refs #755): the command
+    /// itself takes longer than the socket-poll wait, and
+    /// the socket answers shortly after it exits. The poll
+    /// budget must start at command exit — anchoring it at
+    /// command start leaves no budget and falls back to
+    /// demo even though the core came up.
+    #[cfg(unix)]
+    #[test]
+    fn auto_launch_slow_server_start_connects_after_exit() {
+        let dir =
+            std::env::temp_dir().join(format!("rtui-hc-launch-slow-start-{}", std::process::id()));
+        let record = dir.join("invocations.txt");
+        let pidfile = dir.join("server.pid");
+        // server start sleeps 1.2s (> 600ms poll wait),
+        // then the socket stub binds 300ms after exit.
+        let script = format!(
+            "#!/bin/sh\n\
+             printf '%s\\n' \"$*\" >> '{record}'\n\
+             sleep 1.2\n\
+             python3 - \"$HC_SOCKET\" <<'PYEOF' &\n\
+             import socket, sys, json, os, time\n\
+             time.sleep(0.3)\n\
+             path = sys.argv[1]\n\
+             try: os.unlink(path)\n\
+             except OSError: pass\n\
+             srv = socket.socket(socket.AF_UNIX)\n\
+             srv.bind(path); os.chmod(path, 0o700); srv.listen(5)\n\
+             for _ in range(10):\n\
+             \x20   c, _ = srv.accept(); f = c.makefile('rw')\n\
+             \x20   for line in f:\n\
+             \x20       req = json.loads(line)\n\
+             \x20       result = {{\"terminals\": [{{\"address\": \"t1\", \"name\": \"shell\", \"status\": {{\"state\": \"idle\"}}}}], \"machines\": []}} if req[\"method\"] == \"terminal.list\" else {{\"machines\": []}}\n\
+             \x20       f.write(json.dumps({{\"jsonrpc\": \"2.0\", \"id\": req[\"id\"], \"result\": result}}) + \"\\n\"); f.flush()\n\
+             \x20   c.close()\n\
+             PYEOF\n\
+             echo $! > '{pidfile}'\n\
+             exit 0\n",
+            record = record.display(),
+            pidfile = pidfile.display(),
+        );
+        let bin = fake_hc(&dir, &script);
+        let socket = dir.join("default.sock");
+        let auto = AutoLaunch {
+            enabled: true,
+            hc_path: Some(bin),
+            ..Default::default()
+        };
+        let mut attempted = false;
+        let (snap, first) = snapshot_with_auto_launch_wait(
+            false,
+            Some(&socket),
+            None,
+            &auto,
+            &mut attempted,
+            Duration::from_millis(600),
+            Duration::from_secs(5),
+        );
+        if let Ok(pid) = std::fs::read_to_string(&pidfile) {
+            let _ = std::process::Command::new("kill").arg(pid.trim()).status();
+        }
+        assert!(first.is_none(), "existing terminal: no first shell");
+        assert!(
+            snap.live,
+            "slow server start must connect live, not demo: source: {} diagnostic: {:?}",
+            snap.source, snap.diagnostic
+        );
+        assert!(snap.source.contains("auto-launched"), "{}", snap.source);
+        let invocations = std::fs::read_to_string(&record).unwrap();
+        assert_eq!(invocations.trim(), "server start", "{invocations}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Failed `hc server start` (refs #755): immediate
+    /// labelled demo with the failure reason — the poll
+    /// wait is not spent on a command that already failed.
+    #[cfg(unix)]
+    #[test]
+    fn auto_launch_failed_server_start_demo_immediately() {
+        let dir =
+            std::env::temp_dir().join(format!("rtui-hc-launch-failed-{}", std::process::id()));
+        let bin = fake_hc(&dir, "#!/bin/sh\necho 'boom' >&2\nexit 3\n");
+        let socket = dir.join("default.sock");
+        let auto = AutoLaunch {
+            enabled: true,
+            hc_path: Some(bin),
+            ..Default::default()
+        };
+        let mut attempted = false;
+        let started = std::time::Instant::now();
+        let (snap, first) = snapshot_with_auto_launch_wait(
+            false,
+            Some(&socket),
+            None,
+            &auto,
+            &mut attempted,
+            Duration::from_secs(5),
+            Duration::from_secs(5),
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "failed command must not spend the poll wait: {:?}",
+            started.elapsed()
+        );
+        assert!(first.is_none());
+        assert!(!snap.live && snap.hc_missing);
+        assert!(
+            snap.source.contains("hc auto-launch failed"),
+            "{}",
+            snap.source
+        );
         std::fs::remove_dir_all(&dir).ok();
     }
 
