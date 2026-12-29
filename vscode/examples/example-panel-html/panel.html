@@ -15,7 +15,8 @@
       window.herdrPanel.action('panel_increment');
     });
   window.herdrPanel.onSnapshot((panel) => {
+    const rows = (panel && panel.rows) || [];
     document.getElementById('state').textContent =
-      'rows: ' + ((panel && panel.rows) || []).length;
+      (rows[0] && rows[0].text) || ('rows: ' + rows.length);
   });
 </script>

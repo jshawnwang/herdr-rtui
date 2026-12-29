@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "renderers": [
+    "declarative",
+    "panel-html"
+  ],
+  "panel": {
+    "html": "panel.html",
+    "fallback": "declarative"
+  }
+}
