@@ -193,8 +193,18 @@ Headless protocol (guide: Headless protocol)
   `unsupported` with counts) rendered inline SVG in
   webview — paint-clock/example-canvas/gameboy
   universal (refs #686); pty read-only text snapshot
-  rows (capped/escape-stripped); example
-  `mods/example-panel`)
+  rows (capped/escape-stripped); panel.html escape
+  hatch backend-served on panel open (refs #770:
+  sidecar `herdr.universal.json` > mod.json `universal`
+  > legacy `"panel"` string; `panel_html {html,label,
+  hash}` + named `panel_html_refusal`, in-mod-dir only,
+  256 KiB cap, project-trust gated; extension sandboxed
+  iframe, snapshot push without rebuild on ticks,
+  refused = declarative fallback + refusal shown, no
+  fallback = Partial webview-only label; desktop VS
+  Code GUI/Android WebView/herdr-app GUI UNVERIFIED);
+  example `mods/example-panel`,
+  `vscode/examples/example-panel-html/`)
   commands + `snapshot.invalidated`/`notify`/
   `handover.changed` events; unknown verb errors, never
   demo data; VS Code extension in `vscode/` (`.vsix` ships
