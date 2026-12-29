@@ -2930,7 +2930,9 @@ const MANIFEST_MAX_BYTES: u64 = 64 * 1024;
 /// size caps never get a chance to apply. Unix opens
 /// O_NONBLOCK then fstats; non-regular files refuse.
 /// Returns Ok(None) when the path does not exist.
-fn open_regular_file(path: &Path) -> std::io::Result<Option<std::fs::File>> {
+pub(crate) fn open_regular_file(
+    path: &Path,
+) -> std::io::Result<Option<std::fs::File>> {
     let mut opts = std::fs::OpenOptions::new();
     opts.read(true);
     #[cfg(unix)]

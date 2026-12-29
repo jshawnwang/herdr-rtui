@@ -457,6 +457,353 @@ pub fn catalog_with_project(
     out
 }
 
+/// panel.html auto-serving (refs #770): the backend
+/// resolves a mod's declared panel.html beside its entry
+/// and carries it once on the `mod panel` reply as
+/// `panel_html: {html, label, hash}` (sha256 hex), or
+/// `panel_html: null` plus a named
+/// `panel_html_refusal` string when a declaration exists
+/// but is refused (missing / oversize / escape / invalid
+/// declaration). No declaration = both null, no refusal.
+/// `panel.changed` stays snapshot-only. Declaration
+/// precedence: sidecar `herdr.universal.json` wins, then
+/// a mod.json `universal` object, then the legacy mod.json
+/// `"panel": "x.html"` string. A winning universal
+/// declaration with no panel means no panel.html (the
+/// legacy string is not consulted). The path must stay
+/// inside the mod dir (canonicalize + prefix check, so a
+/// symlink escape refuses), reads are FIFO-safe capped
+/// like manifest reads, html is capped at 256 KiB, and
+/// project mods serve nothing until trusted (the entry
+/// path is already withheld then; this re-checks).
+pub const PANEL_HTML_LIMIT: usize = 256 * 1024;
+const PANEL_DECL_LIMIT: usize = 64 * 1024;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct PanelHtml {
+    pub html: String,
+    pub label: String,
+    pub hash: String,
+}
+
+impl PanelHtml {
+    pub fn to_value(&self) -> Value {
+        json!({
+            "html": self.html,
+            "label": self.label,
+            "hash": self.hash,
+        })
+    }
+}
+
+/// Read one small declaration file FIFO-safely.
+/// Ok(None) = absent; Err = named refusal.
+fn read_decl_file(
+    path: &std::path::Path,
+    what: &str,
+) -> Result<Option<String>, String> {
+    use std::io::Read as _;
+    let exists = std::fs::symlink_metadata(path).is_ok();
+    match crate::config::open_regular_file(path) {
+        Ok(Some(f)) => {
+            let mut buf = String::new();
+            f.take(PANEL_DECL_LIMIT as u64 + 1)
+                .read_to_string(&mut buf)
+                .map_err(|e| {
+                    format!("panel.html refused: invalid declaration ({what}: {e})")
+                })?;
+            if buf.len() > PANEL_DECL_LIMIT {
+                return Err(format!(
+                    "panel.html refused: invalid declaration ({what} over 64 KiB)"
+                ));
+            }
+            Ok(Some(buf))
+        }
+        Ok(None) if exists => Err(format!(
+            "panel.html refused: invalid declaration ({what} is not a regular file)"
+        )),
+        Ok(None) => Ok(None),
+        Err(e) => Err(format!(
+            "panel.html refused: invalid declaration ({what}: {e})"
+        )),
+    }
+}
+
+/// Validate a universal declaration object (sidecar or
+/// mod.json `universal`), mirroring
+/// scripts/mod-compat.py manifest_errors. Returns
+/// Ok(Some((html_path, label))) / Ok(None) = declared
+/// no panel / Err(named refusal).
+fn universal_panel_decl(
+    obj: &Value,
+    source: &str,
+) -> Result<Option<(String, String)>, String> {
+    let bad = |why: &str| -> String {
+        format!(
+            "panel.html refused: invalid declaration ({source}: {why})"
+        )
+    };
+    let Some(map) = obj.as_object() else {
+        return Err(bad("universal manifest must be a JSON object"));
+    };
+    for k in map.keys() {
+        if matches!(
+            k.as_str(),
+            "verdict" | "universalVerdict" | "universal_verdict"
+                | "badge" | "universal"
+        ) {
+            return Err(bad(
+                "verdict/badge is computed by verify, not author-declared",
+            ));
+        }
+        if !matches!(
+            k.as_str(),
+            "version" | "renderers" | "ui" | "panel" | "$schema"
+        ) {
+            return Err(bad("unknown field (compat/manifest-schema.json)"));
+        }
+    }
+    if obj.get("version").and_then(Value::as_u64) != Some(1) {
+        return Err(bad("version must be 1"));
+    }
+    let renderers: Vec<&str> = match obj.get("renderers") {
+        Some(Value::Array(items))
+            if !items.is_empty()
+                && items.iter().all(|r| {
+                    matches!(
+                        r.as_str(),
+                        Some("declarative" | "panel-html" | "tui")
+                    )
+                }) =>
+        {
+            let mut out: Vec<&str> =
+                items.iter().filter_map(Value::as_str).collect();
+            out.sort_unstable();
+            out.dedup();
+            if out.len() != items.len() {
+                return Err(bad("renderers must be unique"));
+            }
+            out
+        }
+        _ => {
+            return Err(bad(
+                "renderers must be a non-empty unique subset of declarative/panel-html/tui",
+            ))
+        }
+    };
+    let panel = obj.get("panel");
+    if renderers.contains(&"panel-html") && panel.is_none() {
+        return Err(bad("renderer panel-html requires panel.html"));
+    }
+    let Some(panel) = panel else {
+        return Ok(None);
+    };
+    let Some(pmap) = panel.as_object() else {
+        return Err(bad("panel may only carry html/fallback/label"));
+    };
+    if pmap
+        .keys()
+        .any(|k| !matches!(k.as_str(), "html" | "fallback" | "label"))
+    {
+        return Err(bad("panel may only carry html/fallback/label"));
+    }
+    let html = panel.get("html").and_then(Value::as_str).unwrap_or("");
+    if !panel_html_path_ok(html) {
+        return Err(bad(
+            "panel.html must be a relative .html path inside the mod dir",
+        ));
+    }
+    let fallback = panel.get("fallback");
+    if !matches!(
+        fallback.and_then(Value::as_str),
+        None | Some("declarative" | "none")
+    ) || (fallback.is_some() && fallback.and_then(Value::as_str).is_none()) {
+        return Err(bad("panel.fallback must be declarative|none"));
+    }
+    let label = panel.get("label");
+    if !matches!(
+        label.and_then(Value::as_str),
+        None | Some("partial" | "webview-only")
+    ) || (label.is_some() && label.and_then(Value::as_str).is_none()) {
+        return Err(bad("panel.label must be partial|webview-only"));
+    }
+    let has_fallback =
+        fallback.and_then(Value::as_str) == Some("declarative");
+    if !has_fallback && label.is_none() {
+        return Err(bad(
+            "panel.html requires declarative fallback or honest Partial/webview-only label",
+        ));
+    }
+    if !renderers.contains(&"panel-html") {
+        return Err(bad("panel declared but panel-html not in renderers"));
+    }
+    Ok(Some((
+        html.to_string(),
+        panel_html_label(has_fallback),
+    )))
+}
+
+fn panel_html_label(has_fallback: bool) -> String {
+    if has_fallback {
+        "panel.html + declarative fallback".into()
+    } else {
+        "Partial (webview-only, no declarative fallback)".into()
+    }
+}
+
+/// Relative .html path inside the mod dir, same charset
+/// as compat/manifest-schema.json.
+fn panel_html_path_ok(p: &str) -> bool {
+    !p.is_empty()
+        && p.ends_with(".html")
+        && !p.starts_with('/')
+        && p.split('/').all(|seg| seg != ".." && !seg.is_empty())
+        && p.chars().all(|c| {
+            c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '/' | '-')
+        })
+}
+
+/// Resolve + read the declared panel.html for one entry.
+/// (Some(html), None) served; (None, Some(refusal))
+/// declared but refused; (None, None) no declaration or
+/// not servable (untrusted project mod / no entry path).
+pub fn panel_html_for(
+    entry: &ModEntry,
+) -> (Option<PanelHtml>, Option<String>) {
+    // Trust gate: project mods serve nothing until
+    // trusted, even if a path somehow reaches here.
+    if entry.source == "project"
+        && entry.trust.as_deref() != Some("trusted")
+    {
+        return (None, None);
+    }
+    let Some(entry_path) = &entry.path else {
+        return (None, None);
+    };
+    let Some(mod_dir) = entry_path.parent() else {
+        return (None, None);
+    };
+    let decl = match panel_html_decl(mod_dir) {
+        Ok(d) => d,
+        Err(refusal) => return (None, Some(refusal)),
+    };
+    let Some((rel, label)) = decl else {
+        return (None, None);
+    };
+    match read_panel_html(mod_dir, &rel) {
+        Ok(html) => {
+            use sha2::Digest as _;
+            let hash = format!(
+                "{:x}",
+                sha2::Sha256::digest(html.as_bytes())
+            );
+            (Some(PanelHtml { html, label, hash }), None)
+        }
+        Err(refusal) => (None, Some(refusal)),
+    }
+}
+
+fn panel_html_decl(
+    mod_dir: &std::path::Path,
+) -> Result<Option<(String, String)>, String> {
+    // 1. Sidecar wins.
+    if let Some(text) =
+        read_decl_file(&mod_dir.join("herdr.universal.json"), "herdr.universal.json")?
+    {
+        let obj: Value = serde_json::from_str(&text).map_err(|e| {
+            format!(
+                "panel.html refused: invalid declaration (herdr.universal.json: {e})"
+            )
+        })?;
+        return universal_panel_decl(&obj, "herdr.universal.json");
+    }
+    // 2. mod.json universal object, then 3. legacy string.
+    let Some(text) =
+        read_decl_file(&mod_dir.join("mod.json"), "mod.json")?
+    else {
+        return Ok(None);
+    };
+    let obj: Value = match serde_json::from_str(&text) {
+        Ok(v) => v,
+        // A broken mod.json is the manifest error's job;
+        // it declares no panel.html here.
+        Err(_) => return Ok(None),
+    };
+    if let Some(universal) = obj.get("universal") {
+        return universal_panel_decl(universal, "mod.json universal");
+    }
+    match obj.get("panel") {
+        Some(Value::String(p)) => {
+            if panel_html_path_ok(p) {
+                // Legacy form rides beside the declarative
+                // render() tree, which is the fallback.
+                Ok(Some((p.clone(), panel_html_label(true))))
+            } else {
+                Err(
+                    "panel.html refused: invalid declaration (mod.json panel must be a relative .html path inside the mod dir)"
+                        .into(),
+                )
+            }
+        }
+        _ => Ok(None),
+    }
+}
+
+fn read_panel_html(
+    mod_dir: &std::path::Path,
+    rel: &str,
+) -> Result<String, String> {
+    use std::io::Read as _;
+    let target = mod_dir.join(rel);
+    let canon_dir = std::fs::canonicalize(mod_dir).map_err(|e| {
+        format!("panel.html refused: missing (mod dir: {e})")
+    })?;
+    let canon = match std::fs::canonicalize(&target) {
+        Ok(c) => c,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Err(format!(
+                "panel.html refused: missing ({rel} not found in the mod dir)"
+            ));
+        }
+        Err(e) => {
+            return Err(format!(
+                "panel.html refused: missing ({rel}: {e})"
+            ));
+        }
+    };
+    if !canon.starts_with(&canon_dir) {
+        return Err(format!(
+            "panel.html refused: escape ({rel} resolves outside the mod dir)"
+        ));
+    }
+    match crate::config::open_regular_file(&canon) {
+        Ok(Some(f)) => {
+            let mut buf = Vec::new();
+            f.take(PANEL_HTML_LIMIT as u64 + 1)
+                .read_to_end(&mut buf)
+                .map_err(|e| {
+                    format!("panel.html refused: missing ({rel}: {e})")
+                })?;
+            if buf.len() > PANEL_HTML_LIMIT {
+                return Err(
+                    "panel.html refused: oversize (over 256 KiB cap)"
+                        .into(),
+                );
+            }
+            String::from_utf8(buf).map_err(|_| {
+                "panel.html refused: invalid declaration (panel.html is not UTF-8)"
+                    .to_string()
+            })
+        }
+        Ok(None) => Err(format!(
+            "panel.html refused: missing ({rel} is not a regular file)"
+        )),
+        Err(e) => Err(format!(
+            "panel.html refused: missing ({rel}: {e})"
+        )),
+    }
+}
+
 /// Live `HerdrData` for backend panel mods (refs #686
 /// slice 0): the same terminals/machines mapping the TUI
 /// builds in `app::herdr_data`, from the headless hc
@@ -3784,8 +4131,17 @@ pub fn handle_request(
                                 "event": "snapshot.invalidated",
                             }));
                         }
-                        (
-                            json!({
+                        // panel.html rides once on panel
+                        // open (refs #770); action/input
+                        // replies and panel.changed stay
+                        // snapshot-only.
+                        let (panel_html, panel_html_refusal) =
+                            if action == "panel" {
+                                panel_html_for(entry)
+                            } else {
+                                (None, None)
+                            };
+                        let mut reply = json!({
                                 "id": id, "type": "ok",
                                 "verb": "mod", "action": action,
                                 "mod": name, "label": entry.label,
@@ -3796,10 +4152,16 @@ pub fn handle_request(
                                     out.ignored_effects,
                                 "writer": is_writer,
                                 "writer_owner": writer_owner,
-                            }),
-                            Vec::new(),
-                            broadcast,
-                        )
+                            });
+                        if action == "panel" {
+                            reply["panel_html"] = panel_html
+                                .as_ref()
+                                .map(PanelHtml::to_value)
+                                .unwrap_or(Value::Null);
+                            reply["panel_html_refusal"] =
+                                json!(panel_html_refusal);
+                        }
+                        (reply, Vec::new(), broadcast)
                     }
                     Err(e) => {
                         (error_reply(&id, e), Vec::new(), Vec::new())
@@ -5472,6 +5834,263 @@ mod tests {
                 path: None,
             },
         ]
+    }
+
+    /// panel.html auto-serving fixture (refs #770): a
+    /// temp mod dir with entry + given files.
+    fn panel_html_entry(
+        tag: &str,
+        files: &[(&str, &str)],
+    ) -> (std::path::PathBuf, ModEntry) {
+        let dir = std::env::temp_dir().join(format!(
+            "herdr-rtui-770-{tag}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("mod.js"), "export default () => null;")
+            .unwrap();
+        for (name, text) in files {
+            let path = dir.join(name);
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).unwrap();
+            }
+            std::fs::write(path, text).unwrap();
+        }
+        let entry = ModEntry {
+            name: tag.into(),
+            label: tag.into(),
+            icon: None,
+            ascii: None,
+            source: "installed".into(),
+            badge: None,
+            state: vec!["installed".into()],
+            commands: vec!["open".into(), "panel".into()],
+            error: None,
+            trust: None,
+            dir: None,
+            path: Some(dir.join("mod.js")),
+        };
+        (dir, entry)
+    }
+
+    #[test]
+    fn panel_html_declaration_precedence_770() {
+        // Sidecar wins over mod.json universal + legacy.
+        let (dir, entry) = panel_html_entry(
+            "prec",
+            &[
+                ("herdr.universal.json", r#"{"version":1,"renderers":["panel-html"],"panel":{"html":"side.html","label":"partial"}}"#),
+                ("mod.json", r#"{"panel":"legacy.html","universal":{"version":1,"renderers":["declarative","panel-html"],"panel":{"html":"uni.html","fallback":"declarative"}}}"#),
+                ("side.html", "<p>side</p>"),
+                ("uni.html", "<p>uni</p>"),
+                ("legacy.html", "<p>legacy</p>"),
+            ],
+        );
+        let (html, refusal) = panel_html_for(&entry);
+        assert_eq!(refusal, None);
+        let html = html.expect("sidecar html served");
+        assert_eq!(html.html, "<p>side</p>");
+        assert_eq!(
+            html.label,
+            "Partial (webview-only, no declarative fallback)"
+        );
+        assert_eq!(html.hash.len(), 64);
+        assert_eq!(html.to_value()["html"], "<p>side</p>");
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // mod.json universal wins over legacy string.
+        let (dir, entry) = panel_html_entry(
+            "uni",
+            &[
+                ("mod.json", r#"{"panel":"legacy.html","universal":{"version":1,"renderers":["declarative","panel-html"],"panel":{"html":"uni.html","fallback":"declarative"}}}"#),
+                ("uni.html", "<p>uni</p>"),
+                ("legacy.html", "<p>legacy</p>"),
+            ],
+        );
+        let (html, refusal) = panel_html_for(&entry);
+        assert_eq!(refusal, None);
+        let html = html.expect("universal html served");
+        assert_eq!(html.html, "<p>uni</p>");
+        assert_eq!(html.label, "panel.html + declarative fallback");
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // Legacy string alone; no declaration = both null.
+        let (dir, entry) = panel_html_entry(
+            "legacy",
+            &[
+                ("mod.json", r#"{"panel":"panel.html"}"#),
+                ("panel.html", "<p>legacy</p>"),
+            ],
+        );
+        let (html, refusal) = panel_html_for(&entry);
+        assert_eq!(refusal, None);
+        assert_eq!(html.expect("legacy served").html, "<p>legacy</p>");
+        let _ = std::fs::remove_dir_all(&dir);
+        let (dir, entry) =
+            panel_html_entry("none", &[("mod.json", "{}")]);
+        assert_eq!(panel_html_for(&entry), (None, None));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn panel_html_refusals_named_770() {
+        // Missing file.
+        let (dir, entry) = panel_html_entry(
+            "missing",
+            &[("mod.json", r#"{"panel":"panel.html"}"#)],
+        );
+        let (html, refusal) = panel_html_for(&entry);
+        assert!(html.is_none());
+        assert!(
+            refusal.as_deref().unwrap_or("").contains("missing"),
+            "{refusal:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // Oversize.
+        let big = "x".repeat(PANEL_HTML_LIMIT + 1);
+        let (dir, entry) = panel_html_entry(
+            "big",
+            &[("mod.json", r#"{"panel":"panel.html"}"#)],
+        );
+        std::fs::write(dir.join("panel.html"), big).unwrap();
+        let (html, refusal) = panel_html_for(&entry);
+        assert!(html.is_none());
+        assert!(
+            refusal.as_deref().unwrap_or("").contains("oversize"),
+            "{refusal:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // Invalid declaration: fallback/label rule + bad path.
+        for (tag, sidecar) in [
+            (
+                "nolabel",
+                r#"{"version":1,"renderers":["panel-html"],"panel":{"html":"panel.html"}}"#,
+            ),
+            (
+                "dotdot",
+                r#"{"version":1,"renderers":["panel-html"],"panel":{"html":"../panel.html","label":"partial"}}"#,
+            ),
+            ("badjson", "{nope"),
+        ] {
+            let (dir, entry) = panel_html_entry(
+                tag,
+                &[
+                    ("herdr.universal.json", sidecar),
+                    ("panel.html", "<p>x</p>"),
+                ],
+            );
+            let (html, refusal) = panel_html_for(&entry);
+            assert!(html.is_none(), "{tag}");
+            assert!(
+                refusal
+                    .as_deref()
+                    .unwrap_or("")
+                    .contains("invalid declaration"),
+                "{tag}: {refusal:?}"
+            );
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn panel_html_symlink_escape_and_untrusted_770() {
+        // Symlink inside the mod dir pointing out refuses.
+        let (dir, entry) = panel_html_entry(
+            "escape",
+            &[("mod.json", r#"{"panel":"panel.html"}"#)],
+        );
+        let outside = std::env::temp_dir().join(format!(
+            "herdr-rtui-770-outside-{}.html",
+            std::process::id()
+        ));
+        std::fs::write(&outside, "<p>outside</p>").unwrap();
+        std::os::unix::fs::symlink(&outside, dir.join("panel.html"))
+            .unwrap();
+        let (html, refusal) = panel_html_for(&entry);
+        assert!(html.is_none());
+        assert!(
+            refusal.as_deref().unwrap_or("").contains("escape"),
+            "{refusal:?}"
+        );
+        let _ = std::fs::remove_file(&outside);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // Untrusted project mod serves nothing, even with
+        // a path present (defense in depth over the
+        // withheld-path gate in project_entries).
+        let (dir, mut entry) = panel_html_entry(
+            "untrusted",
+            &[
+                ("mod.json", r#"{"panel":"panel.html"}"#),
+                ("panel.html", "<p>x</p>"),
+            ],
+        );
+        entry.source = "project".into();
+        entry.trust = Some("untrusted".into());
+        assert_eq!(panel_html_for(&entry), (None, None));
+        entry.trust = Some("trusted".into());
+        assert!(panel_html_for(&entry).0.is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn panel_html_reply_shape_once_on_open_770() {
+        let (dir, entry) = panel_html_entry(
+            "reply",
+            &[
+                ("mod.json", r#"{"panel":"panel.html"}"#),
+                ("panel.html", "<p>hi</p>"),
+            ],
+        );
+        std::fs::write(
+            dir.join("mod.js"),
+            "import { action } from \"herdr\";\n\
+             import { v_flex, text, button } from \"ratatui-shell\";\n\
+             let n = 0;\n\
+             action(\"inc\", () => { n += 1; });\n\
+             export default function render() {\n\
+               return v_flex([text(\"count: \" + n), button(\"Increment\", \"inc\")]);\n\
+             }\n",
+        )
+        .unwrap();
+        let mods = vec![entry];
+        let panel = PanelHost::new();
+        let snap = manual_snap();
+        let handover = no_handover();
+        let mut fe = FrontendState::default();
+        let deliver = |_: &str, _: &str| Ok(());
+        let spawn = |_: Option<&str>| Ok(None);
+        let open_mod = |_: &str| Ok(None);
+        let (out, _, bcast) = handle_request(
+            r#"{"id":1,"type":"mod","action":"panel","mod":"reply"}"#,
+            &snap, &mut fe, 1, &handover, &deliver, &spawn,
+            &mods, &open_mod, &panel,
+        );
+        assert_eq!(out["type"], "ok", "{out}");
+        assert_eq!(out["panel_html"]["html"], "<p>hi</p>");
+        assert_eq!(
+            out["panel_html"]["label"],
+            "panel.html + declarative fallback"
+        );
+        assert_eq!(out["panel_html"]["hash"].as_str().unwrap().len(), 64);
+        assert_eq!(out["panel_html_refusal"], Value::Null);
+        // panel.changed broadcast stays snapshot-only.
+        for e in &bcast {
+            assert!(e.get("panel_html").is_none(), "{e}");
+        }
+        // Action reply carries no panel_html again.
+        let (out, _, _) = handle_request(
+            r#"{"type":"mod","action":"panel-action","mod":"reply","button":"inc"}"#,
+            &snap, &mut fe, 1, &handover, &deliver, &spawn,
+            &mods, &open_mod, &panel,
+        );
+        assert_eq!(out["panel"]["rows"][0]["text"], "count: 1");
+        assert!(out.get("panel_html").is_none(), "{out}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
