@@ -66,7 +66,7 @@
     "Input without dispatchable id -> unsupported row (placeholder kept as text)",
     "Image/svg asset missing/refused/over-cap/unknown format -> unsupported row naming why; never a remote fetch, never a leaked file path",
     "Containers deeper than group depth, root container, plain v_flex -> flatten (title kept as bold text); row budget exhausted -> truncated=true",
-    "panel.html (opt-in escape hatch; host/SDK implemented, auto-serving/loader wiring not yet wired) requires a declarative fallback in this vocabulary or an honest Partial/webview-only label; it never upgrades a verdict by itself"
+    "panel.html (opt-in escape hatch; host/SDK implemented and backend auto-serving wired, refs #770) requires a declarative fallback in this vocabulary or an honest Partial/webview-only label; it never upgrades a verdict by itself"
   ],
   "id_rules": {
     "applies_to": [
@@ -420,7 +420,7 @@
     "upstream mod.json parser strictness",
     "real browser / VS Code GUI rendering",
     "Android WebView",
-    "panel.html auto-serving/loader wiring (host/SDK implemented)",
+    "desktop VS Code GUI / Android WebView / herdr-app GUI panel.html rendering",
     "live multi-client session",
     "run/exec partial policy (approximated, not denied: run 37/82 commands mapped, exec real argv with demo/snapshot/check rejection)",
     "live hc",
