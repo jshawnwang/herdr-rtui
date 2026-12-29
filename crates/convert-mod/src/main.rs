@@ -384,6 +384,7 @@ const HERDR_APIS: &[(&str, Category, &str)] = &[
     ("fonts", Category::Approximated, "always []"),
     ("settings", Category::Approximated, "only {prefix} in rtui"),
     ("home", Category::Supported, "user home directory (real in demo/check/snapshot too)"),
+    ("username", Category::Supported, "rtui extension (refs #766): bare OS account name from the OS account database, never env; real in demo/check/snapshot/headless too, empty when unknown; no upstream equivalent"),
     ("appHome", Category::Approximated, "always empty string"),
 ];
 /// JS builtins / common methods never classified.

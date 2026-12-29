@@ -60,6 +60,10 @@ pub(crate) enum ChromeKind {
     /// row is selected or hovered. Click closes /
     /// removes that pane only, never the tab.
     CloseUnavailable(usize),
+    /// Menu-only: remove every unavailable slot from
+    /// every non-pin layout in one action (refs
+    /// #754); row label carries the `?N` count.
+    RemoveAllUnavailable,
     ToggleSidebar,
     ModPicker,
     CloseMod,
@@ -1143,6 +1147,7 @@ pub(crate) fn chrome_glyph(kind: ChromeKind, cfg: &config::Config, sidebar_visib
         | ChromeKind::ModeType
         | ChromeKind::ModeCommand
         | ChromeKind::Handover
+        | ChromeKind::RemoveAllUnavailable
         | ChromeKind::Quit => "",
         ChromeKind::SharePane(_) | ChromeKind::ShareTab | ChromeKind::JoinShare | ChromeKind::SharesList => {
             if ascii { "S" } else { "\u{2197}" }
@@ -2203,6 +2208,31 @@ pub(crate) fn menu_items(
         ("report issue".into(), "".into(), ChromeKind::ReportIssue, true),
         ("quit".into(), format!("{prefix} q"), ChromeKind::Quit, true),
     ];
+    // Remove-all unavailable (refs #754): only when
+    // slots exist, right after close pane so the
+    // cleanup sits beside the per-slot route. Kills
+    // nothing; a lone unavailable pin stays.
+    {
+        let slots = app.unavailable_slot_addresses(snap).len();
+        if slots > 0 {
+            let at = items
+                .iter()
+                .position(|(_, _, kind, _)| {
+                    matches!(kind, ChromeKind::ClosePane(_))
+                })
+                .map(|i| i + 1)
+                .unwrap_or(items.len());
+            items.insert(
+                at,
+                (
+                    format!("?{slots} unavailable \u{b7} remove all"),
+                    "kills nothing \u{b7} lone pin stays".into(),
+                    ChromeKind::RemoveAllUnavailable,
+                    true,
+                ),
+            );
+        }
+    }
     // Every tab is a switch row (refs #646): the
     // tab bar windows with a +N marker, tabs past 9
     // have no digit route — the ≡ menu is where every

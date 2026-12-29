@@ -283,6 +283,7 @@ fn main() {
                 home: config::user_home()
                     .to_string_lossy()
                     .into_owned(),
+                username: config::username(),
                 prefix: prefix_spec(&args.cfg.prefix),
                 prefix_label: prefix_label(&args.cfg.prefix),
                 help_sections: help_sections(

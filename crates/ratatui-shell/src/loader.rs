@@ -1725,7 +1725,7 @@ globalThis.herdr = (() => {
       nodeKinds: 15,
       exports: { same: 4, approximated: 86,
                  unsupported: 73, untested: 117 },
-      rtuiOnly: 31, verdict: "computed-by-verify",
+      rtuiOnly: 32, verdict: "computed-by-verify",
     }),
     hotkey: (key, action) => {
       globalThis.__rtui_hotkey_regs.push([String(key), String(action)]);
@@ -1909,6 +1909,11 @@ globalThis.herdr = (() => {
     // supplied (d.home). Real in demo/check/snapshot too —
     // pure info, never silently faked as "".
     home: () => String(d.home ?? ""),
+    // rtui extension username() (refs #766; upstream
+    // herdr.d.ts has home() only): bare OS account name,
+    // host-supplied (d.username), "" when unknown. Pure
+    // info — real in demo/check/snapshot/headless too.
+    username: () => String(d.username ?? ""),
     // Host-resolved herdr-cm config path (same file host
     // llmComplete reads); "" when host did not supply one.
     herdrCmConfig: () => String(d.herdr_cm_config ?? ""),
@@ -2718,6 +2723,7 @@ export const setShared = (k, v) => h().setShared(k, v);
 export const run = (n, a) => h().run(n, a);
 export const checking = () => h().checking();
 export const home = () => h().home();
+export const username = () => h().username();
 export const herdrCmConfig = () => h().herdrCmConfig();
 export const appHome = () => h().appHome();
 export const layouts = () => h().layouts();
@@ -6064,6 +6070,36 @@ mod tests {
 
     #[cfg(feature = "quickjs")]
     #[test]
+    fn username_returns_host_supplied_account_name() {
+        // rtui extension username() (refs #766): host-supplied
+        // bare account name, also in demo data (pure info);
+        // unsupplied/unknown stays honest "".
+        let data = HerdrData {
+            live: false,
+            source: "demo data (test)".into(),
+            username: "alice".into(),
+            ..Default::default()
+        };
+        let n = parse_mod_source_with(
+            "import { username } from \"herdr\";\n\
+             import { text } from \"ratatui-shell\";\n\
+             export default () => text(username());",
+            &data,
+        )
+        .unwrap();
+        assert_eq!(n.text.as_deref(), Some("alice"));
+        let n = parse_mod_source_with(
+            "import { username } from \"herdr\";\n\
+             import { text } from \"ratatui-shell\";\n\
+             export default () => text('[' + username() + ']');",
+            &HerdrData::default(),
+        )
+        .unwrap();
+        assert_eq!(n.text.as_deref(), Some("[]"));
+    }
+
+    #[cfg(feature = "quickjs")]
+    #[test]
     fn imports_herdr_and_ratatui_shell() {
         use crate::HerdrEntry;
         let data = HerdrData {
@@ -7704,7 +7740,7 @@ export default class M extends View {
         .unwrap();
         assert_eq!(
             n.text.as_deref(),
-            Some("rtui v1 rows=9 kinds=15 rtuiOnly=31 computed-by-verify")
+            Some("rtui v1 rows=9 kinds=15 rtuiOnly=32 computed-by-verify")
         );
     }
 
