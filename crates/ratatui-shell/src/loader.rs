@@ -870,8 +870,13 @@ if (typeof globalThis.localStorage === "undefined") {
   // action}] + edges [{from, to, label}], painted by the
   // host as terminal cells (layered boxes, orthogonal
   // edges, click rects, viewport follows selection; wide
-  // layers pan). No graphics protocol needed. The same
-  // node data rides the panel wire for other frontends.
+  // layers pan). Host mouse pan (refs #774): drag pans,
+  // wheel / Shift+wheel scroll, double-click empty
+  // resets to the selection. Any node may also name
+  // {wheel_up, wheel_down} mod actions for wheel notches
+  // over its area (refs #774). No graphics protocol
+  // needed. The same node data rides the panel wire for
+  // other frontends.
   globalThis.flowchart = (nodes, edges, o = {}) => {
     const { ascii, ...rest } = o || {};
     return fluent({ type: "flowchart",

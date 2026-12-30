@@ -418,11 +418,36 @@ pub struct Hitbox {
     pub action: String,
     /// Set only for image click regions.
     pub region: Option<RegionRef>,
+    /// Set only for a flowchart viewport (refs #774):
+    /// `action` is empty, the host pans/wheels from this.
+    pub flow: Option<crate::flowchart::FlowHit>,
+    /// Set only for a wheel area (refs #774): mod actions
+    /// dispatched on wheel up / down over `rect` (either
+    /// may be absent). `action` is empty.
+    pub wheel: Option<(Option<String>, Option<String>)>,
 }
 
 impl Hitbox {
     pub fn new(rect: Rect, action: String) -> Self {
-        Hitbox { rect, action, region: None }
+        Hitbox { rect, action, region: None, flow: None, wheel: None }
+    }
+    pub fn flow(rect: Rect, flow: crate::flowchart::FlowHit) -> Self {
+        Hitbox {
+            rect,
+            action: String::new(),
+            region: None,
+            flow: Some(flow),
+            wheel: None,
+        }
+    }
+    pub fn wheel(rect: Rect, up: Option<String>, down: Option<String>) -> Self {
+        Hitbox {
+            rect,
+            action: String::new(),
+            region: None,
+            flow: None,
+            wheel: Some((up, down)),
+        }
     }
     pub fn contains(&self, x: u16, y: u16) -> bool {
         x >= self.rect.x
@@ -433,17 +458,53 @@ impl Hitbox {
 }
 
 /// Map a mouse click at (`x`, `y`) to a button action, if any.
-/// Later hitboxes win, matching paint order.
+/// Later hitboxes win, matching paint order. Flowchart
+/// viewport / wheel hitboxes carry no action and never
+/// shadow a button painted under them (refs #774).
 pub fn action_at<'a>(hitboxes: &'a [Hitbox], x: u16, y: u16) -> Option<&'a str> {
-    hitboxes.iter().rev().find(|h| h.contains(x, y)).map(|h| h.action.as_str())
+    hitboxes
+        .iter()
+        .rev()
+        .find(|h| h.contains(x, y) && !h.action.is_empty())
+        .map(|h| h.action.as_str())
 }
 
 /// True when the topmost hitbox at (`x`, `y`) is an image
 /// click region (refs #573): dragging off it cancels the
 /// click, it never starts a text selection over the pixels.
 pub fn region_at(hitboxes: &[Hitbox], x: u16, y: u16) -> bool {
-    hitboxes.iter().rev().find(|h| h.contains(x, y))
+    hitboxes.iter().rev().find(|h| h.contains(x, y) && !h.action.is_empty())
         .is_some_and(|h| h.region.is_some())
+}
+
+/// Flowchart viewport hitbox at (`x`, `y`), if any
+/// (refs #774). Node click rects paint on top of it;
+/// this finds the viewport under them either way.
+pub fn flow_at<'a>(hitboxes: &'a [Hitbox], x: u16, y: u16) -> Option<&'a Hitbox> {
+    hitboxes
+        .iter()
+        .rev()
+        .find(|h| h.contains(x, y) && h.flow.is_some())
+}
+
+/// Wheel action at (`x`, `y`) for one notch: `down`
+/// picks the down action, else up. Innermost wheel area
+/// wins (later hitboxes paint on top). A flowchart
+/// viewport is checked by the host before this, so
+/// wheel over a graph pans even inside a wheel area.
+pub fn wheel_at<'a>(hitboxes: &'a [Hitbox], x: u16, y: u16, down: bool) -> Option<&'a str> {
+    hitboxes
+        .iter()
+        .rev()
+        .filter(|h| h.contains(x, y))
+        .find_map(|h| {
+            let (up, down_action) = h.wheel.as_ref()?;
+            if down {
+                down_action.as_deref()
+            } else {
+                up.as_deref()
+            }
+        })
 }
 
 /// Parse a `#rgb` / `#rrggbb` / `#rrggbbaa` color (alpha ignored).
@@ -1203,8 +1264,27 @@ pub fn render_styled_with_images(
     pane: &PaneStyle,
     images: ImageLookup,
 ) {
+    // No host pan state (snapshot/demo/tests): flowcharts
+    // follow their selection, as before refs #774.
+    let mut flows = crate::flowchart::FlowViews::default();
+    render_styled_with_images_flow(frame, area, node, hitboxes, pane, images, &mut flows);
+}
+
+/// [`render_styled_with_images`] with host-owned flowchart
+/// pan state (refs #774): drag/wheel pins survive across
+/// frames in `flows`, keyed by tree path.
+#[allow(clippy::too_many_arguments)]
+pub fn render_styled_with_images_flow(
+    frame: &mut Frame,
+    area: Rect,
+    node: &UiNode,
+    hitboxes: &mut Vec<Hitbox>,
+    pane: &PaneStyle,
+    images: ImageLookup,
+    flows: &mut crate::flowchart::FlowViews,
+) {
     let mut paints = Vec::new();
-    render_node(frame, area, node, hitboxes, pane, Flush::default(), area, Borders::NONE, 0, 1.0, &mut paints, images, &[]);
+    render_node(frame, area, node, hitboxes, pane, Flush::default(), area, Borders::NONE, 0, 1.0, &mut paints, images, &[], flows);
     merge_border_junctions(frame.buffer_mut(), area);
     paint_hovers(frame, paints);
 }
@@ -1240,6 +1320,26 @@ pub fn render_styled_in_frame_with_images(
     frame_borders: Borders,
     images: ImageLookup,
 ) {
+    let mut flows = crate::flowchart::FlowViews::default();
+    render_styled_in_frame_with_images_flow(
+        frame, inner, frame_area, node, hitboxes, pane, frame_borders, images, &mut flows,
+    );
+}
+
+/// [`render_styled_in_frame_with_images`] with host-owned
+/// flowchart pan state (refs #774).
+#[allow(clippy::too_many_arguments)]
+pub fn render_styled_in_frame_with_images_flow(
+    frame: &mut Frame,
+    inner: Rect,
+    frame_area: Rect,
+    node: &UiNode,
+    hitboxes: &mut Vec<Hitbox>,
+    pane: &PaneStyle,
+    frame_borders: Borders,
+    images: ImageLookup,
+    flows: &mut crate::flowchart::FlowViews,
+) {
     let flush = Flush {
         top: frame_borders.contains(Borders::TOP),
         bottom: frame_borders.contains(Borders::BOTTOM),
@@ -1248,7 +1348,7 @@ pub fn render_styled_in_frame_with_images(
     };
     let outer_missing = (Borders::LEFT | Borders::RIGHT) - frame_borders;
     let mut paints = Vec::new();
-    render_node(frame, inner, node, hitboxes, pane, flush, frame_area, outer_missing, 0, 1.0, &mut paints, images, &[]);
+    render_node(frame, inner, node, hitboxes, pane, flush, frame_area, outer_missing, 0, 1.0, &mut paints, images, &[], flows);
     merge_border_junctions(frame.buffer_mut(), frame_area);
     paint_hovers(frame, paints);
 }
@@ -1434,6 +1534,8 @@ fn record_image_clicks(
                 image: image.clone(),
                 region: region.clone(),
             }),
+            flow: None,
+            wheel: None,
         });
         if region.active {
             paints.push(HoverPaint {
@@ -1606,8 +1708,25 @@ fn render_node(
     paints: &mut Vec<HoverPaint>,
     images: ImageLookup,
     path: &[usize],
+    flows: &mut crate::flowchart::FlowViews,
 ) {
     let opacity = (opacity * node.opacity.unwrap_or(1.0)).clamp(0.0, 1.0);
+    // Wheel area (refs #774): a node naming wheel_up /
+    // wheel_down actions takes wheel notches over its
+    // whole area (e.g. causal-graph's step list). Pushed
+    // before children so an inner wheel area / flowchart
+    // viewport wins; click dispatch skips it (no action).
+    if area.width > 0
+        && area.height > 0
+        && (node.wheel_up.as_deref().is_some_and(|a| !a.is_empty())
+            || node.wheel_down.as_deref().is_some_and(|a| !a.is_empty()))
+    {
+        hitboxes.push(Hitbox::wheel(
+            area,
+            node.wheel_up.clone().filter(|a| !a.is_empty()),
+            node.wheel_down.clone().filter(|a| !a.is_empty()),
+        ));
+    }
     // Button state paint (refs #571): every clickable mod
     // button gets host hover/pressed by default, active is
     // mod-marked. Colour + modifier only, same cells, so
@@ -1698,8 +1817,8 @@ fn render_node(
         return;
     }
     match node.kind.as_str() {
-        "v_flex" => flex(frame, area, node, Direction::Vertical, hitboxes, pane, flush, limit, outer_missing, depth, opacity, paints, images, path),
-        "h_flex" => flex(frame, area, node, Direction::Horizontal, hitboxes, pane, flush, limit, outer_missing, depth, opacity, paints, images, path),
+        "v_flex" => flex(frame, area, node, Direction::Vertical, hitboxes, pane, flush, limit, outer_missing, depth, opacity, paints, images, path, flows),
+        "h_flex" => flex(frame, area, node, Direction::Horizontal, hitboxes, pane, flush, limit, outer_missing, depth, opacity, paints, images, path, flows),
         "div" => {
             let (inner, child_flush) = if node.title.is_some() || node.padding > 0 {
                 let bordered = is_bordered(node, pane);
@@ -1742,7 +1861,7 @@ fn render_node(
                 }
                 (area, flush)
             };
-            flex(frame, inner, node, Direction::Vertical, hitboxes, pane, child_flush, limit, outer_missing, depth, opacity, paints, images, path);
+            flex(frame, inner, node, Direction::Vertical, hitboxes, pane, child_flush, limit, outer_missing, depth, opacity, paints, images, path, flows);
         }
         "text" | "paragraph" => {
             frame.render_widget(
@@ -1954,7 +2073,7 @@ fn render_node(
                 }
                 None => area,
             };
-            crate::flowchart::render_flowchart(frame, inner, node, hitboxes, pane);
+            crate::flowchart::render_flowchart(frame, inner, node, hitboxes, pane, path, flows);
         }
         "canvas" => {
             // Shape list (see CanvasShape): captured
@@ -2158,6 +2277,7 @@ fn flex(
     paints: &mut Vec<HoverPaint>,
     images: ImageLookup,
     path: &[usize],
+    flows: &mut crate::flowchart::FlowViews,
 ) {
     if node.children.is_empty() {
         if let Some(t) = &node.text {
@@ -2291,7 +2411,7 @@ fn flex(
         chunk.height = chunk.height.min(area.y + area.height - chunk.y);
         let mut child_path = path.to_vec();
         child_path.push(i);
-        render_node(frame, chunk, child, hitboxes, pane, child_flush, limit, outer_missing, depth + 1, opacity, paints, images, &child_path);
+        render_node(frame, chunk, child, hitboxes, pane, child_flush, limit, outer_missing, depth + 1, opacity, paints, images, &child_path, flows);
     }
 }
 
