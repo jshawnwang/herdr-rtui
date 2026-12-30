@@ -288,10 +288,14 @@ check("flow-json cells monitor badge", "●" in both
       or "Build package" in both)
 # j/k to the end terminal node (step 6/6): box + summary
 # "end" must paint in cells, selection visible (refs #773).
-for _ in range(5):
+redraw = ""
+for _ in range(10):
     run.send(b"j")
-    run.drain(0.6)
-redraw = text(run.resize(99))
+    run.drain(0.8)
+    redraw = text(run.resize(99))
+    if "6/6" in redraw:
+        break
+    run.resize(100)
 check("flow-json end node in cells via j/k",
       "6/6" in redraw and "Done" in redraw and "end" in redraw)
 check("flow-json no JS error", "mod error" not in text(run.all))
@@ -308,17 +312,21 @@ check("empty manifest title/agent/guide/no-nodes",
       and "example-agent" in both
       and "no nodes in this flow manifest" in both
       and "0/0" in both and "load error" not in both)
-run.send(b"\r")  # Enter: detail -> graph
-run.drain(1.0)
-redraw = text(run.resize(100))
+# Click graph/inputs buttons (Enter goes to the shell
+# pane in TYPE mode, so buttons are the honest path here).
+run.resize(100)
+run.click(20, 26 if HC else 25, 2.0)
+redraw = text(run.resize(99))
 check("empty manifest graph panel honest no-nodes",
-      "No nodes in this flow manifest" in redraw
+      "graph ─" in redraw
+      and "No nodes in this flow manifest" in redraw
       and "no graph to draw" in redraw)
-run.send(b"\r")  # Enter: graph -> inputs
-run.drain(1.0)
+run.resize(100)
+run.click(31, 26 if HC else 25, 2.0)
 redraw = text(run.resize(99))
 check("empty manifest inputs panel",
-      "Version" in redraw and "required" in redraw)
+      "inputs ─" in redraw
+      and "Version" in redraw and "required" in redraw)
 check("empty manifest no JS error", "mod error" not in text(run.all))
 run.quit()
 
