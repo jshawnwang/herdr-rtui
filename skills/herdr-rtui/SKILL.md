@@ -205,6 +205,17 @@ Headless protocol (guide: Headless protocol)
   refused = declarative fallback + refusal shown, no
   fallback = Partial webview-only label; desktop VS
   Code GUI/Android WebView/herdr-app GUI UNVERIFIED);
+  static universal verdict (refs #772: source scan only,
+  no mod code runs, labelled static, capped Compatible
+  never Full, reasons named; picker/`--list-mods`
+  `uni:Compatible`/`uni:Partial`/`uni:—`, install review
+  + `--check` verdict/reasons, headless `mods[]`
+  `verdict {rtui,webview,universal,scope:"static",
+  reasons}`, VS Code tree description/tooltip;
+  panel.html no fallback caps webview/universal
+  Partial; broken manifest/missing entry = no verdict +
+  error named; project mods static-read before trust,
+  trust first + gates runs);
   example `mods/example-panel`,
   `vscode/examples/example-panel-html/`)
   commands + `snapshot.invalidated`/`notify`/

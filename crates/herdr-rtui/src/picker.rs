@@ -28,6 +28,12 @@ pub(crate) enum PickerRow {
 #[derive(Debug, Clone)]
 pub(crate) struct ModPicker {
     pub(crate) entries: Vec<config::ModInfo>,
+    /// Static universal verdict per entry (refs #772),
+    /// computed once at open by scanning source — no
+    /// mod code runs to verdict a mod the user has not
+    /// picked yet. Parallel to `entries`; row order is
+    /// the discovery order and never reorders.
+    pub(crate) verdicts: Vec<crate::verdict::StaticVerdict>,
     pub(crate) filter: String,
     /// Choice index: 0 is the None/close row when it is
     /// visible (filter empty or matching "none"), then the
@@ -48,8 +54,13 @@ pub(crate) struct ModPicker {
 
 impl ModPicker {
     pub(crate) fn new(entries: Vec<config::ModInfo>, current_name: &str, mod_enabled: bool) -> Self {
+        let verdicts = entries
+            .iter()
+            .map(|entry| crate::verdict::static_verdict_for_dir(&entry.dir))
+            .collect();
         let mut picker = ModPicker {
             entries,
+            verdicts,
             filter: String::new(),
             selected: 0,
             mod_enabled,
@@ -277,7 +288,9 @@ pub(crate) fn draw_picker(
                 )));
             }
             PickerRow::Entry(fi) => {
-                let entry = &picker.entries[picker.filtered()[*fi]];
+                let entry_index = picker.filtered()[*fi];
+                let entry = &picker.entries[entry_index];
+                let verdict = &picker.verdicts[entry_index];
                 let chosen = !picker.selected_is_none()
                     && *fi == picker.selected - usize::from(picker.none_visible());
                 let marker = if chosen { "▸ " } else { "  " };
@@ -306,15 +319,36 @@ pub(crate) fn draw_picker(
                 } else {
                     ""
                 };
-                let text = format!("{marker}{}{current}{place}{broken}", entry.name);
-                lines.push(Line::from(Span::styled(
-                    text,
-                    if chosen {
-                        sel_style
-                    } else {
-                        Style::default().fg(color(&cfg.palette.foreground))
-                    },
-                )));
+                // Static universal verdict (refs #772):
+                // compact, colour does the work, right
+                // after the name so a narrow frame
+                // truncates place/broken before it.
+                let verdict_color = match verdict.universal {
+                    Some(crate::verdict::Level::Compatible) => "#1a7f37",
+                    Some(crate::verdict::Level::Partial) => "#9a6200",
+                    None => cfg.palette.dim.as_str(),
+                };
+                let base_style = if chosen {
+                    sel_style
+                } else {
+                    Style::default().fg(color(&cfg.palette.foreground))
+                };
+                let verdict_style = if chosen {
+                    sel_style.fg(color(verdict_color))
+                } else {
+                    Style::default().fg(color(verdict_color))
+                };
+                lines.push(Line::from(vec![
+                    Span::styled(
+                        format!("{marker}{}{current}", entry.name),
+                        base_style,
+                    ),
+                    Span::styled(
+                        format!("  {}", verdict.compact()),
+                        verdict_style,
+                    ),
+                    Span::styled(format!("{place}{broken}"), base_style),
+                ]));
             }
         }
     }

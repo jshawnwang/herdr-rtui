@@ -184,7 +184,7 @@ herdr-app 是我們的 upstream，相容是目標，所以共享的東西標示�
 | 分享 | hc machines；invite RPC 在指南中未驗證／未送出 | `hc-share://`/`hc-share-local://` pane invite，需要 fork hc；跨機器 spawn 留在該機器（#472/#483）；layout tab 分享 Viewer，dev build（#735） |
 | 診斷 | `herdr-app check` 會跑 mod `init()` | `--debug`/`--check`/`--snapshot`/`--list-mods`、DBG overlay、`--report-issue`、`--skill` |
 | Pinned/dir/project mods | repo 內的 upstream 文件沒有對應功能（GUI 未驗證） | pinned mods（最多 4 個、badge、隱藏時仍運行，#557）；dir mods 在 cd 進去時 badge（#576）；project mods 放在 `.herdr-mods/`、有 trust prompt、`"primary": true` 選 badge（#582/#598） |
-| Headless protocol | repo 內的 upstream 文件沒有對應功能（GUI 未驗證） | `--headless` protocol v1 給其他 frontend：0600 Unix socket、JSON-lines `hello`/`snapshot`（machines/spaces/panes）+ `focus`/`ask`/`send`/`handover`/`space`/`open-terminal` commands + universal mods `mods[]` badge/state/commands + `mod` open/panel declarative tree，含 live data + background ticker + async host requests + read-only pty snapshot + backend-served panel.html escape hatch（#617/#620/#626/#673/#686/#770） |
+| Headless protocol | repo 內的 upstream 文件沒有對應功能（GUI 未驗證） | `--headless` protocol v1 給其他 frontend：0600 Unix socket、JSON-lines `hello`/`snapshot`（machines/spaces/panes）+ `focus`/`ask`/`send`/`handover`/`space`/`open-terminal` commands + universal mods `mods[]` badge/state/commands + `mod` open/panel declarative tree，含 live data + background ticker + async host requests + read-only pty snapshot + backend-served panel.html escape hatch + static universal verdict（picker/`--list-mods`/install review/`--check`/`mods[]`；不執行 mod code、上限 Compatible、reasons 具名）（#617/#620/#626/#673/#686/#770/#772） |
 | Gallery mods | herdr-app mods 是相容目標；`convert-mod` 稽核移植 | 39 個內建 mods（38 個可跑 + converter fixture），每個都在 CI snapshot，並在 `mods/README.md` 標示 herdr-app 支援（yes = 程式碼相容、GUI 未驗證；no = rtui-only） |
 
 ## Headless protocol（refs #617/#620/#626）
@@ -283,7 +283,19 @@ html fallback 到 declarative tree 並具名拒絕原因），
 extension 在 sandboxed iframe 渲染並 push snapshot 進去、
 tick 不重建；沒有 declarative fallback = Partial
 (webview-only) label（refs #770；desktop VS Code GUI /
-Android WebView / herdr-app GUI UNVERIFIED）。未知
+Android WebView / herdr-app GUI UNVERIFIED）。每個 mod 也帶
+static universal verdict（refs #772）：只 scan source、
+不執行 mod code、labelled static、上限 Compatible
+（永遠不是 Full）、reasons 具名——TUI picker 與
+`--list-mods` 顯示 `uni:Compatible`/`uni:Partial`/`uni:—`，
+`--install-mod` review（validation 執行 candidate 之前）
+與 `--check` 顯示 verdict + reasons，headless `mods[]`
+帶 `verdict {rtui,webview,universal,scope:"static",reasons}`，
+VS Code Mods tree description/tooltip 也顯示。panel.html
+無 declarative fallback 時 webview/universal 上限
+Partial；manifest 壞掉或 entry 缺失 = 無 verdict + error
+具名；project mod 在 trust 之前以 static read 計算，
+trust 排前面且仍 gate 執行。未知
 mod/command/button/input 回 error。VS Code extension 以 Mods view + panel webview 呈現；
 client 裡沒有 mod 邏輯。試 `mods/example-panel`。回覆是 `{"type":"ok","verb":...}` 或指名的
 `{"type":"error",...}`；未知欄位會被忽略，未知 verb 回

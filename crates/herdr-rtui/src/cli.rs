@@ -1184,9 +1184,15 @@ pub(crate) fn list_mods_cmd(args: &Args) -> Result<(), String> {
             group.len()
         ));
         for m in group {
+            // Static universal verdict (refs #772) on
+            // the line; reasons ride --check / install
+            // review / headless, not every list row.
+            let verdict =
+                crate::verdict::static_verdict_for_dir(&m.dir);
             out.push_str(&format!(
-                "  {} entry={} dir={}{}{}{}\n",
+                "  {} {} entry={} dir={}{}{}{}\n",
                 m.name,
+                verdict.compact(),
                 m.main
                     .as_ref()
                     .and_then(|p| p.file_name())
@@ -1694,6 +1700,21 @@ pub(crate) fn check(args: &Args) -> Result<(), String> {
     );
     if watcher.timer_count() > 0 {
         let _ = writeln!(out, "mod timers: not waited on in --check (first render only)");
+    }
+    // Static universal verdict of the resolved mod
+    // (refs #772): source scan only, reasons named.
+    // The embedded default verdicts from its embedded
+    // source text, labelled by the mod: line above.
+    let verdict = match args.mod_source() {
+        ModSource::File(path) => {
+            crate::verdict::static_verdict_for_entry(&path)
+        }
+        ModSource::Embedded => {
+            crate::verdict::static_verdict_for_source(EMBEDDED_EXAMPLE_MOD)
+        }
+    };
+    for line in verdict.report_lines() {
+        let _ = writeln!(out, "mod {line}");
     }
     let _ = writeln!(out,
         "{}",
