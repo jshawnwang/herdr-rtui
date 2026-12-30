@@ -6,7 +6,10 @@ Subcommands:
                                             (pinned commit, exports,
                                             members, shipped-mod usage)
   generate                                  write docs/mod-compat.md +
-                                            docs/mod-compat.zh-TW.md
+                                            docs/mod-compat.zh-TW.md +
+                                            crates/herdr-rtui/src/
+                                            verdict_tables.rs (static
+                                            verdict registry, refs #772)
   check                                     CI gate: every upstream
                                             export/member classified,
                                             docs fresh, loader bindings
@@ -717,6 +720,9 @@ def cmd_generate(_args):
     with open(DTS_PATH, "w") as f:
         f.write(render_dts(up, cls, rows))
     print("wrote compat/herdr.d.ts")
+    with open(VERDICT_TABLES_RS, "w") as f:
+        f.write(render_verdict_tables(cls, load_vocab()))
+    print("wrote crates/herdr-rtui/src/verdict_tables.rs")
     return 0
 
 def cmd_check(_args):
@@ -757,6 +763,14 @@ def cmd_check(_args):
     if have_dts != render_dts(up, cls, rows):
         errors.append("compat/herdr.d.ts stale; run "
                       "scripts/mod-compat.py generate")
+    # static verdict registry tables (refs #772): generated
+    # from classification + vocabulary; drift fails here so
+    # the binary never verdicts against a stale registry.
+    have_tables = open(VERDICT_TABLES_RS).read() \
+        if os.path.exists(VERDICT_TABLES_RS) else ""
+    if have_tables != render_verdict_tables(cls, load_vocab()):
+        errors.append("crates/herdr-rtui/src/verdict_tables.rs "
+                      "stale; run scripts/mod-compat.py generate")
     # convert-mod table must resolve against the registry (refs #692)
     convert_src = open(os.path.join(
         ROOT, "crates/convert-mod/src/main.rs")).read()
@@ -1097,6 +1111,64 @@ BUILDER_KINDS = {
     "canvas": "canvas", "flowchart": "flowchart",
     "pty_pane": "pty_pane", "Input": "input",
 }
+
+VERDICT_TABLES_RS = os.path.join(
+    ROOT, "crates/herdr-rtui/src/verdict_tables.rs")
+
+def render_verdict_tables(cls, vocab):
+    """Generated Rust registry for the static verdict engine
+    (refs #772): herdr.* API classes (classification exports
+    + rtui_only, same lookup as api_class), declarative node
+    surface classes (vocabulary), and builder-name -> kind.
+    `generate` writes it; `check` fails on drift, so the
+    binary can never verdict against a stale registry."""
+    apis = {}
+    for key, entry in cls["exports"].items():
+        if key.startswith("herdr."):
+            apis[key[len("herdr."):]] = entry["class"]
+    for name in cls.get("rtui_only", {}):
+        apis[name] = "rtui-only"
+    lines = [
+        "//! Generated registry tables for the static universal",
+        "//! verdict engine (refs #772). Do not hand-edit:",
+        "//! `python3 scripts/mod-compat.py generate` rewrites",
+        "//! this file from compat/classification.json +",
+        "//! compat/vocabulary.json, and `check` fails on drift.",
+        "//!",
+        "//! Principle: Honesty (primary), Mods fit the layout (secondary).",
+        "//! Class: just-us.",
+        "//! Boundary: data tables only; verdict rules live in verdict.rs.",
+        "//! Stock upstream: no equivalent in in-repo upstream docs (GUI UNVERIFIED).",
+        "",
+        "/// herdr.* name -> registry class (same / approximated /",
+        "/// unsupported / untested / rtui-only).",
+        "pub(crate) const API_CLASSES: &[(&str, &str)] = &[",
+    ]
+    for name in sorted(apis):
+        lines.append(f'    ("{name}", "{apis[name]}"),')
+    lines += [
+        "];",
+        "",
+        "/// Declarative node kind -> (rtui, webview, universal)",
+        "/// surface classes from compat/vocabulary.json.",
+        "pub(crate) const NODE_SURFACES: &[(&str, &str, &str, &str)] = &[",
+    ]
+    for node in sorted(vocab["nodes"], key=lambda n: n["kind"]):
+        s = node["surfaces"]
+        lines.append(
+            f'    ("{node["kind"]}", "{s["rtui"]}", '
+            f'"{s["webview"]}", "{s["universal"]}"),')
+    lines += [
+        "];",
+        "",
+        "/// Static builder identifier -> UiNode kind (mirrors",
+        "/// BUILDER_KINDS in scripts/mod-compat.py).",
+        "pub(crate) const BUILDER_KINDS: &[(&str, &str)] = &[",
+    ]
+    for name in sorted(BUILDER_KINDS):
+        lines.append(f'    ("{name}", "{BUILDER_KINDS[name]}"),')
+    lines += ["];", ""]
+    return "\n".join(lines)
 
 def corpus_mods():
     """Shipped corpus: mods/<name>/ with a mod.js/main.js entry
@@ -1449,6 +1521,43 @@ def trace_section(lang):
          "recorded, never fired. `compat/trace-baseline.json` is the "
          "committed baseline; corpus source, verdict or dynamic trace "
          "drift fails the gate."),
+        "",
+        ("Static verdict（refs #772）：binary 內建同一套 static scan + "
+         "規則（registry/vocabulary 由本 script generate 成 Rust "
+         "tables，drift gate 失敗），不執行 mod code，labelled static、"
+         "上限 Compatible、永遠不是 Full，reasons 逐項命名；"
+         "panel.html 無 declarative fallback 時 webview/universal "
+         "上限 Partial（webview-only）；manifest 壞掉或 entry 缺失 = "
+         "無 verdict + error 命名。顯示位置：TUI picker 的 "
+         "`uni:Compatible`/`uni:Partial`/`uni:—`、`--list-mods`、"
+         "`--install-mod` review（validation 執行 candidate 之前）、"
+         "`--check`（resolved mod + reasons）、headless `mods[]` 的 "
+         "`verdict {rtui,webview,universal,scope:\"static\",reasons}`、"
+         "VS Code Mods tree description/tooltip。Project mod 在 trust "
+         "之前也以 static read 計算，trust 仍排前面且 gate 執行。"
+         "Corpus gate：shipped mods 的 static verdict 對照本 baseline，"
+         "差異只准 named dynamic reasons（trace Full vs static cap、"
+         "panel error、no wire rows、unsupported wire nodes）。"
+         if zh else
+         "Static verdict (refs #772): the binary carries the same "
+         "static scan + rules (registry/vocabulary generated into "
+         "Rust tables by this script, drift fails the gate), runs "
+         "no mod code, is labelled static, capped at Compatible, "
+         "never Full, with reasons named; panel.html without a "
+         "declarative fallback caps webview/universal Partial "
+         "(webview-only); a broken manifest or missing entry is "
+         "no verdict plus the error named. Shown in the TUI picker "
+         "(`uni:Compatible`/`uni:Partial`/`uni:—`), `--list-mods`, "
+         "the `--install-mod` review (before validation executes "
+         "the candidate), `--check` (resolved mod + reasons), "
+         "headless `mods[]` as `verdict {rtui,webview,universal,"
+         "scope:\"static\",reasons}`, and the VS Code Mods tree "
+         "description/tooltip. Project mods verdict from the "
+         "static read before trust; trust stays first and gates "
+         "execution. Corpus gate: shipped mods' static verdicts "
+         "vs this baseline, differences only by named dynamic "
+         "reasons (trace Full vs static cap, panel error, no wire "
+         "rows, unsupported wire nodes)."),
         "",
         "| mod | rtui | webview | universal | wire rows | unsupported | error |",
         "|---|---|---|---|---|---|---|",
