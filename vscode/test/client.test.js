@@ -12,7 +12,7 @@ const path = require('path');
 
 const {
   HeadlessClient, defaultSocketPath, statusIconName, buildTree, blockedCount,
-  sortPanesForPick, buildSelectionPayload, buildModRows, modDescription, modRef,
+  sortPanesForPick, buildSelectionPayload, buildModRows, modDescription, modVerdictLabel, modRef,
   escapeHtml, buildPanelHtml, renderPanel,
 } = require('../extension.js');
 
@@ -583,6 +583,27 @@ test('buildModRows pinned first, modDescription badge/state/error', () => {
   assert.deepStrictEqual(modRef('clock'), { mod: 'clock' });
   assert.deepStrictEqual(buildModRows(null), []);
   assert.deepStrictEqual(buildModRows({}), []);
+  // Static verdict (refs #772): uni label on the row,
+  // after trust/dir for project mods; no verdict field
+  // (older backend) stays unlabelled, null universal is
+  // the honest no-verdict dash.
+  const verdicted = {
+    name: 'wave', label: 'Wave', source: 'project',
+    state: ['project', 'untrusted'], badge: '!',
+    trust: 'untrusted', dir: '/tmp/proj', commands: [],
+    verdict: {
+      rtui: 'Compatible', webview: 'Partial',
+      universal: 'Partial', scope: 'static',
+      reasons: ['universal: herdr.username is rtui-only'],
+    },
+    error: 'project mod not trusted yet',
+  };
+  assert.strictEqual(modVerdictLabel(verdicted), 'uni:Partial');
+  assert.strictEqual(modDescription(verdicted),
+    '! · project · untrusted · /tmp/proj · uni:Partial · project mod not trusted yet');
+  assert.strictEqual(modVerdictLabel({ name: 'x' }), null);
+  assert.strictEqual(
+    modVerdictLabel({ verdict: { universal: null } }), 'uni:—');
 });
 
 test('openMod sends exact mod verb shape, refreshes, errors verbatim', async () => {
