@@ -207,7 +207,7 @@ in sync when a feature ships or changes (refs #595).
 | Sharing | hc machines; invite RPC unverified/unsent in guide | `hc-share://`/`hc-share-local://` pane invite, needs fork hc; cross-machine spawn stays on that machine (#472/#483); layout tab sharing Viewer, dev builds (#735) |
 | Diagnostics | `herdr-app check` runs mod `init()` | `--debug`/`--check`/`--snapshot`/`--list-mods`, DBG overlay, `--report-issue`, `--skill` |
 | Pinned/dir/project mods | no equivalent in in-repo upstream docs (GUI UNVERIFIED) | pinned mods (up to 4, badge, hidden-running, #557); dir mods badge on cd-in (#576); project mods in `.herdr-mods/` with trust prompt, `"primary": true` chooses the badge (#582/#598) |
-| Headless protocol | no equivalent in in-repo upstream docs (GUI UNVERIFIED) | `--headless` protocol v1 for frontends: 0600 Unix socket, JSON-lines `hello`/`snapshot` (machines/spaces/panes) + `focus`/`ask`/`send`/`handover`/`space`/`open-terminal` commands + universal mods `mods[]` badge/state/commands + `mod` open/panel declarative tree with live data + background ticker + async host requests + read-only pty snapshots + backend-served panel.html escape hatch (#617/#620/#626/#673/#686/#770) |
+| Headless protocol | no equivalent in in-repo upstream docs (GUI UNVERIFIED) | `--headless` protocol v1 for frontends: 0600 Unix socket, JSON-lines `hello`/`snapshot` (machines/spaces/panes) + `focus`/`ask`/`send`/`handover`/`space`/`open-terminal` commands + universal mods `mods[]` badge/state/commands + `mod` open/panel declarative tree with live data + background ticker + async host requests + read-only pty snapshots + backend-served panel.html escape hatch + static universal verdict in picker/`--list-mods`/install review/`--check`/`mods[]` (no mod code runs, capped Compatible, reasons named) (#617/#620/#626/#673/#686/#770/#772) |
 | Gallery mods | herdr-app mods are the compat target; `convert-mod` audits porting | 39 bundled mods (38 runnable + converter fixture), each snapshotted in CI and labelled in `mods/README.md` for herdr-app support (yes = code-compatible, GUI unverified; no = rtui-only) |
 
 ## Headless protocol (refs #617/#620/#626)
@@ -313,7 +313,20 @@ the extension renders it in a sandboxed iframe and pushes
 snapshots in without rebuilding it on ticks; no declarative
 fallback = Partial (webview-only) label (refs #770;
 desktop VS Code GUI / Android WebView / herdr-app GUI
-UNVERIFIED). Unknown mod/command/button/input errors. The VS Code extension renders a
+UNVERIFIED). Every mod also carries a static universal
+verdict (refs #772): source scan only, no mod code runs,
+labelled static and capped at Compatible (never Full),
+reasons named — `uni:Compatible`/`uni:Partial`/`uni:—`
+in the TUI picker and `--list-mods`, verdict + reasons in
+the `--install-mod` review (before validation executes
+the candidate) and `--check`, `verdict
+{rtui,webview,universal,scope:"static",reasons}` in
+headless `mods[]`, and the VS Code Mods tree
+description/tooltip. panel.html without a declarative
+fallback caps webview/universal Partial; a broken
+manifest or missing entry is no verdict plus the error
+named; project mods verdict from the static read before
+trust, with trust shown first and still gating runs. Unknown mod/command/button/input errors. The VS Code extension renders a
 Mods view + panel webview; no mod logic lives in the client.
 Try `mods/example-panel`.
 Replies are `{"type":"ok","verb":...}` or a named
