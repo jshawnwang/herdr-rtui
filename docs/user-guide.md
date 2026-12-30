@@ -86,7 +86,7 @@ in sync when a feature ships or changes (refs #595).
 | Sharing | hc machines; invite RPC unverified/unsent in guide | `hc-share://`/`hc-share-local://` pane invite, needs fork hc; cross-machine spawn stays on that machine (#472/#483) — [Sharing a pane](#sharing-a-pane-refs-472); layout tab sharing Viewer, dev builds (#735) — [Sharing a tab/layout](#sharing-a-tablayout-refs-735) |
 | Diagnostics | `herdr-app check` runs mod `init()` | `--debug`/`--check`/`--snapshot`/`--list-mods`, DBG overlay, `--report-issue`, `--skill` — [Diagnostics](#diagnostics) |
 | Pinned/dir/project mods | no equivalent in in-repo upstream docs (GUI UNVERIFIED) | pinned mods (up to 4, badge, hidden-running, #557); dir mods badge on cd-in (#576); project mods in `.herdr-mods/` with trust prompt, `"primary": true` chooses the badge (#582/#598) — [Mod discovery](#mod-discovery) |
-| Headless protocol | no equivalent in in-repo upstream docs (GUI UNVERIFIED) | `--headless` protocol v1 for frontends: 0600 Unix socket, JSON-lines `hello`/`snapshot` + `focus`/`ask`/`send`/`handover`/`space`/`open-terminal` commands + universal mods `mods[]`/`mod` open/panel declarative tree with live data + background ticker + read-only pty snapshots + backend-served panel.html escape hatch (#617/#620/#626/#673/#686/#770) — [Headless protocol](#headless-protocol-refs-617) |
+| Headless protocol | no equivalent in in-repo upstream docs (GUI UNVERIFIED) | `--headless` protocol v1 for frontends: 0600 Unix socket, JSON-lines `hello`/`snapshot` + `focus`/`ask`/`send`/`handover`/`space`/`open-terminal` commands + universal mods `mods[]`/`mod` open/panel declarative tree with live data + background ticker + read-only pty snapshots + backend-served panel.html escape hatch + static universal verdict in picker/`--list-mods`/install review/`--check`/`mods[]` (no mod code runs, capped Compatible, reasons named) (#617/#620/#626/#673/#686/#770/#772) — [Headless protocol](#headless-protocol-refs-617) |
 | Gallery mods | herdr-app mods are the compat target; `convert-mod` audits porting | 39 bundled mods (38 runnable + converter fixture), each snapshotted in CI and labelled in `mods/README.md` for herdr-app support (yes = code-compatible, GUI unverified; no = rtui-only) — [Mods](#mods), [convert-mod](#convert-mod-auditing-a-herdr-app-mod) |
 
 ## Install
@@ -2272,6 +2272,33 @@ Commands (refs #626):
   declarative fallback is labelled **Partial (webview-only,
   no declarative fallback)** in the panel. Desktop VS Code
   GUI, Android WebView and herdr-app GUI are UNVERIFIED.
+- Static universal verdict (refs #772): every mod is
+  verdict by scanning its source (top-level .js, herdr.*
+  references, builder/JSON-tree node kinds, relative
+  sibling imports inside the mod tree) against the
+  compat registry/vocabulary — no mod code runs, so the
+  verdict is labelled static, capped at Compatible
+  (never Full; Full needs the exercised trace), and the
+  capping reasons are named per surface
+  (rtui/webview/universal). Approximated/untested APIs
+  cap Compatible; unknown/unsupported APIs, rtui-only
+  APIs off-rtui, unsupported nodes, and panel.html
+  without a declarative fallback (webview/universal)
+  cap Partial. A broken manifest or missing entry is
+  no verdict plus the error named. Shown as
+  `uni:Compatible`/`uni:Partial`/`uni:—` in the TUI mod
+  picker and `--list-mods`, verdict + reasons in the
+  `--install-mod` review (before validation executes
+  the candidate) and in `--check` for the resolved mod,
+  as `verdict {rtui,webview,universal,scope:"static",
+  reasons}` on headless `mods[]`, and in the VS Code
+  Mods tree description/tooltip. Project mods verdict
+  from the static read before trust; trust is shown
+  first and still gates execution. Registry tables are
+  generated (`scripts/mod-compat.py generate`); drift
+  fails `check`, and the shipped-corpus static verdicts
+  are gated against `compat/trace-baseline.json`
+  (differences only by named dynamic reasons).
 - Delivery (`ask`/`send` via hc `terminal.send`, spawn via
   `hc run`) runs on the requesting client's thread with no
   shared locks held: a slow pane can delay that client's next
