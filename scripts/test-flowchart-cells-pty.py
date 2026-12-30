@@ -18,7 +18,9 @@ j/k sync + selection stays visible, hover recolours with
 no image upload, cells|pixels toggle both ways, resize
 60/80/100 keeps the selection visible, idle CPU + output
 bytes measured in cells vs pixels, flow-JSON decision +
-monitor in cells, 40-node graph renders as cells (no
+monitor + end terminal node in cells (j/k to it), empty-
+nodes flow manifest imports (title/guide/inputs, honest
+no-nodes note, no graph), 40-node graph renders as cells (no
 64 KiB inline-SVG fallback) and scrolls by selection.
 Writes an asciinema cast of the sample run to
 /tmp/rtui-flow690-cells.cast. Exit 0 = all pass.
@@ -284,6 +286,40 @@ check("flow-json cells decision", "Checks pass?" in both
       and "◆" in both and "╔" in both)
 check("flow-json cells monitor badge", "●" in both
       or "Build package" in both)
+# j/k to the end terminal node (step 6/6): box + summary
+# "end" must paint in cells, selection visible (refs #773).
+for _ in range(5):
+    run.send(b"j")
+    run.drain(0.6)
+redraw = text(run.resize(99))
+check("flow-json end node in cells via j/k",
+      "6/6" in redraw and "Done" in redraw and "end" in redraw)
+check("flow-json no JS error", "mod error" not in text(run.all))
+run.quit()
+
+# --- empty-nodes manifest run: imports, no graph (#773) ---
+empty = (REPO / "mods/causal-graph/example-flow-empty.json").read_text()
+run = Run("emptyflow", {"causal-flow.json": empty}, real_hc=bool(HC))
+rest = text(run.wait_for("causal-graph", 20))
+redraw = text(run.resize(99))
+both = rest + redraw
+check("empty manifest title/agent/guide/no-nodes",
+      "Synthetic empty flow manifest" in both
+      and "example-agent" in both
+      and "no nodes in this flow manifest" in both
+      and "0/0" in both and "load error" not in both)
+run.send(b"\r")  # Enter: detail -> graph
+run.drain(1.0)
+redraw = text(run.resize(100))
+check("empty manifest graph panel honest no-nodes",
+      "No nodes in this flow manifest" in redraw
+      and "no graph to draw" in redraw)
+run.send(b"\r")  # Enter: graph -> inputs
+run.drain(1.0)
+redraw = text(run.resize(99))
+check("empty manifest inputs panel",
+      "Version" in redraw and "required" in redraw)
+check("empty manifest no JS error", "mod error" not in text(run.all))
 run.quit()
 
 # --- 40-node run: cells, no SVG cap fallback ---
