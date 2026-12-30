@@ -4075,7 +4075,20 @@ pub fn install_mod(
                 .map_err(|e| format!("{}: invalid mod.json: {e}", manifest.display()))?;
         }
     }
-    report(&review.report(&name, &entry_name));
+    // Static universal verdict (refs #772) rides the
+    // same pre-validation report: source scan only, no
+    // candidate code has run yet at this point.
+    let verdict = match &copy_dir {
+        Some(dir) => crate::verdict::static_verdict_for_dir(dir),
+        None => crate::verdict::static_verdict_for_entry(&entry_src),
+    };
+    let mut report_text = review.report(&name, &entry_name);
+    for line in verdict.report_lines() {
+        report_text.push('\n');
+        report_text.push_str("  ");
+        report_text.push_str(&line);
+    }
+    report(&report_text);
     if dry_run {
         // Reviewed only: no validation (which would execute
         // the entry) and nothing copied.
@@ -6137,11 +6150,16 @@ impl Config {
                 for m in &found.mods {
                     let _ = writeln!(
                         out,
-                        "  {} trust={}{}{} entry={}{}",
+                        "  {} trust={}{}{} {} entry={}{}",
                         m.display_label(),
                         m.trust.label(),
                         if m.primary { " primary" } else { "" },
                         if m.changed { " (changed since decision)" } else { "" },
+                        // Static verdict from source read
+                        // only (refs #772); trust stays
+                        // first and gates execution.
+                        crate::verdict::static_verdict_for_dir(&m.dir)
+                            .compact(),
                         m.entry
                             .as_ref()
                             .map(|p| clean_display_text(&p.display().to_string()))
