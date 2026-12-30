@@ -420,6 +420,9 @@ pub(crate) fn run_tui(mut args: Args) -> Result<(), String> {
     // at grab-time weights; release keeps the new
     // weights (layout_tabs persist on change).
     let mut split_resize_drag: Option<SplitResizeDrag> = None;
+    // Flowchart drag-pan / double-click reset for the
+    // dock mod (refs #774); overlays own theirs.
+    let mut flow_mouse = ratatui_shell::flowchart::FlowMouse::default();
     // M1 chrome clicks (refs #301) queue the same Action
     // the keyboard would dispatch; the loop feeds them
     // through the one dispatch match next iteration, so
@@ -10017,6 +10020,29 @@ report_issue_effects(&args, &snap),
                         MouseEventKind::Down(MouseButton::Left) => {
                             app.pointer =
                                 Some((mouse.column, mouse.row));
+                            // Flowchart press (refs #774):
+                            // arm drag-pan / double-click
+                            // reset. Shift is the text-
+                            // selection escape, never pan.
+                            // Focus/pressed/click handling
+                            // below is unchanged: a release
+                            // within the threshold still
+                            // clicks the node, typing is
+                            // never stolen by the pan.
+                            if mouse
+                                .modifiers
+                                .contains(KeyModifiers::SHIFT)
+                            {
+                                flow_mouse.clear();
+                            } else {
+                                flow_mouse.down(
+                                    &mut app.flow_views.borrow_mut(),
+                                    &hitboxes,
+                                    mouse.column,
+                                    mouse.row,
+                                    std::time::Instant::now(),
+                                );
+                            }
                             // Pressed feedback (refs #571):
                             // a mod button under the press
                             // paints reversed while held.
@@ -10546,7 +10572,22 @@ report_issue_effects(&args, &snap),
                             // its pressed paint (refs #571);
                             // release will not click it.
                             app.pressed_button = None;
-                            if let Some((resize, dx, dy)) = float_drag {
+                            if flow_mouse.active()
+                                && flow_mouse.drag(
+                                    &mut app.flow_views.borrow_mut(),
+                                    mouse.column,
+                                    mouse.row,
+                                )
+                            {
+                                // Panning (refs #774): no
+                                // text selection, no click
+                                // on release.
+                                selection = None;
+                                last_action = Some(
+                                    "flowchart pan \u{b7} double-click empty resets"
+                                        .into(),
+                                );
+                            } else if let Some((resize, dx, dy)) = float_drag {
                                 let frame = last_frame
                                     .as_ref()
                                     .map(|b| b.area)
@@ -10747,7 +10788,18 @@ report_issue_effects(&args, &snap),
                             }
                         }
                         MouseEventKind::Up(MouseButton::Left) => {
-                            if float_drag.take().is_some() {
+                            if flow_mouse.up(
+                                mouse.column,
+                                mouse.row,
+                                std::time::Instant::now(),
+                            ) == ratatui_shell::flowchart::FlowUp::Panned
+                            {
+                                // Drag-pan release (refs
+                                // #774): not a click, not a
+                                // text copy.
+                                selection = None;
+                                app.pressed_button = None;
+                            } else if float_drag.take().is_some() {
                                 selection = None;
                                 if let Some(float) = &app.float {
                                     let rect = float.rect;
@@ -11131,60 +11183,189 @@ report_issue_effects(&args, &snap),
                             };
                             overlays.mouse_move(mouse.column, mouse.row);
                         }
-                        // Wheel over the sidebar scrolls its
-                        // rows (refs #311/#104): 3 lines per
-                        // notch, selection/focus untouched.
+                        // Wheel routing (refs #774, #311):
+                        // overlay first (its flowchart pans,
+                        // its wheel areas dispatch, a modal
+                        // blocks underneath), then the dock
+                        // flowchart (wheel = vertical,
+                        // Shift+wheel / ScrollLeft/Right =
+                        // horizontal), then a dock wheel
+                        // area (e.g. causal-graph's step
+                        // list scrolls itself only), then
+                        // the sidebar rows (3 lines per
+                        // notch, selection/focus untouched).
                         // Pane wheel never reaches here
                         // (attach forwarding/scrollback guard
                         // above); picker/help wheel have
-                        // their own guards; a modal overlay
-                        // blocks it like paste.
+                        // their own guards. Focus/mode are
+                        // never changed by a wheel notch.
                         MouseEventKind::ScrollDown
                         | MouseEventKind::ScrollUp
-                            if overlays.top_modal().is_none() =>
-                        {
-                            let frame = last_frame
-                                .as_ref()
-                                .map(|b| b.area)
-                                .unwrap_or(ratatui::layout::Rect::new(0, 0, 100, 30));
-                            // Zoomed Sidebar fills the frame;
-                            // zoomed Pane/Mod hides the
-                            // sidebar, so no scroll there.
-                            let geo = match app.zoom {
-                                Some(FocusPane::Sidebar) => zoomed_geometry_strips(
-                                    frame,
-                                    &args.cfg,
-                                    &layout,
-                                    FocusPane::Sidebar,
-                                    strip_rows_len(&snap, &app, &args.cfg),
-                                ),
-                                // Zoomed Pane/Mod: sidebar not
-                                // on screen, wheel is the
-                                // pane's (handled above).
-                                Some(_) => {
-                                    let mut geo = pane_geometry_strips(frame, &args.cfg, &layout, strip_rows_len(&snap, &app, &args.cfg));
-                                    geo.sidebar.width = 0;
-                                    geo
-                                }
-                                None => pane_geometry(frame, &args.cfg, &layout),
+                        | MouseEventKind::ScrollLeft
+                        | MouseEventKind::ScrollRight => {
+                            let shift = mouse
+                                .modifiers
+                                .contains(KeyModifiers::SHIFT);
+                            let (dx, dy) = match mouse.kind {
+                                MouseEventKind::ScrollDown if shift => (6, 0),
+                                MouseEventKind::ScrollUp if shift => (-6, 0),
+                                MouseEventKind::ScrollDown => (0, 3),
+                                MouseEventKind::ScrollUp => (0, -3),
+                                MouseEventKind::ScrollRight => (6, 0),
+                                _ => (-6, 0),
                             };
-                            let delta = if mouse.kind
-                                == MouseEventKind::ScrollDown
-                            {
-                                3
-                            } else {
-                                -3
-                            };
-                            if sidebar_wheel(
-                                &mut app,
-                                &snap,
-                                &geo,
-                                &args.cfg,
+                            match overlays.mouse_wheel(
                                 mouse.column,
                                 mouse.row,
-                                delta,
+                                dx,
+                                dy,
                             ) {
-                                selection = None;
+                                overlay::OverlayMouse::Pass => {
+                                    if flow_mouse.wheel(
+                                        &mut app.flow_views.borrow_mut(),
+                                        &hitboxes,
+                                        mouse.column,
+                                        mouse.row,
+                                        dx,
+                                        dy,
+                                    ) {
+                                        selection = None;
+                                    } else if dy != 0
+                                        && ratatui_shell::wheel_at(
+                                            &hitboxes,
+                                            mouse.column,
+                                            mouse.row,
+                                            dy > 0,
+                                        )
+                                        .is_some()
+                                    {
+                                        let action =
+                                            ratatui_shell::wheel_at(
+                                                &hitboxes,
+                                                mouse.column,
+                                                mouse.row,
+                                                dy > 0,
+                                            )
+                                            .unwrap()
+                                            .to_string();
+                                        selection = None;
+                                        last_action =
+                                            Some(action.clone());
+                                        watcher.click(&action);
+                                        let (msg, quit) =
+                                            handle_effects!(
+                                                watcher
+                                                    .take_effects()
+                                                    .into_iter()
+                                                    .map(|e| {
+                                                        (None::<String>, e)
+                                                    })
+                                                    .collect::<Vec<_>>()
+                                            );
+                                        if quit {
+                                            break;
+                                        }
+                                        if let Some(msg) = msg {
+                                            last_action = Some(msg);
+                                        }
+                                    } else if dy != 0 {
+                                        let frame = last_frame
+                                            .as_ref()
+                                            .map(|b| b.area)
+                                            .unwrap_or(
+                                                ratatui::layout::Rect::new(
+                                                    0, 0, 100, 30,
+                                                ),
+                                            );
+                                        // Zoomed Sidebar fills
+                                        // the frame; zoomed
+                                        // Pane/Mod hides the
+                                        // sidebar, so no scroll
+                                        // there.
+                                        let geo = match app.zoom {
+                                            Some(FocusPane::Sidebar) => {
+                                                zoomed_geometry_strips(
+                                                    frame,
+                                                    &args.cfg,
+                                                    &layout,
+                                                    FocusPane::Sidebar,
+                                                    strip_rows_len(
+                                                        &snap, &app,
+                                                        &args.cfg,
+                                                    ),
+                                                )
+                                            }
+                                            Some(_) => {
+                                                let mut geo =
+                                                    pane_geometry_strips(
+                                                        frame,
+                                                        &args.cfg,
+                                                        &layout,
+                                                        strip_rows_len(
+                                                            &snap, &app,
+                                                            &args.cfg,
+                                                        ),
+                                                    );
+                                                geo.sidebar.width = 0;
+                                                geo
+                                            }
+                                            None => pane_geometry(
+                                                frame, &args.cfg, &layout,
+                                            ),
+                                        };
+                                        if sidebar_wheel(
+                                            &mut app,
+                                            &snap,
+                                            &geo,
+                                            &args.cfg,
+                                            mouse.column,
+                                            mouse.row,
+                                            dy,
+                                        ) {
+                                            selection = None;
+                                        }
+                                    }
+                                }
+                                overlay::OverlayMouse::Click { .. } => {
+                                    // Wheel-area mod action in
+                                    // an overlay (refs #774),
+                                    // stashed like a click.
+                                    selection = None;
+                                    if let Some((id, action)) =
+                                        overlays.take_pending_click()
+                                    {
+                                        last_action =
+                                            Some(action.clone());
+                                        if let Some(w) =
+                                            overlays.watcher_mut(&id)
+                                        {
+                                            w.click(&action);
+                                        }
+                                        let effects: Vec<(
+                                            Option<String>,
+                                            ratatui_shell::HostEffect,
+                                        )> = overlays
+                                            .watcher_mut(&id)
+                                            .map(|w| w.take_effects())
+                                            .unwrap_or_default()
+                                            .into_iter()
+                                            .map(|e| {
+                                                (Some(id.clone()), e)
+                                            })
+                                            .collect();
+                                        let (msg, quit) =
+                                            handle_effects!(effects);
+                                        if quit {
+                                            break;
+                                        }
+                                        if let Some(msg) = msg {
+                                            last_action = Some(msg);
+                                        }
+                                    }
+                                }
+                                _ => {
+                                    selection = None;
+                                }
                             }
                         }
                         _ => {}
