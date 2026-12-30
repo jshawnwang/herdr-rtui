@@ -29,7 +29,14 @@
 // honest alt + stepper/mermaid fallback elsewhere).
 // Flowchart nodes are clickable in both modes (cell rect
 // / image click regions, refs #573): click a node
-// selects its step; selected node is bold/ringed.
+// selects its step; selected node is bold/ringed. In
+// cells mode the host widget owns mouse pan (refs #774):
+// drag pans both axes (drag from a node pans, release
+// within 1 cell still clicks it), wheel scrolls,
+// Shift+wheel pans sideways, double-click empty graph
+// resets to the selection, and j/k resyncs after a
+// manual pan. Wheel over the step list scrolls the
+// list window only (wheel_up/wheel_down on its div).
 //
 // Keys (mod pane focused): j/k + arrows move (scroll in the
 // mermaid panel), Enter cycles detail/graph/evidence/
@@ -101,6 +108,8 @@ let graphMode = "cells"; // cells (default, #690) | pixels (#567)
 let filter = "all";     // all | bad | unknown
 let ascii = false;
 let mermaidScroll = 0; // first export line shown in mermaid panel
+let stepScroll = 0;    // first step row in the list window (#774)
+let stepFollow = -1;   // selection the window last followed
 
 function validate(g) {
   if (!g || typeof g !== "object") return "not a JSON object";
@@ -129,11 +138,12 @@ function loadFrom(path) {
     graph = null;
     loadError = String((e && e.message) || e);
   }
-  selected = 0;
+  selected = 0; stepScroll = 0; stepFollow = -1;
 }
 
 function loadSample(why) {
-  graph = SAMPLE; sourceLabel = why; loadError = ""; selected = 0;
+  graph = SAMPLE; sourceLabel = why; loadError = "";
+  selected = 0; stepScroll = 0; stepFollow = -1;
 }
 
 function loadDefault() {
@@ -202,8 +212,13 @@ action("causal_unknowns", () => { panel = "unknowns"; });
 action("causal_mermaid", () => { panel = "mermaid"; mermaidScroll = 0; });
 action("causal_filter", () => {
   filter = filter === "all" ? "bad" : filter === "bad" ? "unknown" : "all";
-  selected = 0;
+  selected = 0; stepScroll = 0; stepFollow = -1;
 });
+// Wheel over the step list (refs #774): scroll the list
+// window only — selection and graph view stay put. The
+// window follows again on the next selection change.
+action("causal_steps_down", () => { stepScroll += 3; });
+action("causal_steps_up", () => { stepScroll -= 3; });
 action("causal_reload", () => loadDefault());
 action("causal_sample", () => loadSample("synthetic sample"));
 action("causal_ascii", () => { ascii = !ascii; });
@@ -274,15 +289,30 @@ export default function render() {
   for (const name of jsonFiles)
     action("causal_load:" + name, () => loadFrom(name));
 
-  const rows = steps.map((s, i) => {
-    const node = nodes[s.ref] || {};
-    const status = stepStatus(s);
-    const label = (i === selected ? ">" : " ") + s.n + " " + icon[status] +
-      " " + (node.label || s.ref || "?") +
-      (node.summary ? " · " + node.summary : "");
-    return button(label, "causal_pick:" + i,
-      { weight: 1, active: i === selected });
-  });
+  // Step list window (refs #774): at most 8 rows, so a
+  // large flow leaves the graph its rows; wheel scrolls
+  // the window, a selection change (j/k, click) brings
+  // the selected row back into it.
+  const STEP_WINDOW = 8;
+  if (selected !== stepFollow) {
+    stepFollow = selected;
+    if (selected < stepScroll || selected >= stepScroll + STEP_WINDOW)
+      stepScroll = selected - 3;
+  }
+  stepScroll = Math.max(0,
+    Math.min(stepScroll, Math.max(0, steps.length - STEP_WINDOW)));
+  const rows = steps
+    .slice(stepScroll, stepScroll + STEP_WINDOW)
+    .map((s, k) => {
+      const i = stepScroll + k;
+      const node = nodes[s.ref] || {};
+      const status = stepStatus(s);
+      const label = (i === selected ? ">" : " ") + s.n + " " + icon[status] +
+        " " + (node.label || s.ref || "?") +
+        (node.summary ? " · " + node.summary : "");
+      return button(label, "causal_pick:" + i,
+        { weight: 1, active: i === selected });
+    });
   if (!rows.length)
     rows.push(text("(no " + filter + " steps — Esc clears filter)",
       { fg: t.muted }));
@@ -295,7 +325,7 @@ export default function render() {
       button("pixels", "causal_pixels",
         { weight: 0, active: graphMode === "pixels" }),
       text(graphMode === "cells"
-        ? " click a node · j/k · wide layers pan to selection"
+        ? " drag pan · wheel · click node · j/k"
         : " click a node · Rio/kitty pixels, fallback: alt + stepper",
         { fg: t.muted, weight: 1 }),
     ], { gap: 1 });
@@ -412,8 +442,19 @@ export default function render() {
       { fg: t.muted }),
     paragraph("j/k · Enter panel · Esc · click · prefix+]/[ bad",
       { fg: t.muted }),
-    div(rows, { title: " steps ", padding: 1,
-      weight: panel === "detail" ? 6 : 3 }),
+    div(rows, {
+      // Slice range, not visible rows: flex may clip the
+      // window in a short panel, so the title names the
+      // scroll offset, never a visible count it cannot see.
+      title: steps.length > 8
+        ? " steps" + (stepScroll ? " +" + stepScroll : "") +
+          " · wheel "
+        : " steps ",
+      padding: 1,
+      weight: panel === "detail" ? 6 : 3,
+      wheel_up: "causal_steps_up",
+      wheel_down: "causal_steps_down",
+    }),
     div(panelLines, {
       title: " " + panel + (step ? " · step " + step.n : "") + " ",
       padding: 1, weight: panel === "detail" ? 5 : 9,
