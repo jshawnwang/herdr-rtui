@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-// Import tests for mods/causal-graph/flow.js (refs #625).
+// Import tests for mods/causal-graph/flow.js (refs #625,
+// tolerant import refs #773).
 // Run: node scripts/test-causal-graph-flow.mjs
 import { readFileSync } from "node:fs";
 import { isFlowJson, parseFlow, FLOW_NOTE }
@@ -23,6 +24,12 @@ const example = JSON.parse(readFileSync(
 check("example is flow json", isFlowJson(example));
 check("causal v1 is not flow json",
   !isFlowJson({ schema: "causal-graph/v1", nodes: [], steps: [] }));
+check("causal v1 with stray flow{} is not flow json",
+  !isFlowJson({ schema: "causal-graph/v1", flow: { nodes: [] },
+    nodes: [], steps: [] }));
+check("empty-nodes manifest is flow json",
+  isFlowJson({ schema: 1, flow: { nodes: [] } }) &&
+  isFlowJson({ schema: 1, flow: {} }));
 
 const g = parseFlow(example, "example-flow.json");
 check("title/agent header", g.meta.title === "Synthetic release flow" &&
@@ -36,16 +43,21 @@ check("decision diamond", byId.checks.shape === "diamond" &&
 check("job box + monitor badge", byId.build.shape === "rect" &&
   byId.build.monitor === true && byId.build.summary.includes("monitor"));
 check("no status invented", g.nodes.every((n) => n.status === "unknown"));
+check("end terminal nodes: box + summary end",
+  byId.done.kind === "end" && byId.done.shape === "rect" &&
+  byId.done.summary === "end" && byId.stop.kind === "end" &&
+  byId.stop.summary === "end");
+check("guide shown from manifest", g.meta.guide.includes("Synthetic example"));
 check("stepper node order, unknown confidence, no evidence",
   g.steps.map((s) => s.ref).join(",") ===
-    "start,checks,build,publish,stop" &&
+    "start,checks,build,publish,stop,done" &&
   g.steps.every((s) => s.confidence === "unknown" &&
     s.evidence_ids.length === 0));
 check("honest unknowns note", g.unknowns[0].question === FLOW_NOTE);
 const edgeKey = (e) => [e.from, e.to, e.label].join("|");
 check("tolerant edges + yes/no branches",
   ["start|checks|", "checks|build|yes", "checks|stop|no",
-   "build|publish|artifact"].every((k) =>
+   "build|publish|artifact", "publish|done|"].every((k) =>
     g.edges.map(edgeKey).includes(k)),
   JSON.stringify(g.edges.map(edgeKey)));
 check("mermaid export works", mermaidExport(g).text.includes(
@@ -53,7 +65,8 @@ check("mermaid export works", mermaidExport(g).text.includes(
 const svg = flowchartSvg(g, "build", "example-flow.json");
 check("flowchart svg labels + monitor badge + regions",
   svg.svg.includes("Checks pass?") && svg.svg.includes("monitor") &&
-  svg.regions.length === 5 &&
+  svg.regions.length === 6 &&
+  svg.svg.includes("Done") && svg.svg.includes("end") &&
   svg.regions.find((r) => r.id === "build").active === true);
 
 // links/transitions + source/target + on + next + status honoured
@@ -74,6 +87,33 @@ check("links/transitions/next/on", alt.edges.map(edgeKey).sort().join(";") ===
 check("optional status honoured, rest unknown",
   alt.nodes[0].status === "ok" && alt.nodes[1].status === "unknown");
 
+// Empty-nodes manifest imports (refs #773): title/agent/
+// guide/inputs, no graph, honest note, not causal-graph/v1.
+const emptyExample = JSON.parse(readFileSync(
+  new URL("../mods/causal-graph/example-flow-empty.json", import.meta.url),
+  "utf8"));
+const empty = parseFlow(emptyExample, "example-flow-empty.json");
+check("empty manifest imports title/agent/guide/inputs",
+  empty.no_nodes === true && empty.nodes.length === 0 &&
+  empty.steps.length === 0 && empty.edges.length === 0 &&
+  empty.meta.title === "Synthetic empty flow manifest" &&
+  empty.meta.agent === "example-agent" &&
+  empty.meta.guide.includes("no graph") &&
+  empty.meta.guide.includes("Add flow.nodes") &&
+  empty.inputs.length === 1 && empty.inputs[0].required === true);
+check("empty manifest honest no-nodes note",
+  empty.unknowns[0].question.includes("no nodes") &&
+  empty.meta.verdict.includes("no nodes"));
+check("empty manifest mermaid + svg honest, no fallback chain",
+  mermaidExport(empty).fallback === false &&
+  mermaidExport(empty).text.includes("no nodes in source") &&
+  flowchartSvg(empty, null, "x.json").regions.length === 0 &&
+  flowchartSvg(empty, null, "x.json").svg.includes("no nodes"));
+const omitted = parseFlow({ schema: 1, title: "Omitted", flow: {} },
+  "omitted.json");
+check("flow{} with omitted nodes imports as empty manifest",
+  omitted.no_nodes === true && omitted.meta.title === "Omitted");
+
 // Honest errors, no partial graph
 throws("dangling edge named", () => parseFlow({
   flow: { nodes: [{ id: "a" }],
@@ -85,9 +125,9 @@ throws("dangling branch named", () => parseFlow({
 throws("unsupported edge shape named", () => parseFlow({
   flow: { nodes: [{ id: "a" }], edges: [{ a: "a" }] },
 }, "x.json"), "unsupported edge shape");
-throws("bad kind named", () => parseFlow({
+throws("bad kind named, accepted kinds listed", () => parseFlow({
   flow: { nodes: [{ id: "a", kind: "task" }] },
-}, "x.json"), "kind \"task\"");
+}, "x.json"), "kind \"task\" (want step|decision|job|end)");
 throws("bad status named", () => parseFlow({
   flow: { nodes: [{ id: "a", status: "green" }] },
 }, "x.json"), "status \"green\"");
@@ -98,9 +138,18 @@ throws("bad input type named", () => parseFlow({
 throws("duplicate node named", () => parseFlow({
   flow: { nodes: [{ id: "a" }, { id: "a" }] },
 }, "x.json"), "duplicate node id \"a\"");
-throws("empty nodes named", () => parseFlow({
-  flow: { nodes: [] },
-}, "x.json"), "flow.nodes[] missing or empty");
+throws("empty manifest dangling edge still named", () => parseFlow({
+  flow: { nodes: [], edges: [{ from: "a", to: "b" }] },
+}, "x.json"), "dangling edge from unknown node \"a\"");
+throws("empty manifest unsupported edge shape still named", () => parseFlow({
+  flow: { nodes: [], edges: [{ a: "a" }] },
+}, "x.json"), "unsupported edge shape");
+throws("nodes not array named", () => parseFlow({
+  flow: { nodes: "a" },
+}, "x.json"), "flow.nodes is not an array");
+throws("bad guide shape named", () => parseFlow({
+  guide: 42, flow: { nodes: [] },
+}, "x.json"), "guide unsupported shape 42");
 
 console.log(pass + " pass, " + fail + " fail");
 process.exit(fail ? 1 : 0);

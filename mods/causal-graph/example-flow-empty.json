@@ -1,0 +1,22 @@
+{
+    "agent": "example-agent",
+    "flow": {
+        "edges": [],
+        "nodes": []
+    },
+    "guide": [
+        "Synthetic empty manifest: title, agent, guide and inputs import with no graph.",
+        "Add flow.nodes to draw a flowchart."
+    ],
+    "inputs": [
+        {
+            "id": "version",
+            "label": "Version",
+            "placeholder": "0.0.0",
+            "required": true,
+            "type": "text"
+        }
+    ],
+    "schema": 1,
+    "title": "Synthetic empty flow manifest"
+}
