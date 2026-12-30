@@ -20,8 +20,14 @@ no image upload, cells|pixels toggle both ways, resize
 bytes measured in cells vs pixels, flow-JSON decision +
 monitor in cells, 40-node graph renders as cells (no
 64 KiB inline-SVG fallback) and scrolls by selection.
-Writes an asciinema cast of the sample run to
-/tmp/rtui-flow690-cells.cast. Exit 0 = all pass.
+Mouse pan (refs #774, real-hc 30-node run): wheel +
+Shift+wheel over the graph, drag-pan both axes, click
+node still selects, double-click empty resets, j/k
+resync after manual pan, pan clamps at bounds, wheel
+over the step list scrolls the list only, idle after pan.
+Writes asciinema casts of the sample + mouse runs to
+/tmp/rtui-flow690-cells.cast and
+/tmp/rtui-flow774-mouse.cast. Exit 0 = all pass.
 """
 import fcntl, json, os, pathlib, pty, re, select, shutil
 import signal, struct, subprocess, sys, termios, time
@@ -50,6 +56,16 @@ def down(x, y):
 
 def up(x, y):
     return f"\x1b[<0;{x};{y}m".encode()
+
+
+def wheel(x, y, down=True, shift=False):
+    # SGR wheel: 64 up / 65 down, +4 = Shift modifier.
+    code = (65 if down else 64) + (4 if shift else 0)
+    return f"\x1b[<{code};{x};{y}M".encode()
+
+
+def drag_ev(x, y):
+    return f"\x1b[<32;{x};{y}M".encode()
 
 
 class Run:
@@ -131,6 +147,24 @@ class Run:
         self.send(up(x, y))
         return self.drain(wait)
 
+    def drag(self, x1, y1, x2, y2, wait=1.2):
+        self.send(move(x1, y1))
+        self.drain(0.15)
+        self.send(down(x1, y1))
+        self.drain(0.15)
+        for i in range(1, 5):
+            self.send(drag_ev(x1 + (x2 - x1) * i // 4,
+                              y1 + (y2 - y1) * i // 4))
+            self.drain(0.1)
+        self.send(up(x2, y2))
+        return self.drain(wait)
+
+    def wheel(self, x, y, notches=1, down=True, shift=False, wait=1.2):
+        for _ in range(notches):
+            self.send(wheel(x, y, down, shift))
+            self.drain(0.15)
+        return self.drain(wait)
+
     def resize(self, cols, rows=30):
         fcntl.ioctl(self.master, termios.TIOCSWINSZ,
                     struct.pack("HHHH", rows, cols, 0, 0))
@@ -175,7 +209,7 @@ check("demo labelled", "demo" in rest)
 graph = text(run.click(22, 25, 2.5))  # [ graph ] button
 check("cells default: toggle + hint",
       "[ cells ]" in graph and "[ pixels ]" in graph
-      and "wide layers pan" in graph, "")
+      and "drag pan" in graph, "")
 check("cells boxes + labels",
       "╭" in graph and "Input feed" in graph
       and "Config writer" in graph and "write" in graph)
@@ -211,12 +245,12 @@ cells_cpu, cells_bps = run.idle()
 print(f"idle cells: cpu={cells_cpu:.2f}% out={cells_bps:.0f} B/s")
 check("idle cells near-silent", cells_bps < 200, f"{cells_bps:.0f} B/s")
 # Toggle to pixels: plain PTY falls back honestly.
-pix = text(run.click(31, 10, 2.0))  # [ pixels ]
+run.click(31, 10, 2.0)  # [ pixels ]
+pix = text(run.resize(99))
 check("pixels toggle hint", "Rio/kitty pixels" in pix)
-redraw = text(run.resize(99))
+redraw = pix + text(run.resize(100))
 check("pixels fallback alt, no blank",
       "no graphics here" in redraw or KITTY in redraw)
-run.resize(100)
 pix_cpu, pix_bps = run.idle()
 print(f"idle pixels: cpu={pix_cpu:.2f}% out={pix_bps:.0f} B/s")
 # Back to cells; resize sweep keeps selection visible.
@@ -227,9 +261,9 @@ for _ in range(3):  # pixels hover render can interrupt
     # carries the full frame text.
     back += text(run.resize(99))
     back += text(run.resize(100))
-    if "wide layers pan" in back:
+    if "drag pan" in back:
         break
-check("cells toggle back", "wide layers pan" in back)
+check("cells toggle back", "drag pan" in back)
 for cols, rows in ((80, 30), (60, 24), (100, 30)):
     out = text(run.resize(cols, rows))
     out += text(run.resize(cols - 1, rows))
@@ -303,7 +337,10 @@ big = {
 run = Run("big", {"causal-graph.json": json.dumps(big)}, real_hc=bool(HC))
 run.wait_for("causal-graph", 20)
 graph = text(run.click(20, 26 if HC else 25, 2.5))
-check("40-node cells render", "Step 0" in graph and "╭" in graph)
+graph += text(run.resize(99))
+run.resize(100)
+check("40-node cells render", "Step 0" in graph and "╭" in graph,
+      graph[-400:])
 check("40-node no svg fallback text",
       "no graphics here" not in graph and KITTY not in graph)
 redraw = ""
@@ -319,6 +356,128 @@ check("40-node scroll follows selection 16/40",
       "16/40" in redraw and "Step 15" in redraw)
 check("big no JS error", "mod error" not in text(run.all))
 run.quit()
+
+
+# --- mouse pan run (refs #774): 30-node wide+tall graph ---
+# Real hc only: demo terminals do not load the workdir
+# fixture, so without hc this run is skipped + labelled.
+if HC:
+    mouse_graph = {
+        "schema": "causal-graph/v1",
+        "meta": {"title": "big synthetic mouse"},
+        "nodes": [{"id": f"n{i}", "label": f"Step {i}",
+                   "status": "ok", "summary": f"s{i}"}
+                  for i in range(30)],
+        "edges": [{"from": f"n{i}", "to": f"n{i + 5}",
+                   "label": "then"} for i in range(25)],
+        "steps": [{"n": i + 1, "ref": f"n{i}",
+                   "confidence": "verified", "evidence_ids": [],
+                   "claim": f"step {i}"} for i in range(30)],
+        "evidence": [], "unknowns": [],
+    }
+    run = Run("mouse", {"causal-graph.json": json.dumps(mouse_graph)},
+              real_hc=True)
+    run.wait_for("causal-graph", 20)
+    run.click(20, 26, 2.5)  # [ graph ] button
+    redraw = text(run.resize(99))
+    run.resize(100)
+    check("mouse graph + grab hint + step window",
+          "Step 0" in redraw and "Step 5" in redraw
+          and "drag pan" in redraw and "steps" in redraw
+          and "wheel" in redraw and "1/30" in redraw)
+    # Wheel over the step list scrolls the list only:
+    # first row Step 0 -> Step 3, selection + graph stay.
+    run.wheel(30, 8, notches=1)
+    redraw = text(run.resize(99))
+    run.resize(100)
+    check("wheel step list only",
+          "4 \u2713 Step 3" in redraw and "1/30" in redraw
+          and "Step 5" in redraw)
+    run.wheel(30, 8, notches=1, down=False)
+    redraw = text(run.resize(99))
+    run.resize(100)
+    check("wheel step list back", ">1 \u2713 Step 0" in redraw)
+    # Wheel over the graph scrolls it vertically.
+    run.wheel(60, 18, notches=3)
+    redraw = text(run.resize(99))
+    run.resize(100)
+    check("wheel graph down", "Step 10" in redraw
+          and "Step 0" not in redraw.split("graph \u00b7")[-1])
+    # Shift+wheel pans sideways: last column comes in.
+    run.wheel(60, 18, notches=2, shift=True)
+    redraw = text(run.resize(99))
+    run.resize(100)
+    check("shift+wheel graph sideways", "Step 14" in redraw, redraw[-300:])
+    # Drag empty graph pans both axes back.
+    run.drag(30, 20, 50, 24)
+    redraw = text(run.resize(99))
+    run.resize(100)
+    check("drag-pan both axes", "Step 5" in redraw
+          and "Step 9" not in redraw)
+    # Click a visible node still selects its step.
+    run.click(45, 15, 2.0)  # Step 6 box
+    redraw = text(run.resize(99))
+    run.resize(100)
+    check("click node selects after pan",
+          "causal_node:n6" in redraw and "7/30" in redraw
+          and "Step 5" in redraw)
+    # Double-click empty graph resets to the selection.
+    for _ in range(2):
+        run.send(down(19, 18))
+        run.drain(0.1)
+        run.send(up(19, 18))
+        run.drain(0.1)
+    run.drain(1.2)
+    redraw = text(run.resize(99))
+    run.resize(100)
+    # Reset follows Step 6: Step 0's summary (s0) is back
+    # in the graph (its label row is clipped by follow).
+    check("double-click empty resets",
+          "7/30" in redraw and "s0" in redraw
+          and "Step 5" in redraw, redraw[-400:])
+    # Pan clamps at the bottom bound, never blank.
+    run.wheel(60, 18, notches=10)
+    redraw = text(run.resize(99))
+    run.resize(100)
+    check("wheel clamp bottom", "Step 27" in redraw
+          and "Step 25" in redraw, redraw[-400:])
+    run.wheel(60, 18, notches=5)
+    redraw = text(run.resize(99))
+    run.resize(100)
+    check("wheel past bound stays", "Step 27" in redraw)
+    # j after manual pan resyncs to the selection.
+    run.send(b"j")
+    run.drain(1.0)
+    redraw = text(run.resize(99))
+    run.resize(100)
+    check("j resyncs after pan",
+          "8/30" in redraw and "Step 7" in redraw
+          and "Step 27" not in redraw, redraw[-400:])
+    for cols, rows in ((60, 24), (80, 30), (100, 30)):
+        out = text(run.resize(cols, rows))
+        out += text(run.resize(cols - 1, rows))
+        out += text(run.resize(cols, rows))
+        check(f"mouse resize {cols} alive + selection",
+              run.proc.poll() is None
+              and (cols == 60 or "8/30" in out), out[-300:])
+    run.wheel(60, 18, notches=2)
+    pan_cpu, pan_bps = run.idle()
+    print(f"idle after pan: cpu={pan_cpu:.2f}% out={pan_bps:.0f} B/s")
+    check("idle after pan near-silent", pan_bps < 200,
+          f"{pan_bps:.0f} B/s")
+    check("mouse no JS error", "mod error" not in text(run.all))
+    cast = pathlib.Path("/tmp/rtui-flow774-mouse.cast")
+    with open(cast, "w") as f:
+        f.write(json.dumps({"version": 2, "width": 100,
+                            "height": 30,
+                            "title": "flowchart mouse pan (refs #774)"})
+                + "\n")
+        for e in run.events:
+            f.write(json.dumps(e) + "\n")
+    print(f"cast: {cast}")
+    check("mouse quit exits 0", run.quit() == 0)
+else:
+    print("SKIP mouse pan run (no hc binary given)")
 
 print("FAILURES:", FAIL if FAIL else "none")
 sys.exit(1 if FAIL else 0)
