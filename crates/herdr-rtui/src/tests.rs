@@ -11349,6 +11349,102 @@ titles.contains(&"Prefix: Ctrl+A COMMAND, then"),
     }
 
     #[test]
+    fn picker_rows_show_static_verdict_60_80_100_772() {
+        // Refs #772: compact uni verdict on the row,
+        // colour-coded, visible (not truncated) at
+        // 60/80/100, discovery order unchanged.
+        let root = std::env::temp_dir().join(format!(
+            "herdr-rtui-picker-verdict-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let fixture = |name: &str, files: &[(&str, &str)]| {
+            let dir = root.join("mods").join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            for (file, text) in files {
+                std::fs::write(dir.join(file), text).unwrap();
+            }
+            config::ModInfo {
+                name: name.into(),
+                source: config::ModSourceKind::Bundled,
+                dir: dir.clone(),
+                main: Some(dir.join("mod.js")),
+                ..Default::default()
+            }
+        };
+        let entries = vec![
+            fixture(
+                "decl-mod",
+                &[("mod.js", "export default text(\"hi\");")],
+            ),
+            fixture(
+                "rtui-only-mod",
+                &[(
+                    "mod.js",
+                    "import { username } from \"herdr\";\
+                     export default text(username());",
+                )],
+            ),
+            fixture(
+                "broken-mod",
+                &[
+                    ("mod.js", "export default text(\"hi\");"),
+                    ("mod.json", "{nope"),
+                ],
+            ),
+        ];
+        let picker = ModPicker::new(entries, "decl-mod", true);
+        assert_eq!(
+            picker
+                .entries
+                .iter()
+                .map(|e| e.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["decl-mod", "rtui-only-mod", "broken-mod"],
+            "rows never reorder"
+        );
+        let cfg = config::Config::default();
+        for width in [60u16, 80, 100] {
+            let mut term = Terminal::new(
+                ratatui::backend::TestBackend::new(width, 24),
+            )
+            .unwrap();
+            term.draw(|f| {
+                crate::picker::draw_picker(
+                    f,
+                    &cfg,
+                    &picker,
+                    "decl-mod",
+                    &[],
+                )
+            })
+            .unwrap();
+            let buffer = term.backend().buffer().clone();
+            let mut text = String::new();
+            for y in 0..buffer.area.height {
+                for x in 0..buffer.area.width {
+                    text.push_str(buffer[(x, y)].symbol());
+                }
+                text.push('\n');
+            }
+            for want in [
+                "decl-mod",
+                "uni:Compatible",
+                "rtui-only-mod",
+                "uni:Partial",
+                "broken-mod",
+                "uni:—",
+            ] {
+                assert!(
+                    text.contains(want),
+                    "width {width} missing {want}:\n{text}"
+                );
+            }
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn picker_switch_success_and_failure_keeps_old_175() {
         // #175: switch replaces the watcher only on success;
         // a broken mod keeps the old one running (path +
