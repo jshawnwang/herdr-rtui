@@ -1,5 +1,6 @@
 {
     "agent": "example-agent",
+    "guide": "Synthetic example: copy to causal-flow.json in a workdir and open causal-graph.",
     "flow": {
         "edges": [
             {
@@ -10,6 +11,10 @@
                 "label": "artifact",
                 "source": "build",
                 "target": "publish"
+            },
+            {
+                "from": "publish",
+                "to": "done"
             }
         ],
         "nodes": [
@@ -38,8 +43,13 @@
             },
             {
                 "id": "stop",
-                "kind": "step",
+                "kind": "end",
                 "label": "Stop and report"
+            },
+            {
+                "id": "done",
+                "kind": "end",
+                "label": "Done"
             }
         ]
     },

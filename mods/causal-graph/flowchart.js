@@ -168,6 +168,19 @@ export function flowchartData(g) {
 
 export function flowchartSvg(g, selectedRef, sourceLabel) {
   const { nodes, edges, fallback } = flowchartData(g);
+  if (!nodes.length) {
+    // Empty-nodes manifest (refs #773): honest empty
+    // picture, never a layout over zero layers.
+    const title = clean((g.meta && g.meta.title) || "causal graph");
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" ` +
+      `viewBox="0 0 320 96" width="320" height="96">` +
+      `<rect width="320" height="96" fill="${BG}"/>` +
+      textEl("causal-graph - flowchart", 24, 36, 20, INK, "start") +
+      textEl("no nodes in this flow manifest", 24, 64, 15, MUTED, "start") +
+      `</svg>`;
+    return { svg, width: 320, height: 96, fallback: false,
+      title: esc(title), regions: [] };
+  }
   const byId = new Map(nodes.map((n) => [n.id, n]));
 
   // Layered layout: longest-path depth, cycles capped.
