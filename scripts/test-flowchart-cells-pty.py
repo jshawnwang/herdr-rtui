@@ -255,7 +255,7 @@ pix_cpu, pix_bps = run.idle()
 print(f"idle pixels: cpu={pix_cpu:.2f}% out={pix_bps:.0f} B/s")
 # Back to cells; resize sweep keeps selection visible.
 back = ""
-for _ in range(3):  # pixels hover render can interrupt
+for _ in range(5):  # pixels hover render can interrupt
     back += text(run.click(21, 10, 2.0))  # [ cells ]
     # Diff output may fragment the hint; a resize redraw
     # carries the full frame text.
@@ -377,10 +377,18 @@ if HC:
     }
     run = Run("mouse", {"causal-graph.json": json.dumps(mouse_graph)},
               real_hc=True)
-    run.wait_for("causal-graph", 20)
-    run.click(20, 26, 2.5)  # [ graph ] button
-    redraw = text(run.resize(99))
-    run.resize(100)
+    # Wait for the fixture itself, not just the mod name in
+    # the picker: under load the file can lag the header,
+    # and a fixed-coordinate click then lands in the picker.
+    run.wait_for("big synthetic mouse", 30)
+    run.wait_for("1/30", 10)
+    redraw = ""
+    for _ in range(3):
+        run.click(20, 26, 2.5)  # [ graph ] button
+        redraw = text(run.resize(99))
+        run.resize(100)
+        if "drag pan" in redraw:
+            break
     check("mouse graph + grab hint + step window",
           "Step 0" in redraw and "Step 5" in redraw
           and "drag pan" in redraw and "steps" in redraw
