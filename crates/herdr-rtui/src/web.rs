@@ -355,53 +355,6 @@ struct Question {
     last_try: u64,
 }
 
-/// One registered non-pane agent (refs #789): a sidechat
-/// or tool agent with no pane. Presence only — handling
-/// a space-page question stays the space master pane
-/// agent's job. `last_seen` is brain-stamped on every
-/// register/heartbeat; past `last_seen + ttl_secs` the
-/// row is stale, never rewritten to done.
-#[derive(Clone)]
-struct RegisteredAgent {
-    id: String,
-    name: String,
-    topic: String,
-    status: String,
-    space: Option<String>,
-    source: String,
-    registered_at: u64,
-    last_seen: u64,
-    ttl_secs: u64,
-    seq: u64,
-}
-
-/// One space-page question (refs #789). Handling is
-/// the space master pane agent via the existing
-/// headless ask routing; the answer comes back with
-/// `agent-answer` and lands in the page Q&A thread
-/// plus a dashboard card for the same answer.
-#[derive(Clone)]
-struct Question {
-    id: String,
-    space_slug: String,
-    space_id: String,
-    space_label: String,
-    text: String,
-    /// queued|delivered|answered|expired|failed
-    state: String,
-    reason: Option<String>,
-    asked_at: u64,
-    expires_at: u64,
-    delivered_at: Option<u64>,
-    pane: Option<String>,
-    answer: Option<String>,
-    answered_at: Option<u64>,
-    answered_by: Option<String>,
-    card_id: String,
-    seq: u64,
-    last_try: u64,
-}
-
 fn valid_id(raw: Option<&str>, what: &str) -> Result<String, String> {
     let id = raw.unwrap_or("").trim();
     if id.is_empty()
@@ -1631,91 +1584,6 @@ impl Brain {
             "type": "event", "event": "snapshot.invalidated",
         }));
         Ok(json!({"ok": true, "pane": pane, "acked": true}))
-    }
-
-    /// Wire global config defaults under per-space
-    /// overrides (refs #787); called by the daemon once
-    /// at startup from its loaded config.
-    pub fn set_space_defaults(&self, defaults: SpaceDefaults) {
-        let mut inner = self.inner.lock().unwrap();
-        inner.space_defaults = defaults;
-        inner.space_config_cache.clear();
-        inner.static_pages_cache = None;
-        inner.serial += 1;
-    }
-
-    /// Web Config Space-tab write (refs #787 slice 1):
-    /// resolve the space from the current snapshot (never
-    /// a client-supplied path), validate + write its
-    /// `.herdr/config.json` safe key (`value: None` =
-    /// Reset), clear caches so it applies live, and
-    /// return the updated editor entry.
-    pub fn space_config_write(
-        &self,
-        space_id: &str,
-        key: &str,
-        value: Option<&Value>,
-    ) -> Result<Value, String> {
-        let (dir, installed) = {
-            let inner = self.inner.lock().unwrap();
-            let space = inner
-                .snapshot
-                .get("spaces")
-                .and_then(Value::as_array)
-                .and_then(|spaces| {
-                    spaces.iter().find(|sp| {
-                        sp.get("id").and_then(Value::as_str)
-                            == Some(space_id)
-                    })
-                })
-                .ok_or_else(|| {
-                    format!("space config: unknown space {space_id}")
-                })?;
-            if space.get("machine").and_then(Value::as_str)
-                != Some("local")
-            {
-                return Err(
-                    "space config: remote spaces have no local .herdr/config.json here"
-                        .into(),
-                );
-            }
-            let dir = space
-                .get("dir")
-                .and_then(Value::as_str)
-                .filter(|d| !d.is_empty())
-                .ok_or_else(|| {
-                    "space config: space has no working dir".to_string()
-                })?
-                .to_string();
-            (dir, inner.space_defaults.installed_mods.clone())
-        };
-        let path = crate::space_config::write_key(
-            Path::new(&dir),
-            key,
-            value,
-            &installed,
-        )?;
-        let entry = {
-            let mut inner = self.inner.lock().unwrap();
-            inner.space_config_cache.remove(&dir);
-            inner.static_pages_cache = None;
-            inner.serial += 1;
-            space_configs_locked(&mut inner)
-                .into_iter()
-                .find(|e| {
-                    e.get("id").and_then(Value::as_str) == Some(space_id)
-                })
-                .unwrap_or(Value::Null)
-        };
-        self.changed.notify_all();
-        self.broadcast(json!({
-            "type": "event", "event": "snapshot.invalidated",
-        }));
-        Ok(json!({
-            "ok": true,
-            "path": path.display().to_string(),
-            "space_config": entry,
-        }))
     }
 
     /// Wire global config defaults under per-space
@@ -4158,48 +4026,6 @@ this page (the agent widget is injected there too).</p>
     )
 }
 
-/// Inject the space-agent widget script into a space
-/// page (refs #789), unless the page already loads
-/// it. Non-UTF8 pages serve untouched.
-fn inject_agent_script(bytes: &[u8]) -> Option<String> {
-    let html = std::str::from_utf8(bytes).ok()?;
-    if html.contains("/agent.js") {
-        return None;
-    }
-    let script = "<script src=\"/agent.js\" defer></script>";
-    let lower = html.to_ascii_lowercase();
-    if let Some(pos) = lower.rfind("</body>") {
-        Some(format!("{}{script}{}", &html[..pos], &html[pos..]))
-    } else {
-        Some(format!("{html}{script}"))
-    }
-}
-
-/// Generated front door for a local space with no
-/// `pages/index.html` (refs #789): the user still
-/// lands on the space agent, never a bare 404.
-fn space_front_door_html(session: &str, label: &str, slug: &str) -> String {
-    format!(
-        r#"<!doctype html><html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{label} · {session}</title>
-<style>
-body{{font-family:ui-monospace,SFMono-Regular,monospace;background:#101216;color:#d8dee9;margin:0;padding:1rem}}
-h1{{font-size:1rem}} a{{color:#7aa2f7}} .dim{{color:#8fa3bf}}
-</style></head><body>
-<p><a href="/">&larr; dashboard</a></p>
-<h1>{label}</h1>
-<p class="dim">space agent front door · /localhost/{slug}/ — ask below;
-add a <code>pages/index.html</code> in the working dir to replace
-this page (the agent widget is injected there too).</p>
-<script src="/agent.js" defer></script>
-</body></html>"#,
-        label = escape_html(label),
-        session = escape_html(session),
-        slug = escape_html(slug),
-    )
-}
-
 /// Serve a configured static_dir under /static/ (refs
 /// #782), markdown rendered like space pages (#790):
 /// the folder is explicit publish, full raw HTML.
@@ -4401,7 +4227,7 @@ fn serve_space_pages(
     }
     let Some(space) = space_entries(&snapshot, &configs)
         .into_iter()
-        .find(|e| e.slug == slug)
+        .find(|sp| sp.slug == slug)
     else {
         respond_json(
             stream,
@@ -4561,20 +4387,6 @@ fn serve_space_pages(
         return;
     }
     jailed_error(stream, "page", false);
-}
-
-fn respond_front_door(brain: &Brain, stream: &mut TcpStream, space: &SpaceEntry) {
-    respond(
-        stream,
-        "200 OK",
-        "text/html; charset=utf-8",
-        space_front_door_html(&brain.session(), &space.label, &space.slug)
-            .as_bytes(),
-        &[
-            ("Content-Security-Policy", DASHBOARD_CSP.into()),
-            ("Cache-Control", "no-store".into()),
-        ],
-    );
 }
 
 fn respond_front_door(brain: &Brain, stream: &mut TcpStream, space: &SpaceEntry) {
