@@ -43,6 +43,7 @@ pub mod flowchart;
 pub mod llm;
 pub mod worktree;
 pub mod bundle;
+pub mod http_get;
 pub mod loader;
 pub mod render;
 

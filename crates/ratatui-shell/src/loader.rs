@@ -1732,7 +1732,7 @@ globalThis.herdr = (() => {
       nodeKinds: 15,
       exports: { same: 4, approximated: 86,
                  unsupported: 73, untested: 117 },
-      rtuiOnly: 35, verdict: "computed-by-verify",
+      rtuiOnly: 36, verdict: "computed-by-verify",
     }),
     hotkey: (key, action) => {
       globalThis.__rtui_hotkey_regs.push([String(key), String(action)]);
@@ -2151,6 +2151,32 @@ globalThis.herdr = (() => {
           "herdr.webAckAction is not available in demo/snapshot/check"));
       return globalThis.__rtui_host_request("webAckAction", JSON.stringify({
         card: id,
+      }));
+    },
+    // httpGet (refs #795, rtui-only): GET-only JSON fetch
+    // for board/gitea mods. Token by env-var NAME only —
+    // the host reads it and sets Authorization itself;
+    // the value never enters JS. https anywhere, http
+    // loopback only, no redirects, 2MiB cap. Read-only
+    // by construction: no method/body/header params.
+    httpGet: (params) => {
+      const bad = (msg) => Promise.reject(new TypeError(msg));
+      if (!params || typeof params !== "object" || Array.isArray(params))
+        return bad("herdr.httpGet({url, tokenEnv?, timeoutMs?}): params object required");
+      for (const k of Object.keys(params))
+        if (!["url", "tokenEnv", "timeoutMs"].includes(k))
+          return bad("herdr.httpGet: unknown field " + JSON.stringify(k)
+            + " rejected (allowed: url, tokenEnv, timeoutMs)");
+      if (typeof params.url !== "string" || params.url.length === 0
+          || params.url.length > 2048)
+        return bad("herdr.httpGet: url must be a string up to 2048 chars");
+      if (!globalThis.__rtui_host_requests || !d.live)
+        return Promise.reject(new Error(
+          "herdr.httpGet is not available in demo/snapshot/check"));
+      return globalThis.__rtui_host_request("httpGet", JSON.stringify({
+        url: params.url,
+        tokenEnv: params.tokenEnv ?? null,
+        timeoutMs: params.timeoutMs ?? null,
       }));
     },
     // hc, two shapes. Upstream argv form hc(args[]):
@@ -2805,6 +2831,7 @@ export const exec = (...a) => h().exec(...a);
 export const webPublish = (...a) => h().webPublish(...a);
 export const webWaitAction = (...a) => h().webWaitAction(...a);
 export const webAckAction = (...a) => h().webAckAction(...a);
+export const httpGet = (...a) => h().httpGet(...a);
 export const hc = (...a) => h().hc(...a);
 export const worktree = (...a) => h().worktree(...a);
 export const llmComplete = (...a) => h().llmComplete(...a);
@@ -3984,7 +4011,7 @@ impl ModSession {
             if op != "hc" && op != "worktree" && op != "llmComplete"
                 && op != "exec" && op != "bundle"
                 && op != "webPublish" && op != "webWaitAction"
-                && op != "webAckAction"
+                && op != "webAckAction" && op != "httpGet"
             {
                 let _ = self.deliver(
                     id,
@@ -7806,7 +7833,7 @@ export default class M extends View {
         .unwrap();
         assert_eq!(
             n.text.as_deref(),
-            Some("rtui v1 rows=9 kinds=15 rtuiOnly=35 computed-by-verify")
+            Some("rtui v1 rows=9 kinds=15 rtuiOnly=36 computed-by-verify")
         );
     }
 
