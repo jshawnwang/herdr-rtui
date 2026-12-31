@@ -317,8 +317,9 @@ export default function render() {
     const outside = currentNode &&
       !items.some((it) => it.current)
       ? (currentNode.label || currentRef) : null;
-    const strip = (ascii ? "> " : "▸ ") + stripLabel(items,
-      { selected, ascii, currentOutside: outside });
+    const strip = (ascii ? "> " : "▸ ") +
+      stripLabel(items, { selected, ascii, budget: 60,
+        currentOutside: outside });
     rows = [button(strip, "causal_steps_fold",
       { weight: 0, plain: true,
         fg: currentNode && currentNode.status === "bad"
@@ -488,6 +489,18 @@ export default function render() {
       panelLines.push(paragraph("guide: " + meta.guide, { fg: t.muted }));
   }
 
+  // Folded strip / unfolded graph chips are bare rows
+  // spliced into the root flex: a titled div shrinks to
+  // its title under graph-panel overflow and the strip /
+  // selected chip row would vanish. Detail keeps the div.
+  const stepsNodes = folded || panel === "graph" ? rows
+    : [div(rows, {
+        title: " steps" + (currentNode
+          ? " · " + (ascii ? ">>" : "▶") +
+            truncCells(currentNode.label || currentRef, 16, ascii)
+          : steps.length ? " · no current marked" : "") + " ",
+        padding: 1, weight: 1,
+      })];
   const title = "causal-graph · " + (meta.title || "untitled") +
     "  " + (steps.length ? selected + 1 : 0) + "/" + steps.length +
     (unknowns.length ? "  !" + unknowns.length + " unknown" : "");
@@ -500,14 +513,7 @@ export default function render() {
       { fg: t.muted }),
     paragraph("j/k · Enter panel · Esc · click · prefix+]/[ bad",
       { fg: t.muted }),
-    div(rows, {
-      title: " steps" + (currentNode
-        ? " · " + (ascii ? ">>" : "▶") +
-          truncCells(currentNode.label || currentRef, 16, ascii)
-        : steps.length ? " · no current marked" : "") + " ",
-      padding: 1,
-      weight: folded ? 1 : panel === "graph" ? 3 : 2,
-    }),
+    ...stepsNodes,
     div(panelLines, {
       title: " " + panel + (step ? " · step " + step.n : "") + " ",
       padding: 1, weight: panel === "detail" ? 5 : 9,
