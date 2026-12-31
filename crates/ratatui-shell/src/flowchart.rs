@@ -765,10 +765,17 @@ pub(crate) fn render_flowchart(
     // Boxes.
     for (n, b) in lay.nodes.iter().zip(lay.boxes.iter()) {
         let color = status_color(&n.status);
-        let border_style = if n.selected {
+        // Current/doing (refs #778): bold status-colour
+        // border + ▶ marker; bad red wins over the white
+        // selection border (selection stays the bold
+        // label + > marker in the stepper). Selected
+        // alone keeps the white bold border.
+        let border_style = if n.selected && n.status != "bad" {
             Style::default()
                 .fg(Color::White)
                 .add_modifier(Modifier::BOLD)
+        } else if n.current || n.selected {
+            Style::default().fg(color).add_modifier(Modifier::BOLD)
         } else {
             Style::default().fg(color)
         };
@@ -817,6 +824,18 @@ pub(crate) fn render_flowchart(
         put(frame, b.x + b.w - 1, b.y, tr, border_style);
         put(frame, b.x, b.y + b.h - 1, bl, border_style);
         put(frame, b.x + b.w - 1, b.y + b.h - 1, br, border_style);
+        if n.current && b.w > 6 {
+            // Doing marker on the top border, left side
+            // (monitor badge owns the right). Ascii: '>'.
+            let mark = if ascii { '>' } else { '\u{25b6}' };
+            put(
+                frame,
+                b.x + 2,
+                b.y,
+                mark,
+                Style::default().fg(color).add_modifier(Modifier::BOLD),
+            );
+        }
         if n.monitor && b.w > 6 {
             let badge = if ascii { '*' } else { '\u{25cf}' };
             put(
@@ -838,7 +857,7 @@ pub(crate) fn render_flowchart(
             };
             let label = clean(&n.label);
             let text = fit(&format!("{icon} {label}"), inner, ascii);
-            let style = if n.selected {
+            let style = if n.selected || n.current {
                 Style::default().add_modifier(Modifier::BOLD)
             } else {
                 Style::default()
@@ -1085,6 +1104,7 @@ mod tests {
         check.decision = true;
         let mut mon = FlowNode::new("mon", "Monitored").status("info");
         mon.monitor = true;
+        mon.current = true;
         let tree = flowchart(
             vec![check, mon],
             vec![FlowEdge::new("check", "mon").label("yes")],
@@ -1093,6 +1113,7 @@ mod tests {
         assert!(text.contains('\u{2554}'), "double border:\n{text}");
         assert!(text.contains('\u{25c6}'), "decision mark:\n{text}");
         assert!(text.contains('\u{25cf}'), "monitor badge:\n{text}");
+        assert!(text.contains('\u{25b6}'), "current marker:\n{text}");
         assert!(text.contains("yes"), "edge label:\n{text}");
 
         let pane = PaneStyle {
@@ -1101,6 +1122,7 @@ mod tests {
         };
         let (text, _hb, _t) = draw(&tree, 60, 12, &pane);
         assert!(text.contains("+==="), "ascii decision:\n{text}");
+        assert!(!text.contains('\u{25b6}'), "ascii current is >:\n{text}");
         assert!(!text.contains('\u{2554}'), "no unicode in ascii:\n{text}");
 
         // Hover recolours the box under the pointer only.

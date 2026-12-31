@@ -529,7 +529,8 @@ if (typeof globalThis.localStorage === "undefined") {
       const out = { id: String(n.id ?? ""), label: String(n.label ?? n.id ?? ""),
         summary: String(n.summary ?? ""), status: String(n.status ?? ""),
         decision: !!(n.decision || n.shape === "diamond"),
-        monitor: !!n.monitor, selected: !!(n.selected || n.active) };
+        monitor: !!n.monitor, selected: !!(n.selected || n.active),
+        current: !!(n.current || n.running) };
       if (action !== undefined && action !== null && String(action))
         out.action = String(action);
       return out;
@@ -867,6 +868,7 @@ if (typeof globalThis.localStorage === "undefined") {
   // rtui extension (refs #690), NOT an upstream GPUI API:
   // declarative nodes [{id, label, summary, status:
   // ok|bad|unknown|info, decision, monitor, selected,
+  // current (doing, refs #778; running alias),
   // action}] + edges [{from, to, label}], painted by the
   // host as terminal cells (layered boxes, orthogonal
   // edges, click rects, viewport follows selection; wide
