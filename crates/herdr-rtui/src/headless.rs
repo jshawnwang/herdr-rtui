@@ -1857,6 +1857,10 @@ pub struct PanelHostCtx {
     pub worktree_root: PathBuf,
     pub llm_config_path: PathBuf,
     pub hc_binary: Option<PathBuf>,
+    /// Web publish bridge (refs #794): this daemon's
+    /// own socket + version; source stamped per mod.
+    pub web_target: Option<crate::web::DaemonTarget>,
+    pub web_version: String,
 }
 
 /// Async state owned by the panel host thread: the
@@ -2382,6 +2386,13 @@ fn panel_drain(
                 async_host.ctx.worktree_root.clone(),
                 async_host.ctx.llm_config_path.clone(),
                 async_host.ctx.hc_binary.clone(),
+                async_host.ctx.web_target.clone().map(|target| {
+                    crate::host::WebJobContext {
+                        target,
+                        version: async_host.ctx.web_version.clone(),
+                        source: format!("mod:{name}"),
+                    }
+                }),
             ) {
                 Ok(()) => panel.inflight += 1,
                 Err(done) => {
@@ -4842,7 +4853,7 @@ mod unix {
                             }))
                         }
                         "publish-card" | "publish-report"
-                        | "publish-html" => {
+                        | "publish-html" | "publish-plan" => {
                             // Source is brain-stamped from
                             // the hello frontend name; any
                             // source field in the payload is
@@ -4854,6 +4865,9 @@ mod unix {
                                 }
                                 "publish-report" => {
                                     brain.publish_report(&req, &source)
+                                }
+                                "publish-plan" => {
+                                    brain.publish_plan_items(&req, &source)
                                 }
                                 _ => brain.publish_html(&req, &source),
                             };
@@ -5052,6 +5066,13 @@ mod unix {
                 opts.hc_path.as_deref(),
                 opts.core.as_deref(),
             ),
+            web_target: Some(crate::web::DaemonTarget {
+                session: opts.session.clone(),
+                hc_socket: opts.hc_socket.clone(),
+                config_file: None,
+                headless_socket: Some(path.clone()),
+            }),
+            web_version: opts.version.clone(),
         });
         // Dashboard brain (refs #782): token file beside
         // the socket (<session>.web-token, 0600), web face
@@ -7294,6 +7315,8 @@ export default function render() {
             worktree_root: PathBuf::new(),
             llm_config_path: dir.join("no-llm-config.toml"),
             hc_binary: None,
+            web_target: None,
+            web_version: String::new(),
         });
         let out = panel.action(&entry, "run").unwrap();
         assert!(out.tree.to_string().contains("running"),
