@@ -11,15 +11,25 @@
 //! blocking accept + condvar waits, never a poll loop.
 //! Space pages (refs #784): a local space's working-dir
 //! `pages/` serves at `/localhost/<slug>/`, read-only
-//! discovery, never auto-created. Markdown (refs #790):
-//! every `pages/*.md` renders as a page (`?raw=1` is the
-//! exact file), a root `README.md` is the index fallback
-//! serving referenced files only, reports share the
-//! renderer, card bodies get inline markdown only.
+//! discovery, never auto-created. Per-space config
+//! (refs #787 slice 1): the Config section edits each
+//! space's `.herdr/config.json` safe keys (color,
+//! web.pages/pages_dir, stack_default, pinned installed
+//! mods); the daemon validates, writes the file and
+//! applies live — files stay the source of truth.
+//! discovery, never auto-created. Agent presence + ask
+//! (refs #789): non-pane agents register/heartbeat by
+//! CLI, and a space page can ask its master agent.
+//! Markdown (refs #790): every `pages/*.md` renders as
+//! a page (`?raw=1` is the exact file), a root
+//! `README.md` is the index fallback serving referenced
+//! files only, reports share the renderer, card bodies
+//! get inline markdown only. `web.pages: false` stops
+//! markdown/README serving and listing too.
 //!
 //! Principle: Honesty (primary), Agent communication (secondary), UI (secondary).
 //! Class: just-us.
-//! Boundary: loopback + token only, never LAN/public in v1; declared actions only, no generic exec, no config forms, no terminal-in-browser.
+//! Boundary: loopback + token only, never LAN/public in v1; declared actions only, no generic exec, space-config safe keys only (no env/command/code from .herdr/config.json), no terminal-in-browser.
 //! Stock upstream: no equivalent in in-repo upstream docs (herdr-app GUI UNVERIFIED); `"web": false` opts out entirely.
 
 mod markdown;
@@ -136,6 +146,35 @@ fn constant_time_eq(a: &str, b: &str) -> bool {
     diff == 0
 }
 
+/// Global config defaults under per-space overrides
+/// (refs #787): settings.json values + their source
+/// (`settings.json` | `default`) for the Config editor
+/// badges, plus installed mod names pinned_mods may
+/// name. Wired by the daemon from its config; tests and
+/// a config-less daemon keep plain defaults.
+#[derive(Clone)]
+pub struct SpaceDefaults {
+    pub stack_default: bool,
+    pub stack_source: String,
+    pub space_colors: std::collections::BTreeMap<String, String>,
+    pub pinned_mods: Vec<String>,
+    pub pinned_source: String,
+    pub installed_mods: Vec<String>,
+}
+
+impl Default for SpaceDefaults {
+    fn default() -> Self {
+        SpaceDefaults {
+            stack_default: true,
+            stack_source: "default".into(),
+            space_colors: std::collections::BTreeMap::new(),
+            pinned_mods: Vec::new(),
+            pinned_source: "default".into(),
+            installed_mods: Vec::new(),
+        }
+    }
+}
+
 /// Shared dashboard brain state, owned by the headless
 /// daemon. The refresh loop feeds it the headless
 /// snapshot; web handlers and headless verbs read/write
@@ -183,6 +222,33 @@ struct Inner {
     /// "since the daemon first saw this status", never
     /// a guessed agent start time.
     pane_status_since: HashMap<String, (String, u64)>,
+    /// Global defaults under per-space config (#787).
+    space_defaults: SpaceDefaults,
+    /// Per-space config read cache (refs #787): space
+    /// dir -> (config path, mtime, len, parsed). An
+    /// external edit changes mtime/len and applies on
+    /// the next enrichment; idle stays stat-only.
+    space_config_cache: HashMap<
+        String,
+        (
+            PathBuf,
+            Option<std::time::SystemTime>,
+            u64,
+            crate::space_config::SpaceConfig,
+        ),
+    >,
+    /// Registered non-pane agents (refs #789): presence
+    /// by CLI register + heartbeat, brain-stamped
+    /// last-seen; stale after TTL, never guessed done.
+    registered_agents: Vec<RegisteredAgent>,
+    /// Space-page questions (refs #789): queued ->
+    /// delivered -> answered, or expired named; never
+    /// fake delivered.
+    questions: Vec<Question>,
+    /// Latest hc socket from the daemon refresh loop,
+    /// for delivering a space-page question through the
+    /// same terminal.send path as headless ask (#789).
+    hc_socket: Option<PathBuf>,
     cards: Vec<Card>,
     reports: Vec<Report>,
     html_pages: Vec<HtmlPage>,
@@ -203,6 +269,10 @@ struct Card {
     /// Optional pane this card belongs to (refs #786
     /// agent detail matching); declared by publisher.
     pane: Option<String>,
+    /// Optional declared registered-agent id / space
+    /// slug this card belongs to (refs #789).
+    agent: Option<String>,
+    space: Option<String>,
     seq: u64,
     /// none|pending|delivered|acked|failed
     action_state: String,
@@ -219,6 +289,8 @@ struct Report {
     published_at: u64,
     expires_at: Option<u64>,
     pane: Option<String>,
+    agent: Option<String>,
+    space: Option<String>,
     seq: u64,
 }
 
@@ -231,7 +303,56 @@ struct HtmlPage {
     published_at: u64,
     expires_at: Option<u64>,
     pane: Option<String>,
+    agent: Option<String>,
+    space: Option<String>,
     seq: u64,
+}
+
+/// One registered non-pane agent (refs #789): a sidechat
+/// or tool agent with no pane. Presence only — handling
+/// a space-page question stays the space master pane
+/// agent's job. `last_seen` is brain-stamped on every
+/// register/heartbeat; past `last_seen + ttl_secs` the
+/// row is stale, never rewritten to done.
+#[derive(Clone)]
+struct RegisteredAgent {
+    id: String,
+    name: String,
+    topic: String,
+    status: String,
+    space: Option<String>,
+    source: String,
+    registered_at: u64,
+    last_seen: u64,
+    ttl_secs: u64,
+    seq: u64,
+}
+
+/// One space-page question (refs #789). Handling is
+/// the space master pane agent via the existing
+/// headless ask routing; the answer comes back with
+/// `agent-answer` and lands in the page Q&A thread
+/// plus a dashboard card for the same answer.
+#[derive(Clone)]
+struct Question {
+    id: String,
+    space_slug: String,
+    space_id: String,
+    space_label: String,
+    text: String,
+    /// queued|delivered|answered|expired|failed
+    state: String,
+    reason: Option<String>,
+    asked_at: u64,
+    expires_at: u64,
+    delivered_at: Option<u64>,
+    pane: Option<String>,
+    answer: Option<String>,
+    answered_at: Option<u64>,
+    answered_by: Option<String>,
+    card_id: String,
+    seq: u64,
+    last_try: u64,
 }
 
 fn valid_id(raw: Option<&str>, what: &str) -> Result<String, String> {
@@ -287,6 +408,40 @@ fn valid_pane_ref(raw: Option<&Value>) -> Result<Option<String>, String> {
             });
             pane.map(|p| Some(p.to_string()))
                 .ok_or_else(|| "pane must be 1..64 chars [A-Za-z0-9._:/-]".into())
+        }
+    }
+}
+
+/// Optional declared registered-agent id on a
+/// card/report/page (refs #789): attach key only, never
+/// proof the agent is live (stale stays honest).
+fn valid_agent_ref(raw: Option<&Value>) -> Result<Option<String>, String> {
+    match raw {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => valid_id(v.as_str(), "agent").map(Some),
+    }
+}
+
+/// Optional declared space slug (refs #789): the
+/// `/localhost/<slug>/` name, never a filesystem path.
+fn valid_space_ref(raw: Option<&Value>) -> Result<Option<String>, String> {
+    match raw {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => {
+            let slug = v.as_str().map(str::trim).filter(|s| {
+                !s.is_empty()
+                    && s.len() <= 64
+                    && s.chars().all(|c| {
+                        c.is_ascii_lowercase()
+                            || c.is_ascii_digit()
+                            || c == '-'
+                    })
+                    && !s.starts_with('-')
+                    && !s.ends_with('-')
+            });
+            slug.map(|s| Some(s.to_string())).ok_or_else(|| {
+                "space must be a slug [a-z0-9-] up to 64 chars".into()
+            })
         }
     }
 }
@@ -384,7 +539,162 @@ fn card_value(card: &Card, now: u64) -> Value {
         "action": card.action,
         "acked_by": card.acked_by,
         "pane": card.pane,
+        "agent": card.agent,
+        "space": card.space,
     })
+}
+
+fn valid_agent_status(raw: Option<&Value>) -> Result<String, String> {
+    let status = raw.and_then(Value::as_str).unwrap_or("working");
+    if matches!(status, "working" | "needs-you" | "done") {
+        Ok(status.to_string())
+    } else {
+        Err(format!(
+            "agent: status {status} invalid (working|needs-you|done)"
+        ))
+    }
+}
+
+/// Snapshot value for one registered agent (refs
+/// #789): stale is computed, status is never rewritten.
+fn registered_agent_value(agent: &RegisteredAgent, now: u64) -> Value {
+    json!({
+        "id": agent.id,
+        "name": agent.name,
+        "topic": agent.topic,
+        "status": agent.status,
+        "space": agent.space,
+        "source": agent.source,
+        "registered_at": agent.registered_at,
+        "last_seen": agent.last_seen,
+        "ttl_secs": agent.ttl_secs,
+        "stale": now > agent.last_seen.saturating_add(agent.ttl_secs),
+        "seq": agent.seq,
+    })
+}
+
+fn question_value(q: &Question) -> Value {
+    json!({
+        "id": q.id,
+        "space": q.space_slug,
+        "space_id": q.space_id,
+        "space_label": q.space_label,
+        "text": q.text,
+        "state": q.state,
+        "reason": q.reason,
+        "asked_at": q.asked_at,
+        "expires_at": q.expires_at,
+        "delivered_at": q.delivered_at,
+        "pane": q.pane,
+        "answer": q.answer,
+        "answered_at": q.answered_at,
+        "answered_by": q.answered_by,
+        "card": q.card_id,
+        "seq": q.seq,
+    })
+}
+
+/// Space master agent (refs #789): first pane in the
+/// space with a known agent kind — the same rule the
+/// headless ask verb uses without a focused pane.
+/// Returns (address, label, status, kind).
+fn master_agent(
+    snapshot: &Value,
+    space_id: &str,
+) -> Option<(String, String, String, String)> {
+    snapshot
+        .get("panes")
+        .and_then(Value::as_array)?
+        .iter()
+        .find(|p| {
+            p.get("space").and_then(Value::as_str) == Some(space_id)
+                && p.get("agent")
+                    .and_then(|a| a.get("kind"))
+                    .is_some_and(Value::is_string)
+        })
+        .map(|p| {
+            (
+                p.get("address")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                p.get("label")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                p.get("status")
+                    .and_then(Value::as_str)
+                    .unwrap_or("unknown")
+                    .to_string(),
+                p.get("agent")
+                    .and_then(|a| a.get("kind"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+            )
+        })
+}
+
+/// Upsert the dashboard card for a question (refs
+/// #789): same answer on the page thread and the
+/// dashboard. No declared actions on a Q&A card.
+fn upsert_qa_card_locked(inner: &mut Inner, q: &Question) {
+    let now = now_unix_secs();
+    let title: String = format!("Q: {}", q.text).chars().take(120).collect();
+    let (status, body) = match q.state.as_str() {
+        "answered" => (
+            "done",
+            format!("Q: {}\nA: {}", q.text, q.answer.as_deref().unwrap_or("")),
+        ),
+        "expired" | "failed" => (
+            "error",
+            format!(
+                "Q: {}\n{}: {}",
+                q.text,
+                q.state,
+                q.reason.as_deref().unwrap_or("not delivered")
+            ),
+        ),
+        _ => (
+            "working",
+            format!(
+                "Q: {}\n{}: {}",
+                q.text,
+                q.state,
+                q.reason.as_deref().unwrap_or("waiting for the space agent")
+            ),
+        ),
+    };
+    let source = format!("web:{}", inner.session);
+    if let Some(card) = inner.cards.iter_mut().find(|c| c.id == q.card_id) {
+        card.title = title;
+        card.status = status.into();
+        card.body = body;
+        card.updated_at = now;
+        card.pane = q.pane.clone();
+        card.space = Some(q.space_slug.clone());
+    } else {
+        inner.next_seq += 1;
+        let seq = inner.next_seq;
+        inner.cards.push(Card {
+            id: q.card_id.clone(),
+            title,
+            status: status.into(),
+            body,
+            actions: Vec::new(),
+            source,
+            published_at: now,
+            updated_at: now,
+            expires_at: None,
+            pane: q.pane.clone(),
+            agent: None,
+            space: Some(q.space_slug.clone()),
+            seq,
+            action_state: "none".into(),
+            action: None,
+            acked_by: None,
+        });
+    }
 }
 
 impl Brain {
@@ -428,6 +738,11 @@ impl Brain {
                 core_acks: HashMap::new(),
                 static_pages_cache: None,
                 pane_status_since: HashMap::new(),
+                space_defaults: SpaceDefaults::default(),
+                space_config_cache: HashMap::new(),
+                registered_agents: Vec::new(),
+                questions: Vec::new(),
+                hc_socket: None,
                 cards: Vec::new(),
                 reports: Vec::new(),
                 html_pages: Vec::new(),
@@ -439,6 +754,537 @@ impl Brain {
 
     pub fn set_sink(&self, sink: Arc<dyn Fn(Value) + Send + Sync>) {
         self.inner.lock().unwrap().sink = Some(sink);
+    }
+
+    /// Latest hc socket (daemon refresh loop, refs
+    /// #789): space-page question delivery reuses the
+    /// headless ask terminal.send path; None queues
+    /// honestly instead of faking delivery.
+    pub fn set_hc_socket(&self, socket: Option<PathBuf>) {
+        self.inner.lock().unwrap().hc_socket = socket;
+    }
+
+    /// Register/update a non-pane agent's presence
+    /// (refs #789). Stable id updates in place (stable
+    /// row order); last-seen is brain-stamped here,
+    /// never publisher-supplied.
+    pub fn register_agent(
+        &self,
+        req: &Value,
+        source: &str,
+    ) -> Result<Value, String> {
+        let agent = req.get("agent").unwrap_or(req);
+        let id = valid_id(agent.get("id").and_then(Value::as_str), "agent")?;
+        let name = agent
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|n| !n.is_empty() && n.chars().count() <= 64)
+            .ok_or("agent: name required, up to 64 chars")?
+            .to_string();
+        let topic = agent
+            .get("topic")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if topic.chars().count() > 160 {
+            return Err("agent: topic up to 160 chars".into());
+        }
+        let status = valid_agent_status(agent.get("status"))?;
+        let space = valid_space_ref(agent.get("space"))?;
+        let ttl_secs = match agent.get("ttl_secs") {
+            None | Some(Value::Null) => 900,
+            Some(v) => v
+                .as_u64()
+                .filter(|t| (10..=86_400).contains(t))
+                .ok_or("agent: ttl_secs must be 10..86400")?,
+        };
+        let now = now_unix_secs();
+        let value = {
+            let mut inner = self.inner.lock().unwrap();
+            if let Some(existing) =
+                inner.registered_agents.iter_mut().find(|a| a.id == id)
+            {
+                existing.name = name;
+                existing.topic = topic;
+                existing.status = status;
+                existing.space = space;
+                existing.source = source.to_string();
+                existing.last_seen = now;
+                existing.ttl_secs = ttl_secs;
+                registered_agent_value(existing, now)
+            } else {
+                if inner.registered_agents.len() >= 100 {
+                    return Err(
+                        "agent: 100 registered agents/session cap reached"
+                            .into(),
+                    );
+                }
+                inner.next_seq += 1;
+                let seq = inner.next_seq;
+                inner.registered_agents.push(RegisteredAgent {
+                    id,
+                    name,
+                    topic,
+                    status,
+                    space,
+                    source: source.to_string(),
+                    registered_at: now,
+                    last_seen: now,
+                    ttl_secs,
+                    seq,
+                });
+                registered_agent_value(
+                    inner.registered_agents.last().unwrap(),
+                    now,
+                )
+            }
+        };
+        self.bump();
+        Ok(json!({"ok": true, "agent": value}))
+    }
+
+    /// Heartbeat a registered agent (refs #789):
+    /// stamps last-seen, optionally updates
+    /// status/topic. Unknown id is a named error —
+    /// register first, never silently created here.
+    pub fn heartbeat_agent(
+        &self,
+        req: &Value,
+        source: &str,
+    ) -> Result<Value, String> {
+        let agent = req.get("agent").unwrap_or(req);
+        let id = valid_id(agent.get("id").and_then(Value::as_str), "agent")?;
+        let status = match agent.get("status") {
+            None | Some(Value::Null) => None,
+            Some(_) => Some(valid_agent_status(agent.get("status"))?),
+        };
+        let topic = match agent.get("topic") {
+            None | Some(Value::Null) => None,
+            Some(v) => {
+                let topic = v.as_str().unwrap_or("").trim().to_string();
+                if topic.chars().count() > 160 {
+                    return Err("agent: topic up to 160 chars".into());
+                }
+                Some(topic)
+            }
+        };
+        let now = now_unix_secs();
+        let value = {
+            let mut inner = self.inner.lock().unwrap();
+            let existing = inner
+                .registered_agents
+                .iter_mut()
+                .find(|a| a.id == id)
+                .ok_or_else(|| {
+                    format!(
+                        "agent: unknown agent {id}; register first (agent-register --id {id} ...)"
+                    )
+                })?;
+            if let Some(status) = status {
+                existing.status = status;
+            }
+            if let Some(topic) = topic {
+                existing.topic = topic;
+            }
+            existing.source = source.to_string();
+            existing.last_seen = now;
+            registered_agent_value(existing, now)
+        };
+        self.bump();
+        Ok(json!({"ok": true, "agent": value}))
+    }
+
+    /// Ask the space agent from its web page (refs
+    /// #789): creates the question + dashboard card,
+    /// attempts delivery to the space master agent
+    /// through the existing ask routing, and queues
+    /// honestly (named reason + expiry) when there is
+    /// no agent or it is busy. Never fake delivered.
+    pub fn ask_space(
+        &self,
+        slug: &str,
+        text: &str,
+        actor: &str,
+    ) -> Result<Value, String> {
+        let text = text.trim();
+        if text.is_empty() {
+            return Err("ask: text required (non-empty)".into());
+        }
+        if text.len() > 4 * 1024 {
+            return Err(format!(
+                "ask: text {} bytes over 4KiB cap",
+                text.len()
+            ));
+        }
+        let now = now_unix_secs();
+        let id = {
+            let mut inner = self.inner.lock().unwrap();
+            let configs = space_configs_map_locked(&mut inner);
+            let entry = space_entries(&inner.snapshot, &configs)
+                .into_iter()
+                .find(|e| e.slug == slug)
+                .ok_or_else(|| {
+                    format!(
+                        "ask: no such space {slug:?} (local spaces \
+                         only; open from the dashboard)"
+                    )
+                })?;
+            if inner.questions.len() >= 200 {
+                return Err(
+                    "ask: 200 questions/session cap reached".into(),
+                );
+            }
+            inner.next_seq += 1;
+            let seq = inner.next_seq;
+            let id = format!("q-{seq}-{}", &random_hex(3));
+            let question = Question {
+                card_id: format!("qa-{seq}"),
+                id: id.clone(),
+                space_slug: entry.slug,
+                space_id: entry.space_id,
+                space_label: entry.label,
+                text: text.to_string(),
+                state: "queued".into(),
+                reason: Some(format!("queued by {actor}")),
+                asked_at: now,
+                expires_at: now + 600,
+                delivered_at: None,
+                pane: None,
+                answer: None,
+                answered_at: None,
+                answered_by: None,
+                seq,
+                last_try: 0,
+            };
+            upsert_qa_card_locked(&mut inner, &question);
+            inner.questions.push(question);
+            id
+        };
+        self.bump();
+        self.try_deliver_queued();
+        let inner = self.inner.lock().unwrap();
+        let q = inner
+            .questions
+            .iter()
+            .find(|q| q.id == id)
+            .ok_or("ask: question vanished")?;
+        Ok(json!({"ok": true, "question": question_value(q)}))
+    }
+
+    /// Retry queued questions (refs #789): throttled
+    /// per question, expires past the named expiry.
+    /// Called from ask/thread/snapshot/register paths
+    /// — never from set_snapshot (the refresh loop
+    /// holds the shared lock there; send is IO).
+    pub fn try_deliver_queued(&self) {
+        let now = now_unix_secs();
+        let due: Vec<String> = {
+            let mut inner = self.inner.lock().unwrap();
+            let mut changed = false;
+            for q in inner.questions.iter_mut() {
+                if q.state == "queued" && now >= q.expires_at {
+                    q.state = "expired".into();
+                    q.reason = Some(
+                        "expired before an agent could take it; \
+                         ask again"
+                            .into(),
+                    );
+                    changed = true;
+                }
+            }
+            if changed {
+                let expired: Vec<Question> = inner
+                    .questions
+                    .iter()
+                    .filter(|q| q.state == "expired")
+                    .cloned()
+                    .collect();
+                for q in &expired {
+                    upsert_qa_card_locked(&mut inner, q);
+                }
+            }
+            let due: Vec<String> = inner
+                .questions
+                .iter()
+                .filter(|q| {
+                    q.state == "queued"
+                        && now.saturating_sub(q.last_try) >= 2
+                })
+                .map(|q| q.id.clone())
+                .collect();
+            if changed {
+                drop(inner);
+                self.bump();
+            }
+            due
+        };
+        for id in due {
+            self.attempt_delivery(&id);
+        }
+    }
+
+    fn attempt_delivery(&self, id: &str) {
+        let now = now_unix_secs();
+        let (question, snapshot, hc_socket) = {
+            let mut inner = self.inner.lock().unwrap();
+            let Some(q) = inner.questions.iter_mut().find(|q| q.id == id)
+            else {
+                return;
+            };
+            if q.state != "queued" {
+                return;
+            }
+            q.last_try = now;
+            (
+                q.clone(),
+                inner.snapshot.clone(),
+                inner.hc_socket.clone(),
+            )
+        };
+        // Decide outside the lock; send is IO.
+        let master = master_agent(&snapshot, &question.space_id);
+        let (state, reason, pane) = match master {
+            None => (
+                "queued",
+                Some(format!(
+                    "no agent in {} yet",
+                    question.space_label
+                )),
+                None,
+            ),
+            Some((_, _, status, _))
+                if status == "working" || status == "blocked" =>
+            {
+                (
+                    "queued",
+                    Some(format!("agent busy ({status})")),
+                    None,
+                )
+            }
+            Some((address, _, _, _)) => match hc_socket {
+                None => (
+                    "queued",
+                    Some("hc not connected".into()),
+                    None,
+                ),
+                Some(socket) => {
+                    // Same framing family as headless ask,
+                    // plus the answer route. One line:
+                    // terminal.send submits the text.
+                    let formatted = format!(
+                        "[ask · web · {} · human] {} — \
+                         [web question {}: answer with: \
+                         herdr-rtui agent-answer {} \
+                         --text \"<answer>\"]",
+                        question.space_label,
+                        question.text.replace('\n', " "),
+                        question.id,
+                        question.id,
+                    );
+                    match crate::hc::send_line(&socket, &address, &formatted)
+                    {
+                        Ok(()) => ("delivered", None, Some(address)),
+                        Err(e) => (
+                            "queued",
+                            Some(format!("delivery failed: {e}")),
+                            None,
+                        ),
+                    }
+                }
+            },
+        };
+        let changed = {
+            let mut inner = self.inner.lock().unwrap();
+            let Some(q) = inner.questions.iter_mut().find(|q| q.id == id)
+            else {
+                return;
+            };
+            if q.state != "queued" {
+                return;
+            }
+            let changed = q.state != state
+                || q.reason != reason
+                || q.pane != pane;
+            q.state = state.into();
+            q.reason = reason;
+            if state == "delivered" {
+                q.delivered_at = Some(now);
+                q.pane = pane;
+            }
+            let q = q.clone();
+            upsert_qa_card_locked(&mut inner, &q);
+            changed
+        };
+        if changed {
+            self.bump();
+        }
+    }
+
+    /// Answer a space-page question (refs #789): one
+    /// answer wins; unknown/expired/already-answered
+    /// are named errors. The same answer lands in the
+    /// page thread and the dashboard card.
+    pub fn answer_question(
+        &self,
+        req: &Value,
+        source: &str,
+    ) -> Result<Value, String> {
+        let id = req
+            .get("question")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let text = req
+            .get("text")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if id.is_empty() {
+            return Err("agent-answer: question id required".into());
+        }
+        if text.is_empty() {
+            return Err("agent-answer: --text required (non-empty)".into());
+        }
+        if text.len() > 16 * 1024 {
+            return Err(format!(
+                "agent-answer: text {} bytes over 16KiB cap",
+                text.len()
+            ));
+        }
+        let now = now_unix_secs();
+        let value = {
+            let mut inner = self.inner.lock().unwrap();
+            let q = inner
+                .questions
+                .iter_mut()
+                .find(|q| q.id == id)
+                .ok_or_else(|| {
+                    format!("agent-answer: unknown question {id}")
+                })?;
+            if q.state == "answered" {
+                return Err(format!(
+                    "agent-answer: question {id} already answered \
+                     by {} at {}",
+                    q.answered_by.as_deref().unwrap_or("?"),
+                    q.answered_at.unwrap_or(0),
+                ));
+            }
+            if q.state == "expired" || now >= q.expires_at {
+                q.state = "expired".into();
+                return Err(format!(
+                    "agent-answer: question {id} expired; \
+                     the asker can ask again"
+                ));
+            }
+            q.state = "answered".into();
+            q.reason = None;
+            q.answer = Some(text);
+            q.answered_at = Some(now);
+            q.answered_by = Some(source.to_string());
+            let q = q.clone();
+            upsert_qa_card_locked(&mut inner, &q);
+            question_value(&q)
+        };
+        self.bump();
+        Ok(json!({"ok": true, "question": value}))
+    }
+
+    /// Q&A thread + agent availability for one space
+    /// page (refs #789). Retries queued delivery so a
+    /// page left open delivers when the agent frees.
+    pub fn space_thread(&self, slug: &str) -> Result<Value, String> {
+        self.try_deliver_queued();
+        let mut inner = self.inner.lock().unwrap();
+        let configs = space_configs_map_locked(&mut inner);
+        let entry = space_entries(&inner.snapshot, &configs)
+            .into_iter()
+            .find(|e| e.slug == slug)
+            .ok_or_else(|| {
+                format!(
+                    "thread: no such space {slug:?} (local spaces \
+                     only; open from the dashboard)"
+                )
+            })?;
+        let now = now_unix_secs();
+        let master = master_agent(&inner.snapshot, &entry.space_id);
+        let (available, status, label, pane, reason) = match &master {
+            None => (
+                false,
+                Value::Null,
+                Value::Null,
+                Value::Null,
+                json!(format!("no agent in {} yet", entry.label)),
+            ),
+            Some((address, label, status, kind)) => {
+                let busy = status == "working" || status == "blocked";
+                (
+                    !busy,
+                    json!(status),
+                    json!(format!("{kind} · {label}")),
+                    json!(address),
+                    if busy {
+                        json!(format!("agent busy ({status})"))
+                    } else {
+                        Value::Null
+                    },
+                )
+            }
+        };
+        let registered: Vec<Value> = inner
+            .registered_agents
+            .iter()
+            .filter(|a| a.space.as_deref() == Some(slug))
+            .map(|a| registered_agent_value(a, now))
+            .collect();
+        let mut questions: Vec<&Question> = inner
+            .questions
+            .iter()
+            .filter(|q| q.space_slug == slug)
+            .collect();
+        questions.sort_by_key(|q| q.seq);
+        let questions: Vec<Value> = questions
+            .iter()
+            .rev()
+            .take(50)
+            .rev()
+            .map(|q| question_value(q))
+            .collect();
+        // Declared-action cards for this space (or its
+        // master pane) render in the widget; clicking
+        // posts the existing /api/action card route.
+        let cards: Vec<Value> = inner
+            .cards
+            .iter()
+            .filter(|c| {
+                !c.actions.is_empty()
+                    && (c.space.as_deref() == Some(slug)
+                        || (master.is_some()
+                            && c.pane.as_deref()
+                                == master.as_ref().map(|m| m.0.as_str())))
+            })
+            .map(|c| card_value(c, now))
+            .collect();
+        Ok(json!({
+            "space": {
+                "slug": entry.slug,
+                "label": entry.label,
+                "href": format!("/localhost/{}/", entry.slug),
+            },
+            "agent": {
+                "available": available,
+                "status": status,
+                "label": label,
+                "pane": pane,
+                "reason": reason,
+                "registered": registered,
+            },
+            "questions": questions,
+            "cards": cards,
+        }))
     }
 
     fn broadcast(&self, event: Value) {
@@ -540,6 +1386,9 @@ impl Brain {
     }
 
     pub fn snapshot_value(&self) -> Value {
+        // Queued space questions deliver/expire even
+        // when only the dashboard is open (throttled).
+        self.try_deliver_queued();
         let mut inner = self.inner.lock().unwrap();
         enrich_locked(&mut inner)
     }
@@ -737,6 +1586,91 @@ impl Brain {
         Ok(json!({"ok": true, "pane": pane, "acked": true}))
     }
 
+    /// Wire global config defaults under per-space
+    /// overrides (refs #787); called by the daemon once
+    /// at startup from its loaded config.
+    pub fn set_space_defaults(&self, defaults: SpaceDefaults) {
+        let mut inner = self.inner.lock().unwrap();
+        inner.space_defaults = defaults;
+        inner.space_config_cache.clear();
+        inner.static_pages_cache = None;
+        inner.serial += 1;
+    }
+
+    /// Web Config Space-tab write (refs #787 slice 1):
+    /// resolve the space from the current snapshot (never
+    /// a client-supplied path), validate + write its
+    /// `.herdr/config.json` safe key (`value: None` =
+    /// Reset), clear caches so it applies live, and
+    /// return the updated editor entry.
+    pub fn space_config_write(
+        &self,
+        space_id: &str,
+        key: &str,
+        value: Option<&Value>,
+    ) -> Result<Value, String> {
+        let (dir, installed) = {
+            let inner = self.inner.lock().unwrap();
+            let space = inner
+                .snapshot
+                .get("spaces")
+                .and_then(Value::as_array)
+                .and_then(|spaces| {
+                    spaces.iter().find(|sp| {
+                        sp.get("id").and_then(Value::as_str)
+                            == Some(space_id)
+                    })
+                })
+                .ok_or_else(|| {
+                    format!("space config: unknown space {space_id}")
+                })?;
+            if space.get("machine").and_then(Value::as_str)
+                != Some("local")
+            {
+                return Err(
+                    "space config: remote spaces have no local .herdr/config.json here"
+                        .into(),
+                );
+            }
+            let dir = space
+                .get("dir")
+                .and_then(Value::as_str)
+                .filter(|d| !d.is_empty())
+                .ok_or_else(|| {
+                    "space config: space has no working dir".to_string()
+                })?
+                .to_string();
+            (dir, inner.space_defaults.installed_mods.clone())
+        };
+        let path = crate::space_config::write_key(
+            Path::new(&dir),
+            key,
+            value,
+            &installed,
+        )?;
+        let entry = {
+            let mut inner = self.inner.lock().unwrap();
+            inner.space_config_cache.remove(&dir);
+            inner.static_pages_cache = None;
+            inner.serial += 1;
+            space_configs_locked(&mut inner)
+                .into_iter()
+                .find(|e| {
+                    e.get("id").and_then(Value::as_str) == Some(space_id)
+                })
+                .unwrap_or(Value::Null)
+        };
+        self.changed.notify_all();
+        self.broadcast(json!({
+            "type": "event", "event": "snapshot.invalidated",
+        }));
+        Ok(json!({
+            "ok": true,
+            "path": path.display().to_string(),
+            "space_config": entry,
+        }))
+    }
+
     /// Publish/update a declarative card (refs #782).
     /// Stable id updates in place (stable row order);
     /// source/time are brain-stamped, never publisher-
@@ -770,6 +1704,8 @@ impl Brain {
         }
         let actions = validate_actions(card.get("actions"))?;
         let pane = valid_pane_ref(card.get("pane"))?;
+        let agent = valid_agent_ref(card.get("agent"))?;
+        let space = valid_space_ref(card.get("space"))?;
         let expires_at = ttl_expiry(card.get("ttl_secs"))?;
         let now = now_unix_secs();
         let has_callback = actions.iter().any(|a| {
@@ -791,6 +1727,8 @@ impl Brain {
                 existing.updated_at = now;
                 existing.expires_at = expires_at;
                 existing.pane = pane;
+                existing.agent = agent;
+                existing.space = space;
                 existing.action_state =
                     if has_callback { "pending" } else { "none" }.into();
                 existing.action = None;
@@ -816,6 +1754,8 @@ impl Brain {
                     updated_at: now,
                     expires_at,
                     pane,
+                    agent,
+                    space,
                     seq,
                     action_state: if has_callback {
                         "pending"
@@ -853,6 +1793,8 @@ impl Brain {
         }
         let expires_at = ttl_expiry(report.get("ttl_secs"))?;
         let pane = valid_pane_ref(report.get("pane"))?;
+        let agent = valid_agent_ref(report.get("agent"))?;
+        let space = valid_space_ref(report.get("space"))?;
         let now = now_unix_secs();
         {
             let mut inner = self.inner.lock().unwrap();
@@ -865,6 +1807,8 @@ impl Brain {
                 existing.published_at = now;
                 existing.expires_at = expires_at;
                 existing.pane = pane;
+                existing.agent = agent;
+                existing.space = space;
             } else {
                 if inner.reports.len() >= 100 {
                     return Err("report: 100 reports/session cap reached".into());
@@ -879,6 +1823,8 @@ impl Brain {
                     published_at: now,
                     expires_at,
                     pane,
+                    agent,
+                    space,
                     seq,
                 });
             }
@@ -911,6 +1857,8 @@ impl Brain {
         }
         let expires_at = ttl_expiry(page.get("ttl_secs"))?;
         let pane = valid_pane_ref(page.get("pane"))?;
+        let agent = valid_agent_ref(page.get("agent"))?;
+        let space = valid_space_ref(page.get("space"))?;
         let now = now_unix_secs();
         {
             let mut inner = self.inner.lock().unwrap();
@@ -923,6 +1871,8 @@ impl Brain {
                 existing.published_at = now;
                 existing.expires_at = expires_at;
                 existing.pane = pane;
+                existing.agent = agent;
+                existing.space = space;
             } else {
                 if inner.html_pages.len() >= 50 {
                     return Err("html: 50 pages/session cap reached".into());
@@ -937,6 +1887,8 @@ impl Brain {
                     published_at: now,
                     expires_at,
                     pane,
+                    agent,
+                    space,
                     seq,
                 });
             }
@@ -1207,51 +2159,229 @@ fn web_value_locked(inner: &Inner, include_link: bool) -> Value {
 }
 
 
-// --- Space pages (refs #784) ---
+// --- Per-space config (refs #787 slice 1) ---
 
-/// One local space with a `pages/` folder and/or a
-/// root README (refs #784/#790). `space_dir` is the
-/// canonical working dir, `pages_root` the canonical
-/// pages dir when present; the slug is the URL name,
-/// never a filesystem path. Index precedence:
-/// `pages/index.html` > `pages/README.md` > root
-/// `README.md` (then `readme.md`). The root README is
-/// the entry only when no pages index/README wins;
-/// then it serves referenced files only.
-struct SpacePages {
-    slug: String,
-    label: String,
-    space_id: String,
-    space_dir: PathBuf,
-    pages_root: Option<PathBuf>,
-    /// `README.md` or `readme.md` at the space root.
-    root_readme: Option<String>,
+/// Cached `.herdr/config.json` for one space dir:
+/// discovery stats ancestors, the parsed file is reused
+/// while path+mtime+len hold, so snapshot enrichment at
+/// idle never re-reads config files. An external edit
+/// (mtime/len change) applies on the next enrichment.
+fn space_config_cached(
+    inner: &mut Inner,
+    dir: &str,
+) -> crate::space_config::SpaceConfig {
+    let home = crate::config::user_home();
+    let Some((ancestor, path)) =
+        crate::space_config::find_config_path(Path::new(dir), &home)
+    else {
+        inner.space_config_cache.remove(dir);
+        return crate::space_config::SpaceConfig::default();
+    };
+    let meta = std::fs::metadata(&path).ok();
+    let mtime = meta.as_ref().and_then(|m| m.modified().ok());
+    let len = meta.as_ref().map(|m| m.len()).unwrap_or(0);
+    if let Some((cached_path, cached_mtime, cached_len, cfg)) =
+        inner.space_config_cache.get(dir)
+    {
+        if *cached_path == path
+            && *cached_mtime == mtime
+            && *cached_len == len
+        {
+            return cfg.clone();
+        }
+    }
+    let cfg = crate::space_config::load_config(
+        &ancestor,
+        &path,
+        &inner.space_defaults.installed_mods,
+    );
+    inner.space_config_cache.insert(
+        dir.to_string(),
+        (path, mtime, len, cfg.clone()),
+    );
+    cfg
 }
 
-impl SpacePages {
+/// One Config-editor entry per local space with a dir:
+/// effective value + source badge per safe key
+/// (`this space` | `settings.json` | `default`), the
+/// config path (would-be path + `exists: false` before
+/// first save), installed mods for the pinned picker,
+/// and every named warning.
+fn space_configs_locked(inner: &mut Inner) -> Vec<Value> {
+    let spaces: Vec<Value> = inner
+        .snapshot
+        .get("spaces")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let mut out = Vec::new();
+    for space in &spaces {
+        if space.get("machine").and_then(Value::as_str) != Some("local") {
+            continue;
+        }
+        let Some(dir) = space
+            .get("dir")
+            .and_then(Value::as_str)
+            .filter(|d| !d.is_empty())
+        else {
+            continue;
+        };
+        let label = space
+            .get("label")
+            .and_then(Value::as_str)
+            .unwrap_or("space")
+            .to_string();
+        let cfg = space_config_cached(inner, dir);
+        let defaults = inner.space_defaults.clone();
+        let mut warnings = cfg.warnings.clone();
+        // A configured pages_dir that exists but is not a
+        // jailed folder inside the space (symlink escape
+        // / not a dir) is refused at serve time — named
+        // here too, never silent.
+        if let Some(rel) = &cfg.web_pages_dir {
+            let candidate = Path::new(dir).join(rel);
+            if std::fs::symlink_metadata(&candidate).is_ok()
+                && pages_root(dir, rel).is_none()
+            {
+                warnings.push(format!(
+                    "space config: web.pages_dir {rel:?} for {label} refused (symlink escape or not a folder inside the space); pages not served"
+                ));
+            }
+        }
+        let color = match &cfg.color {
+            Some(color) => json!({"value": color, "source": "this space"}),
+            None => match defaults
+                .space_colors
+                .get(&format!("local/{label}"))
+                .or_else(|| defaults.space_colors.get(&label))
+            {
+                Some(color) => {
+                    json!({"value": color, "source": "settings.json"})
+                }
+                None => json!({"value": null, "source": "default"}),
+            },
+        };
+        let row = |value: Value, source: &str| {
+            json!({"value": value, "source": source})
+        };
+        let values = json!({
+            "color": color,
+            "web.pages": match cfg.web_pages {
+                Some(b) => row(json!(b), "this space"),
+                None => row(json!(true), "default"),
+            },
+            "web.pages_dir": match &cfg.web_pages_dir {
+                Some(d) => row(json!(d), "this space"),
+                None => row(json!("pages"), "default"),
+            },
+            "stack_default": match cfg.stack_default {
+                Some(b) => row(json!(b), "this space"),
+                None => row(
+                    json!(defaults.stack_default),
+                    &defaults.stack_source,
+                ),
+            },
+            "pinned_mods": match &cfg.pinned_mods {
+                Some(names) => row(json!(names), "this space"),
+                None => row(
+                    json!(defaults.pinned_mods),
+                    &defaults.pinned_source,
+                ),
+            },
+        });
+        let (path, exists) = match &cfg.path {
+            Some(path) => (path.display().to_string(), true),
+            None => (
+                Path::new(dir)
+                    .join(".herdr")
+                    .join("config.json")
+                    .display()
+                    .to_string(),
+                false,
+            ),
+        };
+        out.push(json!({
+            "id": space.get("id").cloned().unwrap_or(Value::Null),
+            "label": label,
+            "dir": dir,
+            "path": path,
+            "exists": exists,
+            "values": values,
+            "warnings": warnings,
+            "installed_mods": defaults.installed_mods,
+        }));
+    }
+    out
+}
+
+// --- Space pages (refs #784) ---
+
+/// One local space in the `/localhost/<slug>/`
+/// namespace (refs #784 pages, #789 front door).
+/// `root` is the canonical `pages/` dir when the
+/// working dir has one; the slug is the URL name,
+/// never a filesystem path.
+struct SpaceEntry {
+    slug: String,
+    label: String,
+    root: Option<PathBuf>,
+    space_id: String,
+    /// Canonical working dir (root README jail).
+    space_dir: PathBuf,
+    /// `README.md`/`readme.md` at the space root
+    /// (refs #790), None when absent or pages off.
+    root_readme: Option<String>,
+    /// Per-space `web.pages: false` (refs #787): no
+    /// static/markdown/README serving or listing; the
+    /// #789 front door still answers at the root.
+    pages_off: bool,
+}
+
+impl SpaceEntry {
     fn pages_index(&self) -> Option<PathBuf> {
-        let root = self.pages_root.as_ref()?;
+        let root = self.root.as_ref()?;
         let index = root.join("index.html");
         index.is_file().then_some(index)
     }
     fn pages_readme(&self) -> Option<String> {
-        let root = self.pages_root.as_ref()?;
+        let root = self.root.as_ref()?;
         for name in ["README.md", "readme.md"] {
-            let meta = std::fs::symlink_metadata(root.join(name)).ok()?;
-            if meta.file_type().is_file() {
-                return Some(name.to_string());
+            if let Ok(meta) =
+                std::fs::symlink_metadata(root.join(name))
+            {
+                if meta.file_type().is_file() {
+                    return Some(name.to_string());
+                }
             }
         }
         None
     }
     /// Root README is the index entry (no pages
-    /// index/README ahead of it): referenced-only
-    /// serving is active, dashboard lists it.
+    /// index/README ahead of it, refs #790):
+    /// referenced-only serving is active, dashboard
+    /// lists it.
     fn root_readme_active(&self) -> bool {
-        self.root_readme.is_some()
+        !self.pages_off
+            && self.root_readme.is_some()
             && self.pages_index().is_none()
             && self.pages_readme().is_none()
     }
+}
+
+/// Root `README.md` (then `readme.md`) for a space
+/// dir, or None (refs #790). A symlinked README is
+/// refused, like a symlinked `pages/`.
+fn root_readme(dir: &str) -> Option<String> {
+    for name in ["README.md", "readme.md"] {
+        let path = Path::new(dir).join(name);
+        if let Ok(meta) = std::fs::symlink_metadata(&path) {
+            if meta.file_type().is_file() {
+                return Some(name.to_string());
+            }
+        }
+    }
+    None
 }
 
 /// Slug for `/localhost/<slug>/`: last label segment
@@ -1294,99 +2424,133 @@ fn space_slug(label: &str, dir: &str) -> String {
     "space".to_string()
 }
 
-/// Canonical `pages/` root for a space dir, or None.
-/// Read-only: never creates the folder. A symlinked
-/// `pages/` (escape out of the working dir) is refused,
-/// as is a missing/non-dir pages. Remote spaces never
-/// reach here (caller filters machine == local).
-fn pages_root(dir: &str) -> Option<PathBuf> {
-    let pages = Path::new(dir).join("pages");
+/// Canonical pages root for a space dir + relative
+/// folder (`pages` default, `web.pages_dir` override
+/// refs #787), or None. Read-only: never creates the
+/// folder. A symlinked folder (escape out of the
+/// working dir) is refused by strict canonical
+/// equality, as is a missing/non-dir folder. Remote
+/// spaces never reach here (caller filters local).
+fn pages_root(dir: &str, rel: &str) -> Option<PathBuf> {
+    let pages = Path::new(dir).join(rel);
     let meta = std::fs::symlink_metadata(&pages).ok()?;
     if !meta.file_type().is_dir() {
         return None;
     }
     let root = pages.canonicalize().ok()?;
     let dir_canon = Path::new(dir).canonicalize().ok()?;
-    if root != dir_canon.join("pages") {
+    if root != dir_canon.join(rel) {
         return None;
     }
     Some(root)
 }
 
-/// Root `README.md` (then `readme.md`) for a space
-/// dir, or None (refs #790). A symlinked README is
-/// refused, like a symlinked `pages/`.
-fn root_readme(dir: &str) -> Option<String> {
-    for name in ["README.md", "readme.md"] {
-        let path = Path::new(dir).join(name);
-        if let Ok(meta) = std::fs::symlink_metadata(&path) {
-            if meta.file_type().is_file() {
-                return Some(name.to_string());
-            }
-        }
-    }
-    None
-}
-
-/// Local spaces with a `pages/` folder and/or a root
-/// README, snapshot order
-/// (stable rows), collision-safe slugs. Only spaces
-/// with pages are returned; a space without one is
-/// absent, never auto-created.
-fn space_pages(snapshot: &Value) -> Vec<SpacePages> {
-    let mut out: Vec<SpacePages> = Vec::new();
+/// All local spaces with collision-safe slugs in the
+/// `/localhost/<slug>/` namespace. Pass 1: spaces
+/// with a served pages folder, assigned first exactly
+/// as #784/#787 did, so an existing pages slug never
+/// changes when another space appears. Pass 2:
+/// root-README-only spaces (refs #790). Pass 3: every
+/// other local space takes the remaining slugs for
+/// the #789 agent front door only (never static
+/// files). Per-space config applies (refs #787):
+/// `web.pages: false` means no static/markdown/README
+/// serving or listing, `web.pages_dir` renames the
+/// folder. Remote spaces are absent, never faked.
+fn space_entries(
+    snapshot: &Value,
+    configs: &HashMap<String, crate::space_config::SpaceConfig>,
+) -> Vec<SpaceEntry> {
+    let mut out: Vec<SpaceEntry> = Vec::new();
     let mut used: std::collections::HashSet<String> =
         std::collections::HashSet::new();
     let Some(spaces) = snapshot.get("spaces").and_then(Value::as_array)
     else {
         return out;
     };
-    for space in spaces {
-        if space.get("machine").and_then(Value::as_str) != Some("local") {
-            continue;
+    let local: Vec<&Value> = spaces
+        .iter()
+        .filter(|sp| {
+            sp.get("machine").and_then(Value::as_str) == Some("local")
+        })
+        .collect();
+    for pass in 0..3 {
+        for space in &local {
+            let dir = space
+                .get("dir")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let cfg = configs.get(dir);
+            let pages_off =
+                cfg.and_then(|c| c.web_pages) == Some(false);
+            let root = if dir.is_empty() || pages_off {
+                None
+            } else {
+                let rel = cfg
+                    .and_then(|c| c.web_pages_dir.as_deref())
+                    .unwrap_or("pages");
+                pages_root(dir, rel)
+            };
+            let readme = if dir.is_empty() || pages_off {
+                None
+            } else {
+                root_readme(dir)
+            };
+            let want = match pass {
+                0 => root.is_some(),
+                1 => root.is_none() && readme.is_some(),
+                _ => root.is_none() && readme.is_none(),
+            };
+            if !want {
+                continue;
+            }
+            let label = space
+                .get("label")
+                .and_then(Value::as_str)
+                .unwrap_or("space")
+                .to_string();
+            let base = space_slug(&label, dir);
+            let mut slug = base.clone();
+            let mut n = 2;
+            while used.contains(&slug) {
+                slug = format!("{base}-{n}");
+                n += 1;
+            }
+            used.insert(slug.clone());
+            let space_id = space
+                .get("id")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let space_dir = Path::new(dir)
+                .canonicalize()
+                .unwrap_or_else(|_| PathBuf::from(dir));
+            out.push(SpaceEntry {
+                slug,
+                label,
+                root,
+                space_id,
+                space_dir,
+                root_readme: readme,
+                pages_off,
+            });
         }
-        let Some(dir) = space.get("dir").and_then(Value::as_str) else {
-            continue;
-        };
-        if dir.is_empty() {
-            continue;
-        }
-        let pages = pages_root(dir);
-        let readme = root_readme(dir);
-        if pages.is_none() && readme.is_none() {
-            continue;
-        }
-        let Ok(space_dir) = Path::new(dir).canonicalize() else {
-            continue;
-        };
-        let label = space
-            .get("label")
-            .and_then(Value::as_str)
-            .unwrap_or("space")
-            .to_string();
-        let base = space_slug(&label, dir);
-        let mut slug = base.clone();
-        let mut n = 2;
-        while used.contains(&slug) {
-            slug = format!("{base}-{n}");
-            n += 1;
-        }
-        used.insert(slug.clone());
-        let space_id = space
-            .get("id")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string();
-        out.push(SpacePages {
-            slug,
-            label,
-            space_id,
-            space_dir,
-            pages_root: pages,
-            root_readme: readme,
-        });
     }
     out
+}
+
+/// Local spaces with a served pages folder and/or a
+/// root README, snapshot order (stable rows),
+/// collision-safe slugs (refs #784/#790, per-space
+/// config refs #787).
+fn space_pages(
+    snapshot: &Value,
+    configs: &HashMap<String, crate::space_config::SpaceConfig>,
+) -> Vec<SpaceEntry> {
+    space_entries(snapshot, configs)
+        .into_iter()
+        .filter(|e| e.root.is_some() || e.root_readme.is_some())
+        .collect()
 }
 
 fn percent_encode_segment(segment: &str) -> String {
@@ -1410,9 +2574,9 @@ fn percent_encode_segment(segment: &str) -> String {
 /// entry; referenced files are never listed, so the
 /// dashboard cannot leak unreferenced paths.
 /// Returns (pages, truncated).
-fn list_space_pages(space: &SpacePages) -> (Vec<Value>, bool) {
+fn list_space_pages(space: &SpaceEntry) -> (Vec<Value>, bool) {
     let slug = &space.slug;
-    let Some(root) = &space.pages_root else {
+    let Some(root) = &space.root else {
         // README-only space: the one row is the README.
         let name = space.root_readme.clone().unwrap_or_default();
         return (
@@ -1501,8 +2665,52 @@ fn list_space_pages(space: &SpacePages) -> (Vec<Value>, bool) {
 /// space-set so 2 s snapshot refresh + WebSocket
 /// enrichment never walk pages trees at idle. Slug +
 /// label + href only, no absolute path, no token.
+/// Per-space configs by space dir for every local
+/// space in the snapshot (refs #787), through the
+/// mtime cache so external edits apply live.
+fn space_configs_map_locked(
+    inner: &mut Inner,
+) -> HashMap<String, crate::space_config::SpaceConfig> {
+    let mut configs: HashMap<String, crate::space_config::SpaceConfig> =
+        HashMap::new();
+    if let Some(spaces) =
+        inner.snapshot.get("spaces").and_then(Value::as_array).cloned()
+    {
+        for space in &spaces {
+            if space.get("machine").and_then(Value::as_str) == Some("local")
+            {
+                if let Some(dir) = space
+                    .get("dir")
+                    .and_then(Value::as_str)
+                    .filter(|d| !d.is_empty())
+                {
+                    let cfg = space_config_cached(inner, dir);
+                    configs.insert(dir.to_string(), cfg);
+                }
+            }
+        }
+    }
+    configs
+}
+
 fn static_pages_cached(inner: &mut Inner) -> Vec<Value> {
-    let key = inner
+    // Per-space config (refs #787) decides pages on/off
+    // + folder; its parsed values join the cache key so
+    // an external edit or web save relists at once.
+    let configs = space_configs_map_locked(inner);
+    let config_key = configs
+        .iter()
+        .map(|(dir, cfg)| {
+            format!(
+                "{dir}|{:?}|{:?}",
+                cfg.web_pages, cfg.web_pages_dir
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let key = format!(
+        "{}\n{config_key}",
+        inner
         .snapshot
         .get("spaces")
         .and_then(Value::as_array)
@@ -1520,13 +2728,14 @@ fn static_pages_cached(inner: &mut Inner) -> Vec<Value> {
                 .collect::<Vec<_>>()
                 .join("\n")
         })
-        .unwrap_or_default();
+        .unwrap_or_default()
+    );
     if let Some((cached_key, at, values)) = &inner.static_pages_cache {
         if *cached_key == key && at.elapsed() < Duration::from_secs(5) {
             return values.clone();
         }
     }
-    let values: Vec<Value> = space_pages(&inner.snapshot)
+    let values: Vec<Value> = space_pages(&inner.snapshot, &configs)
         .iter()
         .map(|sp| {
             let (pages, truncated) = list_space_pages(sp);
@@ -1580,15 +2789,22 @@ fn card_matches_pane(card: &Card, address: &str) -> bool {
         })
 }
 
-/// Agent-center rows (refs #786): one per pane in
-/// snapshot order, slug = label + pane address
-/// (stable while the pane lives, collisions `-2`/`-3`),
-/// href `/localhost/agent/<slug>/`. Status/space/
-/// machine/handover come from the headless snapshot;
-/// age is brain-observed status age; blocked reason
-/// is the matching needs-you card title or honestly
-/// null; pages link only when the space has `pages/`.
-fn agent_values(inner: &Inner, static_pages: &[Value]) -> Vec<Value> {
+/// Agent-center rows (refs #786 pane agents, #789
+/// registered non-pane agents beside them): pane rows
+/// in snapshot order, slug = label + pane address;
+/// registered rows after, in registration order, slug
+/// from the stable id. Collisions get `-2`/`-3`.
+/// Status/space/machine/handover come from the headless
+/// snapshot; pane age is brain-observed status age;
+/// registered age is since brain-stamped last-seen and
+/// stale past TTL (status never rewritten). Blocked
+/// reason is the matching needs-you card title or
+/// honestly null; pages link only when known.
+fn agent_values(
+    inner: &Inner,
+    static_pages: &[Value],
+    entries: &[SpaceEntry],
+) -> Vec<Value> {
     let now = now_unix_secs();
     let spaces: HashMap<String, (String, String)> = inner
         .snapshot
@@ -1617,12 +2833,25 @@ fn agent_values(inner: &Inner, static_pages: &[Value]) -> Vec<Value> {
     let handover = inner.snapshot.get("handover").cloned().unwrap_or(Value::Null);
     let mut used: std::collections::HashSet<String> =
         std::collections::HashSet::new();
-    let mut out = Vec::new();
-    let Some(panes) = inner.snapshot.get("panes").and_then(Value::as_array)
-    else {
-        return out;
+    let mut unique_slug = |base: String,
+                           used: &mut std::collections::HashSet<String>| {
+        let mut slug = base.clone();
+        let mut n = 2;
+        while used.contains(&slug) {
+            slug = format!("{base}-{n}");
+            n += 1;
+        }
+        used.insert(slug.clone());
+        slug
     };
-    for pane in panes {
+    let mut out = Vec::new();
+    let panes: Vec<Value> = inner
+        .snapshot
+        .get("panes")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    for pane in &panes {
         let Some(address) = pane.get("address").and_then(Value::as_str)
         else {
             continue;
@@ -1642,13 +2871,7 @@ fn agent_values(inner: &Inner, static_pages: &[Value]) -> Vec<Value> {
             slug_piece(kind.as_deref().unwrap_or(&label), "agent"),
             slug_piece(address, "pane")
         );
-        let mut slug = base.clone();
-        let mut n = 2;
-        while used.contains(&slug) {
-            slug = format!("{base}-{n}");
-            n += 1;
-        }
-        used.insert(slug.clone());
+        let slug = unique_slug(base, &mut used);
         let status = pane
             .get("status")
             .and_then(Value::as_str)
@@ -1685,21 +2908,27 @@ fn agent_values(inner: &Inner, static_pages: &[Value]) -> Vec<Value> {
         } else {
             None
         };
-        let pages_href = static_pages
-            .iter()
-            .find(|sp| {
-                sp.get("space_id").and_then(Value::as_str)
-                    == Some(space_id.as_str())
-            })
+        let pages = static_pages.iter().find(|sp| {
+            sp.get("space_id").and_then(Value::as_str)
+                == Some(space_id.as_str())
+        });
+        let pages_href = pages
             .and_then(|sp| sp.get("href").and_then(Value::as_str))
             .map(str::to_string);
+        let space_slug = entries
+            .iter()
+            .find(|e| e.space_id == space_id)
+            .map(|e| e.slug.clone());
         let held = handover.get("pane").and_then(Value::as_str)
             == Some(address);
         out.push(json!({
+            "kind": "pane",
             "slug": slug,
             "href": format!("/localhost/agent/{slug}/"),
             "address": address,
+            "agent_id": Value::Null,
             "label": label,
+            "topic": Value::Null,
             "status": status,
             "agent_kind": kind,
             "reach": pane.get("agent")
@@ -1707,8 +2936,11 @@ fn agent_values(inner: &Inner, static_pages: &[Value]) -> Vec<Value> {
             "machine": machine,
             "space": space_id,
             "space_label": space_label,
+            "space_slug": space_slug,
             "status_since": status_since,
             "age_secs": status_since.map(|since| now.saturating_sub(since)),
+            "last_seen": Value::Null,
+            "stale": false,
             "blocked_reason": blocked_reason,
             "pages_href": pages_href,
             "handover": if held { handover.clone() } else { Value::Null },
@@ -1720,6 +2952,53 @@ fn agent_values(inner: &Inner, static_pages: &[Value]) -> Vec<Value> {
                 .map(|r| r.id.clone()).collect::<Vec<_>>(),
             "html_pages": inner.html_pages.iter()
                 .filter(|r| r.pane.as_deref() == Some(address))
+                .map(|r| r.id.clone()).collect::<Vec<_>>(),
+        }));
+    }
+    // Registered non-pane agents (refs #789), stable
+    // registration order, beside the pane agents.
+    let mut registered: Vec<&RegisteredAgent> =
+        inner.registered_agents.iter().collect();
+    registered.sort_by_key(|a| a.seq);
+    for agent in registered {
+        let slug = unique_slug(slug_piece(&agent.id, "agent"), &mut used);
+        let stale =
+            now > agent.last_seen.saturating_add(agent.ttl_secs);
+        out.push(json!({
+            "kind": "registered",
+            "slug": slug,
+            "href": format!("/localhost/agent/{slug}/"),
+            "address": Value::Null,
+            "agent_id": agent.id,
+            "label": agent.name,
+            "topic": agent.topic,
+            "status": agent.status,
+            "agent_kind": Value::Null,
+            "reach": Value::Null,
+            "machine": "localhost",
+            "space": Value::Null,
+            "space_label": agent.space.clone()
+                .unwrap_or_else(|| "sidechat".into()),
+            "space_slug": agent.space,
+            "status_since": Value::Null,
+            "age_secs": now.saturating_sub(agent.last_seen),
+            "last_seen": agent.last_seen,
+            "registered_at": agent.registered_at,
+            "ttl_secs": agent.ttl_secs,
+            "stale": stale,
+            "source": agent.source,
+            "blocked_reason": Value::Null,
+            "pages_href": agent.space.as_ref()
+                .map(|slug| format!("/localhost/{slug}/")),
+            "handover": Value::Null,
+            "cards": inner.cards.iter()
+                .filter(|c| c.agent.as_deref() == Some(agent.id.as_str()))
+                .map(|c| c.id.clone()).collect::<Vec<_>>(),
+            "reports": inner.reports.iter()
+                .filter(|r| r.agent.as_deref() == Some(agent.id.as_str()))
+                .map(|r| r.id.clone()).collect::<Vec<_>>(),
+            "html_pages": inner.html_pages.iter()
+                .filter(|r| r.agent.as_deref() == Some(agent.id.as_str()))
                 .map(|r| r.id.clone()).collect::<Vec<_>>(),
         }));
     }
@@ -1750,6 +3029,8 @@ fn enrich_locked(inner: &mut Inner) -> Value {
                     "expires_at": r.expires_at,
                     "stale": r.expires_at.is_some_and(|e| now >= e),
                     "pane": r.pane,
+                    "agent": r.agent,
+                    "space": r.space,
                     "seq": r.seq,
                 })
             })
@@ -1767,13 +3048,62 @@ fn enrich_locked(inner: &mut Inner) -> Value {
                     "expires_at": r.expires_at,
                     "stale": r.expires_at.is_some_and(|e| now >= e),
                     "pane": r.pane,
+                    "agent": r.agent,
+                    "space": r.space,
                     "seq": r.seq,
                 })
             })
             .collect(),
     );
+    let space_configs = space_configs_locked(inner);
+    // Effective per-space color (refs #787) rides on the
+    // space row itself so every face shows the same
+    // identity colour; null/absent = no override.
+    if let Some(spaces) = out.get_mut("spaces").and_then(Value::as_array_mut)
+    {
+        for space in spaces.iter_mut() {
+            let id = space.get("id").cloned().unwrap_or(Value::Null);
+            if let Some(entry) =
+                space_configs.iter().find(|e| e.get("id") == Some(&id))
+            {
+                if let Some(color) = entry
+                    .get("values")
+                    .and_then(|v| v.get("color"))
+                    .and_then(|c| c.get("value"))
+                    .and_then(Value::as_str)
+                {
+                    space["color"] = json!(color);
+                }
+            }
+        }
+    }
+    out["space_configs"] = Value::Array(space_configs);
     let static_pages = static_pages_cached(inner);
-    out["agents"] = Value::Array(agent_values(inner, &static_pages));
+    let configs = space_configs_map_locked(inner);
+    let entries = space_entries(&inner.snapshot, &configs);
+    out["agents"] =
+        Value::Array(agent_values(inner, &static_pages, &entries));
+    // Space rows gain their /localhost/<slug>/ front
+    // door (refs #789); remote spaces stay slugless.
+    if let Some(spaces) = out.get_mut("spaces").and_then(Value::as_array_mut)
+    {
+        for space in spaces.iter_mut() {
+            let id = space
+                .get("id")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            if let Some(entry) = entries.iter().find(|e| e.space_id == id) {
+                space["slug"] = json!(entry.slug);
+                space["href"] = json!(format!("/localhost/{}/", entry.slug));
+            }
+        }
+    }
+    let mut questions: Vec<&Question> = inner.questions.iter().collect();
+    questions.sort_by_key(|q| q.seq);
+    out["questions"] = Value::Array(
+        questions.iter().map(|q| question_value(q)).collect(),
+    );
     out["static_pages"] = Value::Array(static_pages);
     let mut frontends: Vec<(u64, Value)> =
         inner.frontends.iter().map(|(k, v)| (*k, v.clone())).collect();
@@ -1900,7 +3230,7 @@ fn read_request(stream: &mut TcpStream) -> Option<Request> {
     let method = parts.next()?.to_string();
     let raw_path = parts.next()?.to_string();
     let (path, query) = match raw_path.split_once('?') {
-        Some((path, query)) => (path.to_string(), query.to_string()),
+        Some((p, q)) => (p.to_string(), q.to_string()),
         None => (raw_path.clone(), String::new()),
     };
     let mut headers = HashMap::new();
@@ -2131,6 +3461,111 @@ fn handle_connection(brain: &Brain, mut stream: TcpStream, port: u16) {
                 ),
             }
         }
+        ("POST", "/api/space-config") => {
+            if !authed(brain, &req, port) {
+                respond_json(
+                    &mut stream,
+                    "401 Unauthorized",
+                    &json!({"error": "web: token required"}),
+                );
+                return;
+            }
+            let body: Value =
+                serde_json::from_slice(&req.body).unwrap_or(Value::Null);
+            let result = match (
+                body.get("space").and_then(Value::as_str),
+                body.get("key").and_then(Value::as_str),
+            ) {
+                (Some(space), Some(key)) => {
+                    let value = body.get("value").filter(|v| !v.is_null());
+                    brain.space_config_write(space, key, value)
+                }
+                _ => Err(
+                    "space config: space + key required (value null = Reset)"
+                        .into(),
+                ),
+            };
+            match result {
+                Ok(value) => respond_json(&mut stream, "200 OK", &value),
+                Err(e) => respond_json(
+                    &mut stream,
+                    "400 Bad Request",
+                    &json!({"error": e}),
+                ),
+            }
+        }
+        ("GET", "/agent.js") => {
+            if !authed(brain, &req, port) {
+                respond_json(&mut stream, "401 Unauthorized",
+                    &json!({"error": "web: token required"}));
+                return;
+            }
+            respond(
+                &mut stream,
+                "200 OK",
+                "text/javascript; charset=utf-8",
+                agent_widget_js().as_bytes(),
+                &[("Cache-Control", "no-store".into())],
+            );
+        }
+        ("GET", path)
+            if path.starts_with("/api/space/")
+                && path.ends_with("/thread") =>
+        {
+            if !authed(brain, &req, port) {
+                respond_json(&mut stream, "401 Unauthorized",
+                    &json!({"error": "web: token required"}));
+                return;
+            }
+            let slug = percent_decode(
+                path.trim_start_matches("/api/space/")
+                    .trim_end_matches("/thread")
+                    .trim_matches('/'),
+            );
+            match brain.space_thread(&slug) {
+                Ok(value) => respond_json(&mut stream, "200 OK", &value),
+                Err(e) => respond_json(
+                    &mut stream,
+                    "404 Not Found",
+                    &json!({"error": e}),
+                ),
+            }
+        }
+        ("POST", path)
+            if path.starts_with("/api/space/")
+                && path.ends_with("/ask") =>
+        {
+            if !authed(brain, &req, port) {
+                respond_json(&mut stream, "401 Unauthorized",
+                    &json!({"error": "web: token required"}));
+                return;
+            }
+            let slug = percent_decode(
+                path.trim_start_matches("/api/space/")
+                    .trim_end_matches("/ask")
+                    .trim_matches('/'),
+            );
+            let body: Value =
+                serde_json::from_slice(&req.body).unwrap_or(Value::Null);
+            let actor = format!("web:{}", brain.session());
+            match body.get("text").and_then(Value::as_str) {
+                Some(text) => match brain.ask_space(&slug, text, &actor) {
+                    Ok(value) => {
+                        respond_json(&mut stream, "200 OK", &value)
+                    }
+                    Err(e) => respond_json(
+                        &mut stream,
+                        "400 Bad Request",
+                        &json!({"error": e}),
+                    ),
+                },
+                None => respond_json(
+                    &mut stream,
+                    "400 Bad Request",
+                    &json!({"error": "ask: text required"}),
+                ),
+            }
+        }
         ("GET", "/ws") => {
             if !authed(brain, &req, port) {
                 respond_json(
@@ -2148,7 +3583,7 @@ fn handle_connection(brain: &Brain, mut stream: TcpStream, port: u16) {
                     &json!({"error": "web: token required"}));
                 return;
             }
-            let id = markdown::percent_decode(path.trim_start_matches("/report/"));
+            let id = percent_decode(path.trim_start_matches("/report/"));
             match brain.report_html(&id) {
                 Some((title, source, markdown)) => respond(
                     &mut stream,
@@ -2156,7 +3591,8 @@ fn handle_connection(brain: &Brain, mut stream: TcpStream, port: u16) {
                     "text/html; charset=utf-8",
                     markdown_html(&title, &source, &markdown).as_bytes(),
                     &[
-                        ("Content-Security-Policy", MD_REPORT_CSP.into()),
+                        ("Content-Security-Policy",
+                         MD_REPORT_CSP.into()),
                         ("Cache-Control", "no-store".into()),
                     ],
                 ),
@@ -2170,7 +3606,7 @@ fn handle_connection(brain: &Brain, mut stream: TcpStream, port: u16) {
                     &json!({"error": "web: token required"}));
                 return;
             }
-            let id = markdown::percent_decode(path.trim_start_matches("/html/"));
+            let id = percent_decode(path.trim_start_matches("/html/"));
             match brain.page_html(&id) {
                 // Sandboxed opaque origin: scripts may run
                 // in the page, but no token/cookie access,
@@ -2203,8 +3639,10 @@ fn handle_connection(brain: &Brain, mut stream: TcpStream, port: u16) {
                 || path.starts_with("/localhost/agent/") =>
         {
             if !authed(brain, &req, port) {
-                respond_json(&mut stream, "401 Unauthorized",
-                    &json!({"error": "web: token required"}));
+                // Token-fragment link may land directly
+                // here: login page swaps it for the
+                // cookie and reloads this same path.
+                respond_login(brain, &mut stream);
                 return;
             }
             serve_agent_detail(brain, &mut stream, path);
@@ -2213,8 +3651,7 @@ fn handle_connection(brain: &Brain, mut stream: TcpStream, port: u16) {
             if path == "/localhost" || path.starts_with("/localhost/") =>
         {
             if !authed(brain, &req, port) {
-                respond_json(&mut stream, "401 Unauthorized",
-                    &json!({"error": "web: token required"}));
+                respond_login(brain, &mut stream);
                 return;
             }
             serve_space_pages(brain, &mut stream, path, query_raw(&req.query));
@@ -2227,6 +3664,19 @@ fn handle_connection(brain: &Brain, mut stream: TcpStream, port: u16) {
             );
         }
     }
+}
+
+fn respond_login(brain: &Brain, stream: &mut TcpStream) {
+    respond(
+        stream,
+        "200 OK",
+        "text/html; charset=utf-8",
+        login_html(&brain.session()).as_bytes(),
+        &[
+            ("Content-Security-Policy", DASHBOARD_CSP.into()),
+            ("Cache-Control", "no-store".into()),
+        ],
+    );
 }
 
 fn respond_json_with_cookie(stream: &mut TcpStream, port: u16, token: &str) {
@@ -2246,6 +3696,27 @@ fn respond_json_with_cookie(stream: &mut TcpStream, port: u16, token: &str) {
             ),
         ],
     );
+}
+
+fn percent_decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && (bytes[i + 1] as char).is_ascii_hexdigit()
+            && (bytes[i + 2] as char).is_ascii_hexdigit()
+        {
+            let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).unwrap();
+            out.push(u8::from_str_radix(hex, 16).unwrap());
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// Result of resolving a request path inside a jail.
@@ -2336,6 +3807,10 @@ struct MdServe {
     /// Safe-trust non-markdown assets (root README
     /// referenced HTML/SVG) serve sandboxed.
     sandbox_assets: bool,
+    /// Inject the #789 space-agent widget into HTML
+    /// (space pages only; never safe-trust markdown,
+    /// whose CSP would block the script anyway).
+    inject_agent: bool,
 }
 
 /// Serve one jailed file: 16MiB cap, `no-store` so a
@@ -2407,6 +3882,13 @@ fn serve_file(
                 true,
                 &rendered,
             );
+            let html = if md.inject_agent
+                && md.trust == MdTrust::FullHtml
+            {
+                inject_agent_script(html.as_bytes()).unwrap_or(html)
+            } else {
+                html
+            };
             let mut headers: Vec<(&str, String)> =
                 vec![("Cache-Control", "no-store".into())];
             if md.trust == MdTrust::SafeHtml {
@@ -2456,7 +3938,25 @@ fn serve_file(
         // script on the dashboard origin.
         headers.push(("Content-Security-Policy", "sandbox".into()));
     }
-    respond(stream, "200 OK", content_type, &bytes, &headers);
+    // Space pages get the agent widget injected
+    // (refs #789); static_dir, raw files and
+    // sandboxed referenced HTML never do.
+    let injected;
+    let body: &[u8] = if md.is_some_and(|m| m.inject_agent)
+        && !raw
+        && content_type.starts_with("text/html")
+    {
+        match inject_agent_script(&bytes) {
+            Some(html) => {
+                injected = html.into_bytes();
+                &injected
+            }
+            None => &bytes,
+        }
+    } else {
+        &bytes
+    };
+    respond(stream, "200 OK", content_type, body, &headers);
 }
 
 /// Directory index inside a jail (refs #784/#790):
@@ -2482,6 +3982,48 @@ fn serve_dir_index(
         }
     }
     false
+}
+
+/// Inject the space-agent widget script into a space
+/// page (refs #789), unless the page already loads
+/// it. Non-UTF8 pages serve untouched.
+fn inject_agent_script(bytes: &[u8]) -> Option<String> {
+    let html = std::str::from_utf8(bytes).ok()?;
+    if html.contains("/agent.js") {
+        return None;
+    }
+    let script = "<script src=\"/agent.js\" defer></script>";
+    let lower = html.to_ascii_lowercase();
+    if let Some(pos) = lower.rfind("</body>") {
+        Some(format!("{}{script}{}", &html[..pos], &html[pos..]))
+    } else {
+        Some(format!("{html}{script}"))
+    }
+}
+
+/// Generated front door for a local space with no
+/// `pages/index.html` (refs #789): the user still
+/// lands on the space agent, never a bare 404.
+fn space_front_door_html(session: &str, label: &str, slug: &str) -> String {
+    format!(
+        r#"<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{label} · {session}</title>
+<style>
+body{{font-family:ui-monospace,SFMono-Regular,monospace;background:#101216;color:#d8dee9;margin:0;padding:1rem}}
+h1{{font-size:1rem}} a{{color:#7aa2f7}} .dim{{color:#8fa3bf}}
+</style></head><body>
+<p><a href="/">&larr; dashboard</a></p>
+<h1>{label}</h1>
+<p class="dim">space agent front door · /localhost/{slug}/ — ask below;
+add a <code>pages/index.html</code> in the working dir to replace
+this page (the agent widget is injected there too).</p>
+<script src="/agent.js" defer></script>
+</body></html>"#,
+        label = escape_html(label),
+        session = escape_html(session),
+        slug = escape_html(slug),
+    )
 }
 
 /// Serve a configured static_dir under /static/ (refs
@@ -2518,6 +4060,7 @@ fn serve_static(
         url_prefix: "/static/".into(),
         label: "static".into(),
         sandbox_assets: false,
+        inject_agent: false,
     };
     match resolve_jailed(&root, rel) {
         Jailed::File(canon, rel_norm) => {
@@ -2540,7 +4083,7 @@ fn serve_static(
 /// mode: unreferenced paths, dotfiles and `.git`
 /// never do. Extracted from rendered bodies, so only
 /// links/images a reader can actually click count.
-fn referenced_files(space: &SpacePages) -> std::collections::HashSet<String> {
+fn referenced_files(space: &SpaceEntry) -> std::collections::HashSet<String> {
     let mut allowed: std::collections::HashSet<String> =
         std::collections::HashSet::new();
     let Some(readme) = &space.root_readme else {
@@ -2625,15 +4168,15 @@ fn referenced_files(space: &SpacePages) -> std::collections::HashSet<String> {
 }
 
 /// Serve a local space at `/localhost/<slug>/...`
-/// (refs #784/#790): machine segment first (other
-/// machines later), slug is not a path, unknown slug
-/// is a named 404, bare slug redirects to the
+/// (refs #784 pages, #789 agent front door, #790
+/// markdown): machine segment first (other machines
+/// later), slug is not a path, unknown slug is a
+/// named 404, bare slug redirects to the
 /// trailing-slash form so relative links resolve.
-/// Fresh lookup per request (no cache): a pages
-/// folder or README created after daemon start serves
-/// at once. Index precedence `pages/index.html` >
-/// `pages/README.md` > root `README.md`; the root
-/// README entry serves referenced files only.
+/// Fresh lookup per request (no cache). Index
+/// precedence `pages/index.html` > `pages/README.md`
+/// > root `README.md` (referenced files only) >
+/// generated agent front door.
 fn serve_space_pages(
     brain: &Brain,
     stream: &mut TcpStream,
@@ -2650,7 +4193,39 @@ fn serve_space_pages(
     };
     let slug = markdown::percent_decode(slug_raw);
     let snapshot = brain.base_snapshot();
-    let Some(space) = space_pages(&snapshot)
+    // Per-space config at request time (refs #787):
+    // web.pages off / pages_dir rename apply live, no
+    // cache between the file and the serve decision.
+    let installed = brain
+        .inner
+        .lock()
+        .unwrap()
+        .space_defaults
+        .installed_mods
+        .clone();
+    let mut configs: HashMap<String, crate::space_config::SpaceConfig> =
+        HashMap::new();
+    if let Some(spaces) = snapshot.get("spaces").and_then(Value::as_array) {
+        for space in spaces {
+            if space.get("machine").and_then(Value::as_str) == Some("local")
+            {
+                if let Some(dir) = space
+                    .get("dir")
+                    .and_then(Value::as_str)
+                    .filter(|d| !d.is_empty())
+                {
+                    configs.insert(
+                        dir.to_string(),
+                        crate::space_config::discover(
+                            Path::new(dir),
+                            &installed,
+                        ),
+                    );
+                }
+            }
+        }
+    }
+    let Some(space) = space_entries(&snapshot, &configs)
         .into_iter()
         .find(|sp| sp.slug == slug)
     else {
@@ -2658,7 +4233,7 @@ fn serve_space_pages(
             stream,
             "404 Not Found",
             &json!({"error": format!(
-                "web: no such space pages {slug:?} (local spaces with a pages/ folder or root README only; open from dashboard Static pages)"
+                "web: no such space {slug:?} (local spaces only; open from the dashboard)"
             )}),
         );
         return;
@@ -2679,15 +4254,17 @@ fn serve_space_pages(
         url_prefix: prefix.clone(),
         label: space.label.clone(),
         sandbox_assets: false,
+        inject_agent: true,
     };
     let readme_md = MdServe {
         trust: MdTrust::SafeHtml,
         url_prefix: prefix,
         label: space.label.clone(),
         sandbox_assets: true,
+        inject_agent: false,
     };
     // 1. The pages/ jail, when the space has one.
-    if let Some(root) = &space.pages_root {
+    if let Some(root) = &space.root {
         match resolve_jailed(root, rel) {
             Jailed::File(canon, rel_norm) => {
                 serve_file(
@@ -2791,7 +4368,97 @@ fn serve_space_pages(
             Jailed::Missing => {}
         }
     }
+    // #789 front door: a space with no pages index
+    // and no root README entry still lands on its
+    // agent at the root, never a bare 404. Non-root
+    // paths stay honest 404s.
+    if rel.is_empty() || rel == "index.html" {
+        respond_front_door(brain, stream, &space);
+        return;
+    }
+    if space.root.is_none() && !space.root_readme_active() {
+        respond_json(
+            stream,
+            "404 Not Found",
+            &json!({"error": format!(
+                "web: space {slug:?} has no pages/ folder (agent front door at /localhost/{slug}/ only)"
+            )}),
+        );
+        return;
+    }
     jailed_error(stream, "page", false);
+}
+
+fn respond_front_door(brain: &Brain, stream: &mut TcpStream, space: &SpaceEntry) {
+    respond(
+        stream,
+        "200 OK",
+        "text/html; charset=utf-8",
+        space_front_door_html(&brain.session(), &space.label, &space.slug)
+            .as_bytes(),
+        &[
+            ("Content-Security-Policy", DASHBOARD_CSP.into()),
+            ("Cache-Control", "no-store".into()),
+        ],
+    );
+}
+
+
+/// Serve the agent detail page (refs #786) at
+/// `/localhost/agent/<slug>/`: token required by
+/// caller, unknown slug is a named 404, bare slug
+/// redirects to the trailing-slash form. The page is
+/// a live face over the same snapshot/WebSocket —
+/// no second brain, no send/terminal/exec.
+fn serve_agent_detail(brain: &Brain, stream: &mut TcpStream, raw_path: &str) {
+    let rest = raw_path
+        .strip_prefix("/localhost/agent")
+        .unwrap_or("")
+        .trim_start_matches('/');
+    let (slug_raw, trailing) = match rest.split_once('/') {
+        Some((slug, _)) => (slug, true),
+        None => (rest, false),
+    };
+    let slug = percent_decode(slug_raw);
+    let snapshot = brain.snapshot_value();
+    let known = snapshot
+        .get("agents")
+        .and_then(Value::as_array)
+        .is_some_and(|agents| {
+            agents.iter().any(|a| {
+                a.get("slug").and_then(Value::as_str) == Some(slug.as_str())
+            })
+        });
+    if !known {
+        respond_json(
+            stream,
+            "404 Not Found",
+            &json!({"error": format!(
+                "web: no such agent {slug:?} (open from dashboard Needs you / Now; the pane may have closed)"
+            )}),
+        );
+        return;
+    }
+    if !trailing {
+        respond(
+            stream,
+            "301 Moved Permanently",
+            "text/plain; charset=utf-8",
+            b"",
+            &[("Location", format!("/localhost/agent/{slug}/"))],
+        );
+        return;
+    }
+    respond(
+        stream,
+        "200 OK",
+        "text/html; charset=utf-8",
+        agent_detail_html(&brain.session(), &slug).as_bytes(),
+        &[
+            ("Content-Security-Policy", DASHBOARD_CSP.into()),
+            ("Cache-Control", "no-store".into()),
+        ],
+    );
 }
 
 /// Page chrome for a rendered markdown document
@@ -2862,63 +4529,6 @@ const MD_CSS: &str = "body{font-family:ui-sans-serif,system-ui,sans-serif;backgr
 .md details{border:1px solid #262b36;border-radius:.4rem;padding:.6rem 1rem;margin:1rem 0}\
 .md summary{cursor:pointer}";
 
-/// Serve the agent detail page (refs #786) at
-/// `/localhost/agent/<slug>/`: token required by
-/// caller, unknown slug is a named 404, bare slug
-/// redirects to the trailing-slash form. The page is
-/// a live face over the same snapshot/WebSocket —
-/// no second brain, no send/terminal/exec.
-fn serve_agent_detail(brain: &Brain, stream: &mut TcpStream, raw_path: &str) {
-    let rest = raw_path
-        .strip_prefix("/localhost/agent")
-        .unwrap_or("")
-        .trim_start_matches('/');
-    let (slug_raw, trailing) = match rest.split_once('/') {
-        Some((slug, _)) => (slug, true),
-        None => (rest, false),
-    };
-    let slug = markdown::percent_decode(slug_raw);
-    let snapshot = brain.snapshot_value();
-    let known = snapshot
-        .get("agents")
-        .and_then(Value::as_array)
-        .is_some_and(|agents| {
-            agents.iter().any(|a| {
-                a.get("slug").and_then(Value::as_str) == Some(slug.as_str())
-            })
-        });
-    if !known {
-        respond_json(
-            stream,
-            "404 Not Found",
-            &json!({"error": format!(
-                "web: no such agent {slug:?} (open from dashboard Needs you / Now; the pane may have closed)"
-            )}),
-        );
-        return;
-    }
-    if !trailing {
-        respond(
-            stream,
-            "301 Moved Permanently",
-            "text/plain; charset=utf-8",
-            b"",
-            &[("Location", format!("/localhost/agent/{slug}/"))],
-        );
-        return;
-    }
-    respond(
-        stream,
-        "200 OK",
-        "text/html; charset=utf-8",
-        agent_detail_html(&brain.session(), &slug).as_bytes(),
-        &[
-            ("Content-Security-Policy", DASHBOARD_CSP.into()),
-            ("Cache-Control", "no-store".into()),
-        ],
-    );
-}
-
 /// Published report page (refs #782/#790): same
 /// renderer, safe trust, sandboxed by CSP. Relative
 /// links have no jail, so they stay plain text;
@@ -2953,7 +4563,7 @@ const m = location.hash.match(/#t=([A-Za-z0-9_-]+)/);
 if (m) {{
   fetch('/auth', {{method:'POST', headers:{{'Content-Type':'application/json'}},
     body: JSON.stringify({{token: m[1]}})}})
-  .then(r => {{ if (r.ok) {{ history.replaceState(null,'','/');
+  .then(r => {{ if (r.ok) {{ history.replaceState(null,'',location.pathname);
       location.reload(); }}
     else document.getElementById('msg').textContent =
       'That link is no longer valid (rotated?). Copy a fresh link from the TUI menu.'; }})
@@ -2983,7 +4593,7 @@ h1{{font-size:1rem;margin:0 0 .25rem}} h2{{font-size:.85rem;text-transform:upper
 .error .dot{{background:#e05d5d}} .done .dot{{background:#4c8dff}}
 .dim{{color:#8fa3bf}} .grow{{flex:1}} a{{color:#7aa2f7}} a:focus-visible,button:focus-visible{{outline:2px solid #7aa2f7;outline-offset:1px}}
 button{{background:#232936;color:#d8dee9;border:1px solid #39415a;border-radius:.35rem;padding:.2rem .6rem;cursor:pointer;font:inherit}}
-button:disabled{{opacity:.45;cursor:default}} .body{{flex-basis:100%}} .body code{{background:#232936;padding:.05em .3em;border-radius:.3em}}
+button:disabled{{opacity:.45;cursor:default}} .body{{flex-basis:100%}} .body code{{background:#161a21;padding:.05rem .3rem;border-radius:.25rem}}
 #stale{{color:#e8b13c}}
 </style></head><body>
 <p><a href="/">&larr; dashboard</a></p>
@@ -3122,20 +4732,33 @@ function render() {{
       'agent unknown — pane closed or hc disconnected; nothing guessed'));
     return;
   }}
-  document.getElementById('title').textContent =
-    (a.agent_kind || a.label) + ' · ' + a.address;
+  const registered = a.kind === 'registered';
+  document.getElementById('title').textContent = registered
+    ? a.label + (a.topic ? ' · ' + a.topic : '')
+    : (a.agent_kind || a.label) + ' · ' + a.address;
   const section = (title) => {{ const h = el('h2', null, title);
     app.appendChild(h); const box = el('div'); app.appendChild(box); return box; }};
   let box = section('Agent');
-  const r = row(a.status === 'blocked' ? 'blocked' :
-    a.status === 'working' ? 'working' : '');
-  r.appendChild(el('span','grow', a.label + ' · ' + a.address));
-  r.appendChild(el('span','dim',
-    (a.agent_kind || 'agent kind unknown') + ' · ' + a.status +
-    ' for ' + ageSecs(a.age_secs) +
-    (a.reach ? ' · ' + a.reach : '')));
-  r.appendChild(actionButton('focus', {{action:'focus', pane:a.address}}));
-  if (a.status === 'blocked') {{
+  const r = row(a.status === 'blocked' || a.status === 'needs-you'
+    ? 'blocked' : a.status === 'working' ? 'working' :
+    a.status === 'done' ? 'done' : '');
+  if (registered) {{
+    r.appendChild(el('span','grow',
+      a.label + (a.topic ? ' · ' + a.topic : '')));
+    r.appendChild(el('span','dim',
+      a.status + ' · sidechat, no pane · last seen ' +
+      ageSecs(a.age_secs) + ' ago' +
+      (a.stale ? ' · stale (heartbeat TTL passed)' : '') +
+      (a.source ? ' · ' + a.source : '')));
+  }} else {{
+    r.appendChild(el('span','grow', a.label + ' · ' + a.address));
+    r.appendChild(el('span','dim',
+      (a.agent_kind || 'agent kind unknown') + ' · ' + a.status +
+      ' for ' + ageSecs(a.age_secs) +
+      (a.reach ? ' · ' + a.reach : '')));
+    r.appendChild(actionButton('focus', {{action:'focus', pane:a.address}}));
+  }}
+  if (!registered && a.status === 'blocked') {{
     const acked = snap.core_acks && snap.core_acks[a.address];
     if (acked) r.appendChild(el('span','dim','acked by ' + acked.by));
     else r.appendChild(actionButton('ack', {{action:'ack', pane:a.address}}));
@@ -3164,7 +4787,9 @@ function render() {{
   }}
   box = section('Cards');
   const cards = (snap.cards || []).filter(c => (a.cards || []).includes(c.id));
-  if (!cards.length) box.appendChild(el('div','dim','no cards declared for this pane'));
+  if (!cards.length) box.appendChild(el('div','dim',
+    registered ? 'no cards declared for this agent'
+               : 'no cards declared for this pane'));
   for (const c of cards) box.appendChild(cardRow(c));
   box = section('Reports');
   let any = false;
@@ -3186,7 +4811,9 @@ function render() {{
       (page.stale ? ' · stale' : '')));
     box.appendChild(rr);
   }}
-  if (!any) box.appendChild(el('div','dim','no reports declared for this pane'));
+  if (!any) box.appendChild(el('div','dim',
+    registered ? 'no reports declared for this agent'
+               : 'no reports declared for this pane'));
 }}
 function applySnapshot(next) {{ snap = next; render(); }}
 fetch('/api/snapshot').then(r => r.json()).then(applySnapshot).catch(() => {{}});
@@ -3208,6 +4835,149 @@ setInterval(render, 30000);
     )
 }
 
+/// Drop-in space-agent widget (refs #789), served
+/// token-required at `/agent.js` and injected into
+/// space pages. Custom pages: add the script tag (or
+/// `data-space="<slug>"`) or call the thread/ask API
+/// directly. Text-only rendering, declared card
+/// actions only.
+fn agent_widget_js() -> &'static str {
+    r##""use strict";
+/* herdr-rtui space agent widget (refs #789).
+   Drop-in: <script src="/agent.js" defer></script>
+   on a space page (/localhost/<space>/), or set
+   data-space="<slug>" on the script tag for a custom
+   page. Same-origin + token cookie only; declared
+   card actions only, no generic exec/send. */
+(function () {
+  if (window.__rtuiAgentWidget) return;
+  window.__rtuiAgentWidget = true;
+  var script = document.currentScript;
+  var slug = (script && script.dataset && script.dataset.space) || "";
+  if (!slug) {
+    var m = location.pathname.match(/^\/localhost\/([^\/]+)\//);
+    if (m) slug = decodeURIComponent(m[1]);
+  }
+  if (!slug) return;
+  function el(tag, text) {
+    var e = document.createElement(tag);
+    if (text != null) e.textContent = text;
+    return e;
+  }
+  var box = el("section");
+  box.setAttribute("aria-label", "space agent");
+  box.style.cssText = "position:fixed;right:1rem;bottom:1rem;z-index:9999;" +
+    "width:min(24rem,calc(100vw - 2rem));max-height:70vh;overflow:auto;" +
+    "background:#101216;color:#d8dee9;border:1px solid #39415a;" +
+    "border-radius:.5rem;padding:.7rem;font:13px ui-monospace,monospace;" +
+    "box-shadow:0 4px 24px rgba(0,0,0,.45)";
+  var head = el("div", "● space agent · connecting…");
+  head.style.cssText = "font-weight:700;margin-bottom:.4rem";
+  var thread = el("div");
+  var err = el("div");
+  err.style.cssText = "color:#e8b13c;white-space:pre-wrap";
+  var input = el("textarea");
+  input.placeholder = "ask a question…";
+  input.rows = 2;
+  input.style.cssText = "width:100%;box-sizing:border-box;background:#161a21;" +
+    "color:#d8dee9;border:1px solid #39415a;border-radius:.35rem;padding:.4rem";
+  var ask = el("button", "Ask");
+  ask.style.cssText = "margin-top:.4rem;background:#232936;color:#d8dee9;" +
+    "border:1px solid #39415a;border-radius:.35rem;padding:.25rem .8rem;cursor:pointer";
+  box.appendChild(head); box.appendChild(thread); box.appendChild(err);
+  box.appendChild(input); box.appendChild(ask);
+  document.body.appendChild(box);
+  function age(ts) {
+    var s = Math.max(0, Math.floor(Date.now() / 1000) - ts);
+    return s < 60 ? s + "s" : s < 3600 ? Math.floor(s / 60) + "m" :
+      Math.floor(s / 3600) + "h";
+  }
+  function render(data) {
+    var a = data.agent || {};
+    head.textContent = "● " + (data.space.label || slug) + " agent · " +
+      (a.available ? "available" : (a.reason || "not available"));
+    var reg = (a.registered || []).map(function (r) {
+      return r.name + " (" + r.status +
+        (r.stale ? ", stale, last seen " + age(r.last_seen) + " ago" : "") + ")";
+    });
+    if (reg.length) head.textContent += " · " + reg.join(", ");
+    thread.textContent = "";
+    (data.questions || []).forEach(function (q) {
+      var row = el("div");
+      row.style.cssText = "border-top:1px solid #262b36;padding:.35rem 0;" +
+        "white-space:pre-wrap";
+      row.appendChild(el("div", "Q: " + q.text));
+      if (q.state === "answered") {
+        row.appendChild(el("div", "A: " + (q.answer || "")));
+      } else {
+        row.appendChild(el("div", q.state +
+          (q.reason ? " · " + q.reason : "") +
+          (q.state === "queued" && q.expires_at ?
+            " · expires in " + Math.max(0, q.expires_at -
+              Math.floor(Date.now() / 1000)) + "s" : "")));
+      }
+      thread.appendChild(row);
+    });
+    (data.cards || []).forEach(function (c) {
+      var row = el("div");
+      row.style.cssText = "border-top:1px solid #262b36;padding:.35rem 0";
+      row.appendChild(el("div", c.title));
+      if (c.body) row.appendChild(el("div", c.body));
+      (c.actions || []).forEach(function (act) {
+        var opts = act.kind === "choose" ? (act.options || []) : [null];
+        opts.forEach(function (opt) {
+          var b = el("button", opt || act.label || act.kind);
+          b.style.cssText = ask.style.cssText + ";margin-right:.4rem";
+          b.disabled = !!c.stale || !!c.action;
+          b.onclick = function () {
+            b.disabled = true;
+            fetch("/api/action", { method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ action: "card", card: c.id,
+                kind: act.kind, option: opt }) })
+              .then(function (r) { return r.json().then(function (v) {
+                if (!r.ok) err.textContent = v.error || "action failed";
+                refresh();
+              }); })
+              .catch(function (e) { err.textContent = "action failed: " + e; });
+          };
+          row.appendChild(b);
+        });
+      });
+      if (c.action) row.appendChild(el("div",
+        "answered: " + c.action.action + " by " + c.action.actor));
+      thread.appendChild(row);
+    });
+  }
+  function refresh() {
+    fetch("/api/space/" + encodeURIComponent(slug) + "/thread")
+      .then(function (r) { return r.json().then(function (v) {
+        if (!r.ok) { err.textContent = v.error || "agent unavailable"; return; }
+        err.textContent = ""; render(v);
+      }); })
+      .catch(function (e) { err.textContent = "agent unavailable: " + e; });
+  }
+  ask.onclick = function () {
+    var text = input.value.trim();
+    if (!text) return;
+    ask.disabled = true;
+    fetch("/api/space/" + encodeURIComponent(slug) + "/ask", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text: text }) })
+      .then(function (r) { return r.json().then(function (v) {
+        if (!r.ok) err.textContent = v.error || "ask failed";
+        else { input.value = ""; err.textContent = ""; }
+        refresh();
+      }); })
+      .catch(function (e) { err.textContent = "ask failed: " + e; })
+      .then(function () { ask.disabled = false; });
+  };
+  refresh();
+  setInterval(function () { if (!document.hidden) refresh(); }, 3000);
+})();
+"##
+}
+
 fn dashboard_html(session: &str) -> String {
     format!(
         r#"<!doctype html><html lang="en"><head><meta charset="utf-8">
@@ -3221,12 +4991,15 @@ h1{{font-size:1rem;margin:0 0 .25rem}} h2{{font-size:.85rem;text-transform:upper
 .blocked .dot,.needs-you .dot{{background:#e8b13c}} .working .dot{{background:#57c785}}
 .error .dot{{background:#e05d5d}} .done .dot{{background:#4c8dff}}
 .dim{{color:#8fa3bf}} .grow{{flex:1}} a{{color:#7aa2f7}} a.row{{text-decoration:none;color:inherit;cursor:pointer}} a.row:hover{{border-color:#39415a}} a.row:focus-visible{{outline:2px solid #7aa2f7;outline-offset:1px}} a.page-link{{margin-left:1.4rem}} button{{background:#232936;color:#d8dee9;border:1px solid #39415a;border-radius:.35rem;padding:.2rem .6rem;cursor:pointer;font:inherit}}
-button:disabled{{opacity:.45;cursor:default}} .body{{flex-basis:100%}} .body code{{background:#232936;padding:.05em .3em;border-radius:.3em}}
+button:disabled{{opacity:.45;cursor:default}} .body{{flex-basis:100%}} .body code{{background:#161a21;padding:.05rem .3rem;border-radius:.25rem}}
 #stale{{color:#e8b13c}} iframe{{width:100%;height:24rem;border:1px solid #262b36;border-radius:.4rem;background:#fff}}
+.badge{{color:#8fa3bf;border:1px solid #39415a;border-radius:.6rem;padding:.05rem .45rem;font-size:.75rem}}
+input,select{{background:#232936;color:#d8dee9;border:1px solid #39415a;border-radius:.35rem;padding:.2rem .4rem;font:inherit}}
+input[type=color]{{padding:0;width:2.2rem;height:1.6rem}} label{{display:inline-flex;gap:.3rem;align-items:center;margin-right:.6rem}}
 </style></head><body>
 <h1>herdr-rtui · {session}</h1>
 <div class="dim" id="meta">connecting…</div><div id="stale"></div>
-<main id="app"></main>
+<main id="app"></main><section id="config"></section>
 <script>
 "use strict";
 const seenOrder = new Map(); let orderCounter = 0;
@@ -3265,6 +5038,16 @@ function actionButton(label, body) {{
   b.onclick = () => postAction(body, b);
   return b;
 }}
+function registeredRow(a) {{
+  const r = row(a.stale ? '' : a.status);
+  const link = el('a','grow agent-link',
+    a.label + (a.topic ? ' · ' + a.topic : ''));
+  link.href = a.href; r.appendChild(link);
+  r.appendChild(el('span','dim',
+    a.status + ' · sidechat · last seen ' + age(a.last_seen) + ' ago' +
+    (a.stale ? ' · stale' : '')));
+  return r;
+}}
 function render() {{
   if (!snap) return;
   const app = document.getElementById('app'); app.textContent = '';
@@ -3293,6 +5076,10 @@ function render() {{
   for (const c of cards.filter(c => c.status === 'needs-you')) {{
     any = true; box.appendChild(cardRow(c));
   }}
+  for (const a of (snap.agents || []).filter(a =>
+      a.kind === 'registered' && a.status === 'needs-you' && !a.stale)) {{
+    any = true; box.appendChild(registeredRow(a));
+  }}
   if (!any) empty(box, 'nothing needs you');
   // Now
   box = section('Now'); any = false;
@@ -3310,6 +5097,11 @@ function render() {{
   for (const c of cards.filter(c => c.status === 'working')) {{
     any = true; box.appendChild(cardRow(c));
   }}
+  for (const a of (snap.agents || []).filter(a =>
+      a.kind === 'registered' &&
+      (a.status !== 'needs-you' || a.stale))) {{
+    any = true; box.appendChild(registeredRow(a));
+  }}
   if (!any) empty(box, 'nothing working');
   // Spaces + machines
   box = section('Spaces + machines');
@@ -3321,7 +5113,11 @@ function render() {{
   }}
   for (const s of stableSort(snap.spaces || [], s => 'space:' + s.id)) {{
     const r = row(s.status === 'blocked' ? 'blocked' : s.status === 'working' ? 'working' : '');
+    if (s.color) r.firstChild.style.background = s.color;
     r.appendChild(el('span','grow', s.label));
+    if (s.href) {{ const link = el('a','grow', s.label);
+      link.href = s.href; r.appendChild(link); }}
+    else r.appendChild(el('span','grow', s.label));
     r.appendChild(el('span','dim', s.machine + ' · ' + s.panes + ' panes' +
       (s.status ? ' · ' + s.status : '')));
     box.appendChild(r);
@@ -3399,6 +5195,155 @@ function render() {{
     r.appendChild(el('span','dim', m.error || 'broken'));
     box.appendChild(r);
   }}
+  renderConfig();
+}}
+
+// Config (refs #787 slice 1): Space tab edits each
+// space's .herdr/config.json safe keys through the
+// daemon; Global tab is slice 2, labelled not faked.
+// Re-render guard: unchanged entries or focus inside
+// the editor keeps in-progress input across WebSocket
+// snapshot updates.
+let configSpaceId = null;
+let configGuard = '';
+async function postSpaceConfig(body, btn) {{
+  if (btn) btn.disabled = true;
+  try {{
+    const r = await fetch('/api/space-config', {{method:'POST',
+      headers:{{'Content-Type':'application/json'}}, body: JSON.stringify(body)}});
+    const v = await r.json().catch(() => ({{}}));
+    if (!r.ok) alert(v.error || ('space config save failed: ' + r.status));
+    else {{
+      configGuard = '';
+      const s = await fetch('/api/snapshot');
+      if (s.ok) applySnapshot(await s.json());
+    }}
+  }} catch (e) {{ alert('space config save failed: ' + e); }}
+  if (btn) btn.disabled = false;
+}}
+function configRow(entry, key, label, control, readValue) {{
+  const info = entry.values[key] || {{value:null, source:'default'}};
+  const r = el('div','row');
+  r.appendChild(el('span','grow', label));
+  r.appendChild(control);
+  r.appendChild(el('span','badge', info.source));
+  const save = el('button', null, 'Save');
+  save.onclick = () => postSpaceConfig(
+    {{space: entry.id, key:key, value: readValue()}}, save);
+  r.appendChild(save);
+  const reset = el('button', null, 'Reset');
+  reset.disabled = info.source !== 'this space';
+  reset.title = 'Remove this key from .herdr/config.json (other keys kept)';
+  reset.onclick = () => postSpaceConfig(
+    {{space: entry.id, key:key, value:null}}, reset);
+  r.appendChild(reset);
+  return r;
+}}
+function renderConfig() {{
+  const box = document.getElementById('config');
+  if (!box || !snap) return;
+  const entries = snap.space_configs || [];
+  const guard = JSON.stringify(entries);
+  if (guard === configGuard) return;
+  if (box.contains(document.activeElement)) return;
+  configGuard = guard;
+  box.textContent = '';
+  box.appendChild(el('h2', null, 'Config'));
+  const tabs = el('div','row');
+  const globalTab = el('button', null, 'Global (slice 2)');
+  globalTab.disabled = true;
+  globalTab.title = 'Global settings.json editor lands in slice 2 (#787)';
+  tabs.appendChild(globalTab);
+  const spaceTab = el('button', null, 'Space');
+  spaceTab.disabled = true;
+  tabs.appendChild(spaceTab);
+  tabs.appendChild(el('span','dim',
+    '.herdr/config.json safe keys; settings.json stays the global default'));
+  box.appendChild(tabs);
+  if (!entries.length) {{
+    box.appendChild(el('div','dim',
+      'no local spaces with a working dir yet'));
+    return;
+  }}
+  const entry = entries.find(e => e.id === configSpaceId) || entries[0];
+  configSpaceId = entry.id;
+  const pick = el('div','row');
+  pick.appendChild(el('span','grow','Space'));
+  const select = document.createElement('select');
+  for (const e of entries) {{
+    const opt = document.createElement('option');
+    opt.value = e.id; opt.textContent = e.label;
+    opt.selected = e.id === entry.id;
+    select.appendChild(opt);
+  }}
+  select.onchange = () => {{
+    configSpaceId = select.value; configGuard = ''; renderConfig();
+  }};
+  pick.appendChild(select);
+  box.appendChild(pick);
+  box.appendChild(el('div','dim', entry.path + (entry.exists ? '' :
+    ' — not created yet, created on first save')));
+  for (const w of entry.warnings || []) {{
+    const r = row('error');
+    r.appendChild(el('span','grow', w));
+    box.appendChild(r);
+  }}
+  const values = entry.values;
+  // color: picker + hex text, kept in sync
+  const colorWrap = el('span');
+  const colorPick = document.createElement('input');
+  colorPick.type = 'color';
+  colorPick.value = values.color.value || '#888888';
+  const colorText = document.createElement('input');
+  colorText.type = 'text'; colorText.size = 8;
+  colorText.placeholder = '#rrggbb';
+  colorText.value = values.color.value || '';
+  colorPick.oninput = () => {{ colorText.value = colorPick.value; }};
+  colorText.onchange = () => {{
+    if (/^#[0-9a-fA-F]{{6}}$/.test(colorText.value))
+      colorPick.value = colorText.value;
+  }};
+  colorWrap.appendChild(colorPick);
+  colorWrap.appendChild(colorText);
+  box.appendChild(configRow(entry, 'color', 'color', colorWrap,
+    () => colorText.value.trim()));
+  const boolControl = (key) => {{
+    const input = document.createElement('input');
+    input.type = 'checkbox';
+    input.checked = !!values[key].value;
+    return input;
+  }};
+  const pagesBox = boolControl('web.pages');
+  box.appendChild(configRow(entry, 'web.pages', 'web.pages', pagesBox,
+    () => pagesBox.checked));
+  const dirInput = document.createElement('input');
+  dirInput.type = 'text'; dirInput.size = 16;
+  dirInput.value = values['web.pages_dir'].value || 'pages';
+  box.appendChild(configRow(entry, 'web.pages_dir', 'web.pages_dir',
+    dirInput, () => dirInput.value.trim()));
+  const stackBox = boolControl('stack_default');
+  box.appendChild(configRow(entry, 'stack_default', 'stack_default',
+    stackBox, () => stackBox.checked));
+  const pinnedWrap = el('span');
+  const pinnedBoxes = [];
+  if (!(entry.installed_mods || []).length) {{
+    pinnedWrap.appendChild(el('span','dim','no installed mods'));
+  }}
+  for (const name of entry.installed_mods || []) {{
+    const label = document.createElement('label');
+    const input = document.createElement('input');
+    input.type = 'checkbox'; input.value = name;
+    input.checked = (values.pinned_mods.value || []).includes(name);
+    label.appendChild(input);
+    label.appendChild(document.createTextNode(name));
+    pinnedWrap.appendChild(label);
+    pinnedBoxes.push(input);
+  }}
+  pinnedWrap.appendChild(el('span','dim',
+    ' (stored + validated; TUI dock apply later)'));
+  box.appendChild(configRow(entry, 'pinned_mods', 'pinned_mods',
+    pinnedWrap,
+    () => pinnedBoxes.filter(b => b.checked).map(b => b.value)));
 }}
 // Card body inline markdown (refs #790): bold,
 // italic, code, links, line breaks only — no
@@ -3464,7 +5409,9 @@ function parseInlineInto(parent, s) {{
 }}
 function cardRow(c) {{
   const r = row(c.status);
-  const agent = c.pane && (snap.agents || []).find(x => x.address === c.pane);
+  const agent = (snap.agents || []).find(x =>
+    (c.pane && x.address === c.pane) ||
+    (c.agent && x.agent_id === c.agent));
   if (agent) {{ const link = el('a','grow agent-link', c.title);
     link.href = agent.href; r.appendChild(link); }}
   else r.appendChild(el('span','grow', c.title));
@@ -4081,7 +6028,8 @@ pub fn open_dashboard(url: &str) -> Result<(), String> {
 /// CLI surface for the dashboard brain (refs #782):
 /// publish-card / publish-report / publish-html /
 /// wait-action / ack-action / web-info / web-rotate /
-/// daemon-stop. All talk to the daemon over the
+/// daemon-stop, plus agent presence + answer (#789):
+/// agent-register / agent-heartbeat / agent-answer. All talk to the daemon over the
 /// owner-only headless socket; publishing ensures the
 /// daemon first so an agent/tool can publish before any
 /// TUI opens. Returns text to print.
@@ -4096,6 +6044,12 @@ pub fn cli_command(raw: &[String], version: &str) -> Result<String, String> {
     let mut title_arg: Option<String> = None;
     let mut ttl_secs: Option<u64> = None;
     let mut pane_arg: Option<String> = None;
+    let mut name_arg: Option<String> = None;
+    let mut topic_arg: Option<String> = None;
+    let mut status_arg: Option<String> = None;
+    let mut space_arg: Option<String> = None;
+    let mut text_arg: Option<String> = None;
+    let mut agent_arg: Option<String> = None;
     let mut positional: Vec<String> = Vec::new();
     let mut it = raw[1..].iter();
     while let Some(arg) = it.next() {
@@ -4140,6 +6094,30 @@ pub fn cli_command(raw: &[String], version: &str) -> Result<String, String> {
             "--pane" => {
                 pane_arg =
                     Some(it.next().ok_or("--pane needs a value")?.clone())
+            }
+            "--name" => {
+                name_arg =
+                    Some(it.next().ok_or("--name needs a value")?.clone())
+            }
+            "--topic" => {
+                topic_arg =
+                    Some(it.next().ok_or("--topic needs a value")?.clone())
+            }
+            "--status" => {
+                status_arg =
+                    Some(it.next().ok_or("--status needs a value")?.clone())
+            }
+            "--space" => {
+                space_arg =
+                    Some(it.next().ok_or("--space needs a value")?.clone())
+            }
+            "--text" => {
+                text_arg =
+                    Some(it.next().ok_or("--text needs a value")?.clone())
+            }
+            "--agent" => {
+                agent_arg =
+                    Some(it.next().ok_or("--agent needs a value")?.clone())
             }
             "--timeout" => {
                 timeout_secs = it
@@ -4237,6 +6215,7 @@ pub fn cli_command(raw: &[String], version: &str) -> Result<String, String> {
                     "report": {
                         "id": id, "title": title,
                         "markdown": text, "ttl_secs": ttl_secs, "pane": pane_arg,
+                        "agent": agent_arg, "space": space_arg,
                     },
                 })
             } else {
@@ -4245,10 +6224,63 @@ pub fn cli_command(raw: &[String], version: &str) -> Result<String, String> {
                     "page": {
                         "id": id, "title": title,
                         "html": text, "ttl_secs": ttl_secs, "pane": pane_arg,
+                        "agent": agent_arg, "space": space_arg,
                     },
                 })
             };
             let reply = request(req)?;
+            Ok(serde_json::to_string_pretty(&reply).unwrap())
+        }
+        "agent-register" => {
+            ensure_daemon(&target, version)?;
+            let reply = request(json!({
+                "id": 1, "type": "agent-register",
+                "agent": {
+                    "id": id_arg.ok_or(
+                        "agent-register needs --id <stable-id>")?,
+                    "name": name_arg.ok_or(
+                        "agent-register needs --name <name>")?,
+                    "topic": topic_arg.unwrap_or_default(),
+                    "status": status_arg.unwrap_or_else(
+                        || "working".into()),
+                    "space": space_arg,
+                    "ttl_secs": ttl_secs,
+                },
+            }))?;
+            Ok(serde_json::to_string_pretty(&reply).unwrap())
+        }
+        "agent-heartbeat" => {
+            ensure_daemon(&target, version)?;
+            let reply = request(json!({
+                "id": 1, "type": "agent-heartbeat",
+                "agent": {
+                    "id": id_arg.ok_or(
+                        "agent-heartbeat needs --id <stable-id>")?,
+                    "status": status_arg,
+                    "topic": topic_arg,
+                },
+            }))?;
+            Ok(serde_json::to_string_pretty(&reply).unwrap())
+        }
+        "agent-answer" => {
+            ensure_daemon(&target, version)?;
+            let question = positional
+                .first()
+                .ok_or("agent-answer needs a question id")?
+                .clone();
+            let text = match text_arg {
+                Some(text) => text,
+                None => positional[1..].join(" "),
+            };
+            if text.trim().is_empty() {
+                return Err(
+                    "agent-answer needs --text \"<answer>\"".into(),
+                );
+            }
+            let reply = request(json!({
+                "id": 1, "type": "agent-answer",
+                "question": question, "text": text,
+            }))?;
             Ok(serde_json::to_string_pretty(&reply).unwrap())
         }
         "wait-action" => {
@@ -4281,6 +6313,9 @@ pub fn cli_command(raw: &[String], version: &str) -> Result<String, String> {
 }
 
 pub const CLI_VERBS: &[&str] = &[
+    "agent-register",
+    "agent-heartbeat",
+    "agent-answer",
     "publish-card",
     "publish-report",
     "publish-html",
@@ -4343,9 +6378,9 @@ mod tests {
     #[test]
     fn host_origin_rebinding_rejected() {
         let mut req = Request {
+            query: String::new(),
             method: "GET".into(),
             path: "/".into(),
-            query: String::new(),
             headers: HashMap::new(),
             body: Vec::new(),
         };
@@ -4848,8 +6883,20 @@ mod tests {
             client.read_to_string(&mut out).unwrap();
             out
         };
-        assert!(get("/localhost/alpha/", false).contains("401"));
-        assert!(get("/localhost/alpha/", true).contains("hello a"));
+        let login = get("/localhost/alpha/", false);
+        assert!(login.contains("needs its token link"), "{login}");
+        assert!(!login.contains("hello a"), "no page leak pre-auth");
+        let alpha_page = get("/localhost/alpha/", true);
+        assert!(alpha_page.contains("hello a"));
+        // Agent widget injected into space pages (#789).
+        assert!(alpha_page.contains("/agent.js"), "{alpha_page}");
+        // No-pages local space gets the agent front door.
+        let front = get("/localhost/nopages/", true);
+        assert!(front.contains("200 OK"), "{front}");
+        assert!(front.contains("front door"), "{front}");
+        assert!(front.contains("/agent.js"));
+        assert!(get("/localhost/nopages/other.html", true)
+            .contains("404"));
         assert!(get("/localhost/alpha/sub/flow.html", true).contains("flow"));
         assert!(get("/localhost/alpha-2/", true).contains("hello b"));
         let redirect = get("/localhost/alpha", true);
@@ -4857,7 +6904,7 @@ mod tests {
         assert!(redirect.contains("Location: /localhost/alpha/"));
         let unknown = get("/localhost/nope/", true);
         assert!(unknown.contains("404"), "{unknown}");
-        assert!(unknown.contains("no such space pages"));
+        assert!(unknown.contains("no such space"));
         assert!(
             get("/localhost/alpha/%2e%2e/%2e%2e/secret.txt", true)
                 .contains("403")
@@ -4964,7 +7011,8 @@ mod tests {
             client.read_to_string(&mut out).unwrap();
             out
         };
-        assert!(get("/localhost/agent/claude-t1/", false).contains("401"));
+        let login = get("/localhost/agent/claude-t1/", false);
+        assert!(login.contains("needs its token link"), "{login}");
         let detail = get("/localhost/agent/claude-t1/", true);
         assert!(detail.contains("200 OK"), "{detail}");
         assert!(detail.contains("claude-t1"));
@@ -4983,7 +7031,510 @@ mod tests {
         assert!(dash.contains("link.href = a.href"));
         assert!(dash.contains("r.appendChild(agentLink(p))"));
     }
+    #[test]
+    fn space_config_editor_pages_apply_and_warnings_787() {
+        let base = std::env::temp_dir().join(format!(
+            "herdr-rtui-web-test-{}-space-config",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        let a = base.join("alpha");
+        let b = base.join("beta");
+        for dir in [&a, &b] {
+            std::fs::create_dir_all(dir.join("pages")).unwrap();
+            std::fs::write(dir.join("pages/index.html"), "pages")
+                .unwrap();
+        }
+        std::fs::create_dir_all(b.join("site")).unwrap();
+        std::fs::write(b.join("site/index.html"), "renamed").unwrap();
+        let brain = test_brain("space-config-brain");
+        brain.set_space_defaults(SpaceDefaults {
+            stack_default: false,
+            stack_source: "settings.json".into(),
+            space_colors: [("beta".to_string(), "#123456".to_string())]
+                .into_iter()
+                .collect(),
+            pinned_mods: vec!["clock".into()],
+            pinned_source: "settings.json".into(),
+            installed_mods: vec!["clock".into(), "files".into()],
+        });
+        let space = |id: &str, label: &str, dir: &PathBuf| {
+            json!({"id": id, "label": label, "machine": "local",
+                   "dir": dir.display().to_string(), "panes": 1,
+                   "status": null})
+        };
+        brain.set_snapshot(json!({
+            "type": "snapshot", "live": true, "source": "hc",
+            "machines": [], "panes": [], "mods": [], "handover": null,
+            "spaces": [space("s1", "alpha", &a), space("s2", "beta", &b)],
+        }));
+        // No file yet: defaults + settings.json badges, no
+        // .herdr created by reading.
+        let snap = brain.snapshot_value();
+        let entries = snap["space_configs"].as_array().unwrap();
+        assert_eq!(entries.len(), 2, "{entries:?}");
+        assert_eq!(entries[0]["exists"], false);
+        assert_eq!(entries[0]["values"]["web.pages"]["source"], "default");
+        assert_eq!(
+            entries[0]["values"]["stack_default"]["source"],
+            "settings.json"
+        );
+        assert_eq!(entries[1]["values"]["color"]["value"], "#123456");
+        assert_eq!(snap["spaces"][1]["color"], "#123456");
+        assert!(!a.join(".herdr").exists());
+        assert_eq!(snap["static_pages"].as_array().unwrap().len(), 2);
 
+        // Save color + pages off for alpha: file created on
+        // first save, applies live, unknown keys preserved.
+        brain
+            .space_config_write("s1", "color", Some(&json!("#39c5cf")))
+            .unwrap();
+        assert!(a.join(".herdr/config.json").exists());
+        let raw = std::fs::read_to_string(a.join(".herdr/config.json"))
+            .unwrap();
+        std::fs::write(
+            a.join(".herdr/config.json"),
+            raw.replace(
+                "\"color\": \"#39c5cf\"",
+                "\"color\": \"#39c5cf\", \"env\": {\"X\": \"1\"}",
+            ),
+        )
+        .unwrap();
+        brain
+            .space_config_write("s1", "web.pages", Some(&json!(false)))
+            .unwrap();
+        let snap = brain.snapshot_value();
+        assert_eq!(snap["spaces"][0]["color"], "#39c5cf");
+        let pages = snap["static_pages"].as_array().unwrap();
+        assert_eq!(pages.len(), 1, "{pages:?}");
+        assert_eq!(pages[0]["slug"], "beta");
+        // Pages off stops static serving only: the #789
+        // agent front door + ask thread stay for alpha.
+        assert_eq!(snap["spaces"][0]["slug"], "alpha");
+        assert_eq!(snap["spaces"][0]["href"], "/localhost/alpha/");
+        assert!(brain.space_thread("alpha").is_ok());
+        let entry = &snap["space_configs"][0];
+        assert_eq!(entry["values"]["color"]["source"], "this space");
+        assert!(
+            entry["warnings"][0]
+                .as_str()
+                .unwrap()
+                .contains("\"env\""),
+            "{entry:?}"
+        );
+        // Unknown key survived the daemon write.
+        let raw: Value = serde_json::from_str(
+            &std::fs::read_to_string(a.join(".herdr/config.json"))
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(raw["env"]["X"], "1");
+
+        // pages_dir rename for beta serves site/ instead.
+        brain
+            .space_config_write(
+                "s2",
+                "web.pages_dir",
+                Some(&json!("site")),
+            )
+            .unwrap();
+        let snap = brain.snapshot_value();
+        let pages = snap["static_pages"].as_array().unwrap();
+        assert_eq!(pages.len(), 1, "{pages:?}");
+        assert_eq!(pages[0]["slug"], "beta");
+        assert_eq!(pages[0]["pages"][0]["name"], "index.html");
+        // Renamed pages_dir keeps the front-door slug.
+        assert_eq!(snap["spaces"][1]["href"], "/localhost/beta/");
+
+        // Escape + unknown pinned + unknown space refused.
+        assert!(brain
+            .space_config_write(
+                "s2",
+                "web.pages_dir",
+                Some(&json!("../outside")),
+            )
+            .is_err());
+        assert!(brain
+            .space_config_write(
+                "s2",
+                "pinned_mods",
+                Some(&json!(["nope"])),
+            )
+            .is_err());
+        assert!(brain
+            .space_config_write("nope", "color", Some(&json!("#39c5cf")))
+            .is_err());
+
+        // Reset removes only that key; pages serve again.
+        brain.space_config_write("s1", "web.pages", None).unwrap();
+        let snap = brain.snapshot_value();
+        assert_eq!(snap["static_pages"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            snap["space_configs"][0]["values"]["color"]["value"],
+            "#39c5cf"
+        );
+
+        // Dashboard carries the Config editor (Space tab
+        // functional, Global labelled slice 2).
+        let dash = dashboard_html("test");
+        assert!(dash.contains("Global (slice 2)"));
+        assert!(dash.contains("/api/space-config"));
+        assert!(dash.contains("renderConfig"));
+    }
+
+
+    #[test]
+    fn registered_agent_presence_heartbeat_and_stale() {
+        let brain = test_brain("presence");
+        // No panes at all: registered row still shows.
+        brain.set_snapshot(json!({
+            "type": "snapshot", "live": false, "source": "hc",
+            "machines": [], "spaces": [], "panes": [],
+            "mods": [], "handover": null,
+        }));
+        let reg = brain.register_agent(&json!({"agent": {
+            "id": "sidechat-r", "name": "Mael",
+            "topic": "Agent available web -R",
+            "status": "working", "space": "alpha",
+            "ttl_secs": 60,
+        }}), "cli:test").unwrap();
+        assert_eq!(reg["agent"]["stale"], false);
+        assert!(reg["agent"]["last_seen"].as_u64().unwrap() > 0);
+        // Validation named.
+        assert!(brain.register_agent(&json!({"agent": {
+            "id": "x", "name": "X", "status": "bogus",
+        }}), "s").unwrap_err().contains("invalid"));
+        assert!(brain.register_agent(&json!({"agent": {
+            "id": "x", "name": "X", "ttl_secs": 5,
+        }}), "s").unwrap_err().contains("ttl_secs"));
+        assert!(brain.register_agent(&json!({"agent": {
+            "id": "x", "name": "X", "space": "Not A Slug",
+        }}), "s").is_err());
+        // Heartbeat unknown id: named, register first.
+        assert!(brain.heartbeat_agent(&json!({"agent": {
+            "id": "nope",
+        }}), "s").unwrap_err().contains("register first"));
+        // Card/report attach by agent id + space.
+        brain.publish_card(&json!({"card": {
+            "id": "pick", "title": "Pick?", "status": "needs-you",
+            "agent": "sidechat-r", "space": "alpha",
+            "actions": ["approve", "decline"],
+        }}), "cli:test").unwrap();
+        brain.publish_report(&json!({"report": {
+            "id": "notes", "title": "Notes", "markdown": "hi",
+            "agent": "sidechat-r", "space": "alpha",
+        }}), "cli:test").unwrap();
+        let snap = brain.snapshot_value();
+        let agents = snap["agents"].as_array().unwrap();
+        assert_eq!(agents.len(), 1);
+        let row = &agents[0];
+        assert_eq!(row["kind"], "registered");
+        assert_eq!(row["slug"], "sidechat-r");
+        assert_eq!(row["href"], "/localhost/agent/sidechat-r/");
+        assert_eq!(row["label"], "Mael");
+        assert_eq!(row["topic"], "Agent available web -R");
+        assert_eq!(row["status"], "working");
+        assert_eq!(row["stale"], false);
+        assert_eq!(row["pages_href"], "/localhost/alpha/");
+        assert_eq!(row["cards"], json!(["pick"]));
+        assert_eq!(row["reports"], json!(["notes"]));
+        assert_eq!(snap["cards"][0]["agent"], "sidechat-r");
+        assert_eq!(snap["cards"][0]["space"], "alpha");
+        assert_eq!(snap["reports"][0]["agent"], "sidechat-r");
+        // Heartbeat updates status + last-seen.
+        let before = row["last_seen"].as_u64().unwrap();
+        {
+            let mut inner = brain.inner.lock().unwrap();
+            inner.registered_agents[0].last_seen = before - 30;
+        }
+        let beat = brain.heartbeat_agent(&json!({"agent": {
+            "id": "sidechat-r", "status": "needs-you",
+        }}), "cli:test").unwrap();
+        assert_eq!(beat["agent"]["status"], "needs-you");
+        assert!(beat["agent"]["last_seen"].as_u64().unwrap() >= before);
+        // Past TTL: stale + last-seen, status never
+        // rewritten to done.
+        {
+            let mut inner = brain.inner.lock().unwrap();
+            inner.registered_agents[0].last_seen =
+                now_unix_secs().saturating_sub(3600);
+        }
+        let snap = brain.snapshot_value();
+        let row = &snap["agents"][0];
+        assert_eq!(row["stale"], true);
+        assert_eq!(row["status"], "needs-you");
+        assert!(row["age_secs"].as_u64().unwrap() >= 3600);
+        // Re-register updates in place, keeps order/seq.
+        let seq = row["seq"].clone();
+        brain.register_agent(&json!({"agent": {
+            "id": "sidechat-r", "name": "Mael",
+            "topic": "still here", "status": "done",
+        }}), "cli:test").unwrap();
+        let snap = brain.snapshot_value();
+        assert_eq!(snap["agents"].as_array().unwrap().len(), 1);
+        assert_eq!(snap["agents"][0]["status"], "done");
+        assert_eq!(snap["agents"][0]["stale"], false);
+        assert_eq!(snap["agents"][0]["topic"], "still here");
+        let _ = seq;
+        // Dashboard/detail know registered rows.
+        let dash = dashboard_html("test");
+        assert!(dash.contains("registeredRow"));
+        assert!(dash.contains("last seen"));
+        let detail = agent_detail_html("test", "sidechat-r");
+        assert!(detail.contains("sidechat, no pane"));
+        assert!(detail.contains("no cards declared for this agent"));
+    }
+
+    fn qa_brain(name: &str, panes: Value) -> Arc<Brain> {
+        let brain = test_brain(name);
+        let dir = std::env::temp_dir().join(format!(
+            "herdr-rtui-web-test-{}-{name}-space",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("pages")).unwrap();
+        std::fs::write(
+            dir.join("pages/index.html"),
+            "<html><body>alpha page</body></html>",
+        )
+        .unwrap();
+        brain.set_snapshot(json!({
+            "type": "snapshot", "live": true, "source": "hc",
+            "machines": [],
+            "spaces": [
+                {"id": "s-alpha", "label": "~/p/alpha",
+                 "machine": "local",
+                 "dir": dir.to_string_lossy(), "panes": 1,
+                 "status": null},
+                {"id": "s-beta", "label": "~/p/beta",
+                 "machine": "local", "dir": "/nonexistent-beta",
+                 "panes": 0, "status": null},
+            ],
+            "panes": panes,
+            "mods": [], "handover": null,
+        }));
+        brain
+    }
+
+    #[test]
+    fn ask_queued_no_agent_busy_expiry_and_answer() {
+        // No agent pane: queued honest, named reason.
+        let brain = qa_brain("qa-noagent", json!([]));
+        let asked = brain
+            .ask_space("alpha", "why is the build red?", "web:test")
+            .unwrap();
+        let q = &asked["question"];
+        assert_eq!(q["state"], "queued");
+        assert!(q["reason"].as_str().unwrap().contains("no agent"));
+        assert!(q["expires_at"].as_u64().unwrap() > q["asked_at"].as_u64().unwrap());
+        let qid = q["id"].as_str().unwrap().to_string();
+        // Dashboard card for the same question.
+        let snap = brain.snapshot_value();
+        let card = snap["cards"].as_array().unwrap().iter()
+            .find(|c| c["space"] == "alpha").unwrap();
+        assert_eq!(card["status"], "working");
+        assert!(card["body"].as_str().unwrap().contains("why is the build red?"));
+        assert_eq!(snap["spaces"][0]["slug"], "alpha");
+        assert_eq!(snap["spaces"][0]["href"], "/localhost/alpha/");
+        // Unknown space / empty text named.
+        assert!(brain.ask_space("nope", "hi", "web:test").is_err());
+        assert!(brain.ask_space("alpha", "  ", "web:test").is_err());
+        // Thread shows queued + unavailable honestly.
+        let thread = brain.space_thread("alpha").unwrap();
+        assert_eq!(thread["agent"]["available"], false);
+        assert_eq!(thread["questions"][0]["state"], "queued");
+        // Answer wins once; second is named.
+        let answered = brain.answer_question(&json!({
+            "question": qid, "text": "test X failed",
+        }), "agent:test").unwrap();
+        assert_eq!(answered["question"]["state"], "answered");
+        assert!(brain.answer_question(&json!({
+            "question": qid, "text": "again",
+        }), "agent:test").unwrap_err().contains("already answered"));
+        assert!(brain.answer_question(&json!({
+            "question": "q-nope", "text": "x",
+        }), "agent:test").unwrap_err().contains("unknown question"));
+        let thread = brain.space_thread("alpha").unwrap();
+        assert_eq!(thread["questions"][0]["answer"], "test X failed");
+        let snap = brain.snapshot_value();
+        let card = snap["cards"].as_array().unwrap().iter()
+            .find(|c| c["space"] == "alpha").unwrap();
+        assert_eq!(card["status"], "done");
+        assert!(card["body"].as_str().unwrap().contains("A: test X failed"));
+
+        // Busy master: queued with busy reason.
+        let brain = qa_brain("qa-busy", json!([
+            {"address": "t1", "label": "claude", "status": "working",
+             "machine": "local", "space": "s-alpha",
+             "agent": {"kind": "claude", "reach": null}},
+        ]));
+        let asked = brain.ask_space("alpha", "status?", "web:test").unwrap();
+        assert_eq!(asked["question"]["state"], "queued");
+        assert!(asked["question"]["reason"].as_str().unwrap()
+            .contains("agent busy (working)"));
+        let thread = brain.space_thread("alpha").unwrap();
+        assert_eq!(thread["agent"]["available"], false);
+        assert!(thread["agent"]["reason"].as_str().unwrap()
+            .contains("busy"));
+        // Expiry: queued past expiry -> expired, card
+        // error, answer refused named.
+        let qid = asked["question"]["id"].as_str().unwrap().to_string();
+        {
+            let mut inner = brain.inner.lock().unwrap();
+            let q = inner.questions.iter_mut()
+                .find(|q| q.id == qid).unwrap();
+            q.expires_at = now_unix_secs().saturating_sub(1);
+            q.last_try = 0;
+        }
+        brain.try_deliver_queued();
+        let thread = brain.space_thread("alpha").unwrap();
+        assert_eq!(thread["questions"][0]["state"], "expired");
+        assert!(brain.answer_question(&json!({
+            "question": qid, "text": "late",
+        }), "agent:test").unwrap_err().contains("expired"));
+        let snap = brain.snapshot_value();
+        let card = snap["cards"].as_array().unwrap().iter()
+            .find(|c| c["space"] == "alpha").unwrap();
+        assert_eq!(card["status"], "error");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ask_delivered_to_idle_master_via_hc_socket() {
+        use std::os::unix::net::UnixListener;
+        let brain = qa_brain("qa-deliver", json!([
+            {"address": "t1", "label": "claude", "status": "idle",
+             "machine": "local", "space": "s-alpha",
+             "agent": {"kind": "claude", "reach": null}},
+            {"address": "t2", "label": "shell", "status": "idle",
+             "machine": "local", "space": "s-alpha", "agent": null},
+        ]));
+        // Fake hc socket: capture the RPC line, reply ok.
+        let sock_path = std::env::temp_dir().join(format!(
+            "herdr-rtui-web-test-{}-hc.sock",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&sock_path);
+        let listener = UnixListener::bind(&sock_path).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel::<String>();
+        std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0u8; 8192];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let _ = tx.send(String::from_utf8_lossy(&buf[..n]).into_owned());
+                let _ = stream.write_all(b"{\"id\":1,\"result\":{}}\n");
+            }
+        });
+        brain.set_hc_socket(Some(sock_path.clone()));
+        let asked = brain
+            .ask_space("alpha", "why red?", "web:test")
+            .unwrap();
+        assert_eq!(asked["question"]["state"], "delivered",
+            "{asked}");
+        assert_eq!(asked["question"]["pane"], "t1");
+        let rpc = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(rpc.contains("terminal.send"), "{rpc}");
+        assert!(rpc.contains("[ask · web ·"), "{rpc}");
+        assert!(rpc.contains("why red?"), "{rpc}");
+        assert!(rpc.contains("agent-answer"), "{rpc}");
+        let _ = std::fs::remove_file(&sock_path);
+        // Thread: available master + delivered question.
+        let thread = brain.space_thread("beta").unwrap();
+        assert_eq!(thread["agent"]["available"], false);
+        let thread = brain.space_thread("alpha").unwrap();
+        assert_eq!(thread["agent"]["available"], true);
+        assert_eq!(thread["questions"][0]["state"], "delivered");
+    }
+
+    #[test]
+    fn agent_js_thread_ask_http_and_sandbox_no_inject() {
+        let brain = qa_brain("qa-http", json!([]));
+        brain.register_agent(&json!({"agent": {
+            "id": "sidechat-r", "name": "Mael", "topic": "review",
+            "status": "working", "space": "alpha",
+        }}), "cli:test").unwrap();
+        brain.publish_card(&json!({"card": {
+            "id": "ship", "title": "Ship?", "status": "needs-you",
+            "space": "alpha", "actions": ["approve", "decline"],
+        }}), "cli:test").unwrap();
+        brain.publish_html(&json!({"page": {
+            "id": "pub", "title": "Pub",
+            "html": "<html><body>published</body></html>",
+        }}), "cli:test").unwrap();
+        let token = brain.inner.lock().unwrap().token.clone();
+        let req = |method: &str, path: &str, body: Option<&str>,
+                   cookie: bool| -> String {
+            let listener = TcpListener::bind(( "127.0.0.1", 0)).unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let mut client =
+                TcpStream::connect(("127.0.0.1", port)).unwrap();
+            let (server, _) = listener.accept().unwrap();
+            let mut text = format!(
+                "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\
+                 Origin: http://127.0.0.1:{port}\r\n"
+            );
+            if cookie {
+                text.push_str(&format!(
+                    "Cookie: rtui_web_{port}={token}\r\n"
+                ));
+            }
+            if let Some(body) = body {
+                text.push_str(&format!(
+                    "Content-Type: application/json\r\n\
+                     Content-Length: {}\r\n",
+                    body.len()
+                ));
+            }
+            text.push_str("\r\n");
+            if let Some(body) = body {
+                text.push_str(body);
+            }
+            client.write_all(text.as_bytes()).unwrap();
+            handle_connection(&brain, server, port);
+            let mut out = String::new();
+            client.read_to_string(&mut out).unwrap();
+            out
+        };
+        // Widget: token required, then served.
+        assert!(req("GET", "/agent.js", None, false).contains("401"));
+        let js = req("GET", "/agent.js", None, true);
+        assert!(js.contains("200 OK"), "{js}");
+        assert!(js.contains("__rtuiAgentWidget"));
+        assert!(js.contains("/api/space/"));
+        // Thread: registered agent + declared card listed.
+        assert!(req("GET", "/api/space/alpha/thread", None, false)
+            .contains("401"));
+        let thread = req("GET", "/api/space/alpha/thread", None, true);
+        assert!(thread.contains("\"available\":false"), "{thread}");
+        assert!(thread.contains("sidechat-r"), "{thread}");
+        assert!(thread.contains("\"ship\""), "{thread}");
+        assert!(req("GET", "/api/space/nope/thread", None, true)
+            .contains("404"));
+        // Ask over HTTP queues honestly (no agent pane).
+        let asked = req(
+            "POST",
+            "/api/space/alpha/ask",
+            Some("{\"text\":\"hello agent\"}"),
+            true,
+        );
+        assert!(asked.contains("\"state\":\"queued\""), "{asked}");
+        assert!(req("POST", "/api/space/alpha/ask",
+            Some("{}"), true).contains("400"));
+        assert!(req("POST", "/api/space/alpha/ask",
+            Some("{\"text\":\"x\"}"), false).contains("401"));
+        // Space page injected; sandboxed published HTML
+        // stays read-only, no widget.
+        let page = req("GET", "/localhost/alpha/", None, true);
+        assert!(page.contains("alpha page"), "{page}");
+        assert!(page.contains("/agent.js"), "{page}");
+        let published = req("GET", "/html/pub", None, true);
+        assert!(published.contains("published"), "{published}");
+        assert!(!published.contains("/agent.js"), "{published}");
+        assert!(published.contains("sandbox"), "{published}");
+        // No-pages space front door over HTTP.
+        let front = req("GET", "/localhost/beta/", None, true);
+        assert!(front.contains("front door"), "{front}");
+    }
     #[test]
     fn markdown_pages_readme_fallback_referenced_only() {
         let base = std::env::temp_dir().join(format!(
@@ -5063,9 +7614,11 @@ mod tests {
         };
         // .md listed; root README first for alpha;
         // README-only beta listed; gamma no README row.
+        // Served-pages spaces list first (#789 slug
+        // order), README-only beta after gamma.
         assert_eq!(names(0), ["README.md", "guide.md"]);
-        assert_eq!(names(1), ["readme.md"]);
-        assert_eq!(names(2), ["index.html"]);
+        assert_eq!(names(1), ["index.html"]);
+        assert_eq!(names(2), ["readme.md"]);
         // Listing never leaks unreferenced files.
         let listing = serde_json::to_string(&pages).unwrap();
         assert!(!listing.contains("secret"), "{listing}");
@@ -5093,14 +7646,18 @@ mod tests {
             client.read_to_end(&mut buf).unwrap();
             String::from_utf8_lossy(&buf).into_owned()
         };
-        assert!(get("/localhost/alpha/pages/guide.md", false)
-            .contains("401"));
+        // No token: login page (#789), no page leak.
+        let anon = get("/localhost/alpha/guide.md", false);
+        assert!(anon.contains("needs its token link"), "{anon}");
+        assert!(!anon.contains("<table>"), "{anon}");
         // pages/*.md renders: table/task/raw HTML/nav.
         let guide = get("/localhost/alpha/guide.md", true);
         assert!(guide.contains("200 OK"), "{guide}");
         assert!(guide.contains("<table>"), "{guide}");
         assert!(guide.contains("checkbox\" disabled checked"), "{guide}");
         assert!(guide.contains("<div id=\"raw\">"), "{guide}");
+        // #789 agent widget injected into space pages.
+        assert!(guide.contains("/agent.js"), "{guide}");
         assert!(guide.contains("?raw=1"), "{guide}");
         assert!(guide.contains("Cache-Control: no-store"), "{guide}");
         // ?raw=1 is the exact file as text.
@@ -5144,6 +7701,24 @@ mod tests {
         // pages/index.html wins; gamma root README 404.
         assert!(get("/localhost/gamma/", true).contains("gamma index"));
         assert!(get("/localhost/gamma/README.md", true).contains("404"));
+        // Per-space web.pages: false (refs #787) stops
+        // markdown/README serving and listing too.
+        std::fs::create_dir_all(beta.join(".herdr")).unwrap();
+        std::fs::write(
+            beta.join(".herdr/config.json"),
+            r#"{"web":{"pages":false}}"#,
+        )
+        .unwrap();
+        // Root falls back to the #789 agent front door;
+        // the README itself no longer serves.
+        let beta_root = get("/localhost/beta/", true);
+        assert!(beta_root.contains("front door"), "{beta_root}");
+        assert!(get("/localhost/beta/readme.md", true)
+            .contains("404"));
+        let snap = brain.snapshot_value();
+        let listing =
+            serde_json::to_string(&snap["static_pages"]).unwrap();
+        assert!(!listing.contains("beta"), "{listing}");
         // Card body inline markdown: DOM nodes, no
         // innerHTML with card text, on both pages.
         for html in [dashboard_html("test"), agent_detail_html("t", "a")] {
