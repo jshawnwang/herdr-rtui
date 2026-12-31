@@ -82,11 +82,11 @@ in sync when a feature ships or changes (refs #595).
 | Input | prefix + hotkeys, `layout.switch` | modal TYPE/COMMAND/HANDOVER, `?ask`/`@`, `/commands`, Smart Esc, Alt layers, per-agent `◆` colour (#525/#526/#457/#592); no equivalent in in-repo upstream docs (GUI UNVERIFIED) — [Using the TUI](#using-the-tui), [Keyboard, mouse, and legacy hotkeys](#keyboard-mouse-and-legacy-hotkeys) |
 | Layout | layout presets + switch | tab = pin + flagged layout (#631), space = machine + repo (worktree `↳` groups), partial/multi-stack layout-tree node with focused `prefix+c` + Stack all/Unstack toggle (#723), space stack, bookmarks, split follows visible pane to its tab, active-tab click/Alt+number restores its layout, leaving a pin lands on the pane's owning tab or main, main anchor unremovable/unrenamable, mod addressed close/select/pin resolves the owning tab, layout tree + expanded panes + restore tree persisted per layout/flagged tab (main session-only) + restart lands last active tab, inactive tab close keeps place, move/drag cannot break pins, space-stack exit uniform across tab/Alt/prefix/menu/mod paths, branch row as door (click/`j`/`k`+Enter stacks the worktree, `↳` folds only) + plain idle panes collapsed to `◆`/`○`/`!` summary counts (singular drops the number, count click expands in place, `sidebar_idle_panes: "show"` restores every row) (#768), tab-bar `+N` overflow + ≡ menu tab rows, divider mouse resize incl. beside a stack, provably-dead leaves auto-pruned from main/ordinary tabs + `?N unavailable · remove all` for flagged/pin-tab slots (#723/#497/#553/#556/#630/#639/#640/#641/#642/#643/#644/#645/#646/#300/#754/#768) — [Using the TUI](#using-the-tui), [Layouts](#layouts) |
 | Mouse | mod `.hover()`/`.cursor_pointer()` APIs (compat report) | clickable chrome, X-style hover/halo/tooltip, host button hover/pressed/active by default, bracket-free plain clickable words (#301/#486/#571/#742) — [Keyboard, mouse, and legacy hotkeys](#keyboard-mouse-and-legacy-hotkeys) |
-| Graphics | GPUI `paint_path`, asset `image()` | kitty pixels (pane/mod/paint), inline SVG `<text>` system font + click regions, braille/glyph fallback (#456/#465/#567/#573), `flowchart()` terminal-cell boxes/edges (no graphics protocol, #690; drag/wheel pan, #774) — [Mods](#mods) |
+| Graphics | GPUI `paint_path`, asset `image()` | kitty pixels (pane/mod/paint), inline SVG `<text>` system font + click regions, braille/glyph fallback (#456/#465/#567/#573), `flowchart()` terminal-cell boxes/edges (no graphics protocol, #690; drag/wheel pan, #774), causal-graph generic flow JSON import incl. `end` nodes + empty-nodes manifest (#625/#773) — [Mods](#mods) |
 | Sharing | hc machines; invite RPC unverified/unsent in guide | `hc-share://`/`hc-share-local://` pane invite, needs fork hc; cross-machine spawn stays on that machine (#472/#483) — [Sharing a pane](#sharing-a-pane-refs-472); layout tab sharing Viewer, dev builds (#735) — [Sharing a tab/layout](#sharing-a-tablayout-refs-735) |
 | Diagnostics | `herdr-app check` runs mod `init()` | `--debug`/`--check`/`--snapshot`/`--list-mods`, DBG overlay, `--report-issue`, `--skill` — [Diagnostics](#diagnostics) |
 | Pinned/dir/project mods | no equivalent in in-repo upstream docs (GUI UNVERIFIED) | pinned mods (up to 4, badge, hidden-running, #557); dir mods badge on cd-in (#576); project mods in `.herdr-mods/` with trust prompt, `"primary": true` chooses the badge (#582/#598) — [Mod discovery](#mod-discovery) |
-| Headless protocol | no equivalent in in-repo upstream docs (GUI UNVERIFIED) | `--headless` protocol v1 for frontends: 0600 Unix socket, JSON-lines `hello`/`snapshot` + `focus`/`ask`/`send`/`handover`/`space`/`open-terminal` commands + universal mods `mods[]`/`mod` open/panel declarative tree with live data + background ticker + read-only pty snapshots + backend-served panel.html escape hatch (#617/#620/#626/#673/#686/#770) — [Headless protocol](#headless-protocol-refs-617) |
+| Headless protocol | no equivalent in in-repo upstream docs (GUI UNVERIFIED) | `--headless` protocol v1 for frontends: 0600 Unix socket, JSON-lines `hello`/`snapshot` + `focus`/`ask`/`send`/`handover`/`space`/`open-terminal` commands + universal mods `mods[]`/`mod` open/panel declarative tree with live data + background ticker + read-only pty snapshots + backend-served panel.html escape hatch + static universal verdict in picker/`--list-mods`/install review/`--check`/`mods[]` (no mod code runs, capped Compatible, reasons named) (#617/#620/#626/#673/#686/#770/#772) — [Headless protocol](#headless-protocol-refs-617) |
 | Gallery mods | herdr-app mods are the compat target; `convert-mod` audits porting | 39 bundled mods (38 runnable + converter fixture), each snapshotted in CI and labelled in `mods/README.md` for herdr-app support (yes = code-compatible, GUI unverified; no = rtui-only) — [Mods](#mods), [convert-mod](#convert-mod-auditing-a-herdr-app-mod) |
 
 ## Install
@@ -1199,17 +1199,23 @@ selected terminal's workdir (guarded `readFile()`), else
 `causal-flow.json`, else `causal-graph.mmd`, else a click-picked
 workdir `*.json`/`*.mmd`, else the synthetic sample. A generic
 flow/manifest JSON (`schema: 1`, refs #625) imports directly:
-title/agent in the header, an inputs panel (label/type/required;
-values are never required or read), `flow.nodes` with
-step/decision/job kinds (decision = diamond, `monitor: true` =
-badge), tolerant edges (`edges|links|transitions`, from/to or
+title/agent in the header, guide text in the detail panel, an
+inputs panel (label/type/required; values are never required or
+read), `flow.nodes` with step/decision/job/end kinds (decision =
+diamond, `end` = terminal box with summary `end`, `monitor: true`
+= badge; unknown kinds fail with a named error listing the
+accepted kinds), tolerant edges (`edges|links|transitions`, from/to or
 source/target, optional label/on, node next/yes/no branches;
 dangling/unsupported = load error naming it, never a partial
 graph), no status in file = unknown (optional status honoured),
 stepper in node order with confidence unknown and no invented
-evidence. Synthetic example: copy
-`mods/causal-graph/example-flow.json` to `causal-flow.json` in a
-terminal's workdir. Tests: `node
+evidence. An empty-nodes manifest (`flow.nodes: []` or omitted,
+refs #773) still imports: title/agent/guide/inputs show with an
+honest no-nodes note and no graph, instead of failing or being
+read as causal-graph/v1; dangling edges from it still fail named.
+Synthetic examples: copy `mods/causal-graph/example-flow.json`
+(or `example-flow-empty.json` for the empty manifest) to
+`causal-flow.json` in a terminal's workdir. Tests: `node
 scripts/test-causal-graph-flow.mjs`. The mermaid panel exports flowchart
 text (nodes, labelled edges, ok/bad/unknown/info classes) to
 copy — there is no write-file host API, so nothing is written.
@@ -2289,6 +2295,33 @@ Commands (refs #626):
   declarative fallback is labelled **Partial (webview-only,
   no declarative fallback)** in the panel. Desktop VS Code
   GUI, Android WebView and herdr-app GUI are UNVERIFIED.
+- Static universal verdict (refs #772): every mod is
+  verdict by scanning its source (top-level .js, herdr.*
+  references, builder/JSON-tree node kinds, relative
+  sibling imports inside the mod tree) against the
+  compat registry/vocabulary — no mod code runs, so the
+  verdict is labelled static, capped at Compatible
+  (never Full; Full needs the exercised trace), and the
+  capping reasons are named per surface
+  (rtui/webview/universal). Approximated/untested APIs
+  cap Compatible; unknown/unsupported APIs, rtui-only
+  APIs off-rtui, unsupported nodes, and panel.html
+  without a declarative fallback (webview/universal)
+  cap Partial. A broken manifest or missing entry is
+  no verdict plus the error named. Shown as
+  `uni:Compatible`/`uni:Partial`/`uni:—` in the TUI mod
+  picker and `--list-mods`, verdict + reasons in the
+  `--install-mod` review (before validation executes
+  the candidate) and in `--check` for the resolved mod,
+  as `verdict {rtui,webview,universal,scope:"static",
+  reasons}` on headless `mods[]`, and in the VS Code
+  Mods tree description/tooltip. Project mods verdict
+  from the static read before trust; trust is shown
+  first and still gates execution. Registry tables are
+  generated (`scripts/mod-compat.py generate`); drift
+  fails `check`, and the shipped-corpus static verdicts
+  are gated against `compat/trace-baseline.json`
+  (differences only by named dynamic reasons).
 - Delivery (`ask`/`send` via hc `terminal.send`, spawn via
   `hc run`) runs on the requesting client's thread with no
   shared locks held: a slow pane can delay that client's next
