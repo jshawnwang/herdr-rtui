@@ -34,6 +34,20 @@
 // / image click regions, refs #573): click a node
 // selects its step; selected node is bold/ringed.
 //
+// Steps preview (refs #778): detail panel shows wrapping
+// step chips (all steps at a glance, status colour, click
+// jumps, many steps window around the selection); graph
+// panel folds steps to one glyph strip (graph gets the
+// height; click the strip to unfold chips, click fold to
+// refold; j/k works folded and the strip follows). The
+// DOING step is producer-marked only (flow.current /
+// status "running", see flow.js): chips/strip/graph mark
+// it ▶ + label always, selected (looking) keeps its own
+// > marker + active paint, bad colour wins, and with no
+// marker the strip honestly says "no current marked" —
+// current is never guessed. Empty manifest: no chips or
+// strip noise, the no-nodes note stays.
+//
 // Keys (mod pane focused): j/k + arrows move (scroll in the
 // mermaid panel), Enter cycles detail/graph/evidence/
 // unknowns/mermaid, Esc clears filter, prefix+] /
@@ -46,6 +60,8 @@ import { v_flex, h_flex, div, text, paragraph, button, image, flowchart } from "
 import { mermaidExport, parseMermaid } from "./mermaid.js";
 import { isFlowJson, parseFlow } from "./flow.js";
 import { flowchartData, flowchartSvg } from "./flowchart.js";
+import { chipLabel, chipRows, stripLabel, truncCells, windowRows }
+  from "./steps.js";
 
 const SAMPLE = {
   schema: "causal-graph/v1",
@@ -104,6 +120,7 @@ let graphMode = "cells"; // cells (default, #690) | pixels (#567)
 let filter = "all";     // all | bad | unknown
 let ascii = false;
 let mermaidScroll = 0; // first export line shown in mermaid panel
+let stepsFolded = true; // graph panel: glyph strip (refs #778)
 
 function validate(g) {
   if (!g || typeof g !== "object") return "not a JSON object";
@@ -214,6 +231,7 @@ action("causal_filter", () => {
 action("causal_reload", () => loadDefault());
 action("causal_sample", () => loadSample("synthetic sample"));
 action("causal_ascii", () => { ascii = !ascii; });
+action("causal_steps_fold", () => { stepsFolded = !stepsFolded; });
 action("key:j", () => move(1));
 action("key:k", () => move(-1));
 action("key:down", () => move(1));
@@ -223,11 +241,6 @@ action("key:esc", () => { filter = "all"; panel = "detail"; selected = 0; });
 export const hotkeys = {
   "prefix+]": "causal_next_bad",
   "prefix+[": "causal_prev_bad",
-};
-
-const ICON = {
-  unicode: { ok: "✓", bad: "✗", unknown: "?", info: "i" },
-  ascii: { ok: "+", bad: "x", unknown: "?", info: "i" },
 };
 
 export default function render() {
@@ -252,7 +265,6 @@ export default function render() {
   const steps = visibleSteps();
   clamp();
   const step = steps[selected];
-  const icon = ICON[ascii ? "ascii" : "unicode"];
   const color = { ok: t.done, bad: t.blocked, unknown: t.muted, info: t.accent };
   const meta = graph.meta || {};
 
@@ -281,20 +293,65 @@ export default function render() {
   for (const name of jsonFiles)
     action("causal_load:" + name, () => loadFrom(name));
 
-  const rows = steps.map((s, i) => {
+  // Steps preview (refs #778): chips everywhere except
+  // the folded graph strip. Current = producer marker
+  // only (graph.current / node.current); selected is
+  // just where the user is looking.
+  const currentRef = graph.current ||
+    ((graph.nodes || []).find((n) => n.current) || {}).id || null;
+  const currentNode = currentRef ? nodes[currentRef] : null;
+  const items = steps.map((s) => {
     const node = nodes[s.ref] || {};
-    const status = stepStatus(s);
-    const label = (i === selected ? ">" : " ") + s.n + " " + icon[status] +
-      " " + (node.label || s.ref || "?") +
-      (node.summary ? " · " + node.summary : "");
-    return button(label, "causal_pick:" + i,
-      { weight: 1, active: i === selected });
+    return { n: s.n, ref: s.ref, label: node.label || s.ref || "?",
+      status: stepStatus(s), kind: node.kind || "",
+      current: !!currentRef && s.ref === currentRef };
   });
-  if (!rows.length)
-    rows.push(text(graph.no_nodes
+  const folded = panel === "graph" && stepsFolded && steps.length > 0;
+  let rows;
+  if (!steps.length) {
+    rows = [text(graph.no_nodes
       ? "(no nodes in this flow manifest — no graph to draw)"
       : "(no " + filter + " steps — Esc clears filter)",
-      { fg: t.muted }));
+      { fg: t.muted })];
+  } else if (folded) {
+    const outside = currentNode &&
+      !items.some((it) => it.current)
+      ? (currentNode.label || currentRef) : null;
+    const strip = (ascii ? "> " : "▸ ") + stripLabel(items,
+      { selected, ascii, currentOutside: outside });
+    rows = [button(strip, "causal_steps_fold",
+      { weight: 0, plain: true,
+        fg: currentNode && currentNode.status === "bad"
+          ? t.blocked : t.accent })];
+  } else {
+    const maxRows = panel === "graph" ? 4 : 6;
+    const win = windowRows(
+      chipRows(items, { ascii, selected }), selected, maxRows);
+    rows = win.rows.map((row) => h_flex([
+      ...row.map((i) => {
+        const it = items[i];
+        return button(chipLabel(it, { ascii, selected: i === selected }),
+          "causal_pick:" + i,
+          { weight: 0, active: i === selected,
+            fg: it.status === "bad" ? t.blocked
+              : it.current ? t.accent : color[it.status] });
+      }),
+      text("", { weight: 1 }),
+    ], { gap: 1 }));
+    if (win.total > win.rows.length)
+      rows.push(text((win.start > 0 ? "↑ " : "") +
+        "steps " + (win.start + 1) + "-" +
+        (win.start + win.rows.length) + "/" + win.total +
+        " rows · j/k follows" +
+        (win.start + win.rows.length < win.total ? " ↓" : ""),
+        { fg: t.muted }));
+    if (panel === "graph")
+      rows.unshift(h_flex([
+        button(ascii ? "v fold steps" : "▾ fold steps",
+          "causal_steps_fold", { weight: 0 }),
+        text("", { weight: 1 }),
+      ], { gap: 1 }));
+  }
 
   let panelLines;
   if (panel === "graph" && graph.no_nodes) {
@@ -335,6 +392,7 @@ export default function render() {
               decision: n.shape === "diamond" ||
                 String(n.label || "").trimEnd().endsWith("?"),
               monitor: !!n.monitor,
+              current: !!currentRef && n.id === currentRef,
               selected: !!step && n.id === step.ref,
               action: "causal_node:" + n.id,
             })),
@@ -342,7 +400,8 @@ export default function render() {
             { weight: 9, ascii }),
         ];
       } else {
-        const flow = flowchartSvg(graph, step && step.ref, sourceLabel);
+        const flow = flowchartSvg(graph, step && step.ref, sourceLabel,
+          currentRef);
         panelLines = [
           modeRow,
           image({ svg: flow.svg,
@@ -415,7 +474,10 @@ export default function render() {
     const node = nodes[step.ref] || {};
     panelLines = [
       paragraph(step.claim || "(no claim)"),
-      paragraph((node.label || step.ref || "?") + " · " + stepStatus(step) +
+      paragraph((node.label || step.ref || "?") + " · " +
+        (currentRef && step.ref === currentRef
+          ? (ascii ? ">> doing · " : "▶ doing · ") : "") +
+        stepStatus(step) +
         " · " + (step.confidence || "?") +
         ((step.evidence_ids || []).length
           ? " · evidence " + step.evidence_ids.join(",") : " · no evidence"),
@@ -438,8 +500,14 @@ export default function render() {
       { fg: t.muted }),
     paragraph("j/k · Enter panel · Esc · click · prefix+]/[ bad",
       { fg: t.muted }),
-    div(rows, { title: " steps ", padding: 1,
-      weight: panel === "detail" ? 6 : 3 }),
+    div(rows, {
+      title: " steps" + (currentNode
+        ? " · " + (ascii ? ">>" : "▶") +
+          truncCells(currentNode.label || currentRef, 16, ascii)
+        : steps.length ? " · no current marked" : "") + " ",
+      padding: 1,
+      weight: folded ? 1 : panel === "graph" ? 3 : 2,
+    }),
     div(panelLines, {
       title: " " + panel + (step ? " · step " + step.n : "") + " ",
       padding: 1, weight: panel === "detail" ? 5 : 9,

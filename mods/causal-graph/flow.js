@@ -1,5 +1,5 @@
 // Generic flow JSON import for causal-graph (refs #625,
-// tolerant import refs #773).
+// tolerant import refs #773, current step refs #778).
 // Pure function, no host APIs: mod.js renders, this converts
 // a workflow/manifest definition into causal-graph/v1 so the
 // stepper, flowchart panel, node click and Mermaid export all
@@ -9,9 +9,11 @@
 //     "guide": "..." (or ["...", ...]),
 //     "inputs": [{ "id", "label", "type": "text|paths",
 //                  "required": true, "placeholder" }],
-//     "flow": { "nodes": [{ "id", "label",
+//     "flow": { "current": "<node id>",
+//               "nodes": [{ "id", "label",
 //                 "kind": "step|decision|job|end",
-//                 "monitor": true }],
+//                 "monitor": true,
+//                 "status": "ok|bad|unknown|info|running" }],
 //               "edges": [...] } }
 //
 // Mapping: decision = diamond, step/job/end = box (end is
@@ -30,10 +32,22 @@
 // dangling is a load error naming it — never a silent
 // partial graph. Steps are node order, confidence unknown,
 // evidence empty: a flow definition claims neither.
+//
+// Current step (refs #778): which step is DOING now is
+// producer-marked, never guessed. Canonical shape is
+// flow.current (one node id); node status "running" is
+// an accepted alias canonicalized to the same id (its
+// status colour stays unknown — running is not ok/bad).
+// Unknown flow.current id, more than one running node,
+// or running != flow.current are named load errors. No
+// marker = graph.current null and the UI says so; the
+// selected (looking) step is a separate thing. Reload
+// re-reads the file, so a producer updating the marker
+// moves the current step live.
 
 export const FLOW_NOTE =
   "imported from flow JSON: no evidence/confidence in source";
-const STATUSES = ["ok", "bad", "unknown", "info"];
+const STATUSES = ["ok", "bad", "unknown", "info", "running"];
 const KINDS = ["step", "decision", "job", "end"];
 
 const str = (v) => (typeof v === "string" ? v.trim() : "");
@@ -84,7 +98,7 @@ export function parseFlow(g, sourceName) {
   if (!Array.isArray(rawNodes)) fail("flow.nodes is not an array");
   const noNodes = rawNodes.length === 0;
 
-  const nodes = [], byId = new Map();
+  const nodes = [], byId = new Map(), running = [];
   rawNodes.forEach((raw, i) => {
     if (!isObj(raw)) fail("flow.nodes[" + i + "] is not an object");
     const id = str(raw.id) || (typeof raw.id === "number" ? String(raw.id) : "");
@@ -98,8 +112,11 @@ export function parseFlow(g, sourceName) {
     if (raw.status !== undefined) {
       if (!STATUSES.includes(raw.status))
         fail("node " + id + ": status " + JSON.stringify(raw.status) +
-          " (want ok|bad|unknown|info)");
-      status = raw.status;
+          " (want ok|bad|unknown|info|running)");
+      // "running" marks current (refs #778), it is not a
+      // status colour: keep unknown, canonicalize below.
+      if (raw.status === "running") running.push(id);
+      else status = raw.status;
     }
     const monitor = raw.monitor === true;
     const node = {
@@ -116,6 +133,34 @@ export function parseFlow(g, sourceName) {
     };
     byId.set(id, node); nodes.push(node);
   });
+
+  // Current step (refs #778): flow.current canonical,
+  // status "running" alias; conflicts are named errors.
+  let current = null;
+  if (g.flow.current !== undefined && g.flow.current !== null &&
+      g.flow.current !== "") {
+    const cid = str(g.flow.current) ||
+      (typeof g.flow.current === "number" ? String(g.flow.current) : "");
+    if (!cid)
+      fail("flow.current unsupported shape " +
+        JSON.stringify(g.flow.current) + " (want a node id)");
+    if (!byId.has(cid))
+      fail("flow.current unknown node " + JSON.stringify(cid) +
+        " (no such flow.nodes id)");
+    current = cid;
+  }
+  if (running.length > 1)
+    fail("multiple running nodes " +
+      running.map((id) => JSON.stringify(id)).join(", ") +
+      " (want one current step; use flow.current)");
+  if (running.length === 1) {
+    if (current && current !== running[0])
+      fail("running node " + JSON.stringify(running[0]) +
+        " conflicts with flow.current " + JSON.stringify(current) +
+        " (want one current step)");
+    current = running[0];
+  }
+  if (current) byId.get(current).current = true;
 
   const edges = [], seenEdge = new Set();
   const addEdge = (from, to, label, where) => {
@@ -194,6 +239,8 @@ export function parseFlow(g, sourceName) {
     // Empty-manifest marker (refs #773): mod.js allows
     // empty steps only for this honest no-graph import.
     no_nodes: noNodes,
+    // Current/doing step id or null (refs #778).
+    current,
     meta: {
       title: str(g.title) || sourceName,
       agent: str(g.agent),

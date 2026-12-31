@@ -166,7 +166,10 @@ export function flowchartData(g) {
   return { nodes: [...byId.values()], edges, fallback };
 }
 
-export function flowchartSvg(g, selectedRef, sourceLabel) {
+// selectedRef = looking (ring), currentRef = doing
+// (refs #778: ▶ label prefix + vivid status stroke;
+// bad stroke still wins, ring stays selection-only).
+export function flowchartSvg(g, selectedRef, sourceLabel, currentRef) {
   const { nodes, edges, fallback } = flowchartData(g);
   if (!nodes.length) {
     // Empty-nodes manifest (refs #773): honest empty
@@ -298,7 +301,8 @@ export function flowchartSvg(g, selectedRef, sourceLabel) {
     const p = pos.get(n.id);
     const st = STATUS[n.status] || STATUS.unknown;
     const sel = n.id === selectedRef;
-    const sw = sel ? 3.5 : 2;
+    const cur = !!currentRef && n.id === currentRef;
+    const sw = sel || cur ? 3.5 : 2;
     const diamond = isDiamond(n);
     if (sel) {
       // Selected ring outside the node (refs #573):
@@ -316,13 +320,13 @@ export function flowchartSvg(g, selectedRef, sourceLabel) {
     if (diamond) {
       out.push(`<polygon points="${p.cx},${p.y} ${p.x + p.w},${p.y + p.h / 2} ` +
         `${p.cx},${p.y + p.h} ${p.x},${p.y + p.h / 2}" fill="${st.fill}" ` +
-        `stroke="${sel ? INK : st.stroke}" stroke-width="${sw}"/>`);
+        `stroke="${n.status === "bad" ? st.stroke : sel ? INK : st.stroke}" stroke-width="${sw}"/>`);
     } else {
       out.push(`<rect x="${p.x}" y="${p.y}" width="${p.w}" height="${p.h}" ` +
-        `rx="8" fill="${st.fill}" stroke="${sel ? INK : st.stroke}" ` +
+        `rx="8" fill="${st.fill}" stroke="${n.status === "bad" ? st.stroke : sel ? INK : st.stroke}" ` +
         `stroke-width="${sw}"/>`);
     }
-    const label = clean(n.label || n.id);
+    const label = (cur ? "▶ " : "") + clean(n.label || n.id);
     const summary = clean(n.summary || "") ||
       (diamond ? "? " + (n.status || "unknown") : "");
     let icon = { ok: "check", bad: "cross", unknown: "?", info: "i" }[n.status] || "?";
@@ -375,7 +379,8 @@ export function flowchartSvg(g, selectedRef, sourceLabel) {
     const p = pos.get(n.id);
     return { id: n.id, x: p.x / width, y: p.y / height,
       w: p.w / width, h: p.h / height,
-      active: n.id === selectedRef };
+      active: n.id === selectedRef,
+      current: !!currentRef && n.id === currentRef };
   });
   return { svg: out.join("\n"), width, height, fallback,
     title: esc(title), regions };
