@@ -397,7 +397,12 @@ Stack all / Unstack and never spawns (unstack restores
 the previous tree exactly); prefix+j/k cycles only the
 focused stack; drag the divider beside a stack to
 resize. Icon filled/half/outline = all/partial/split.
-Mouse click inside a pane types there; click outside
+Right-click opens a context menu for the pane/tab/space/mod
+under the pointer (empty/status: general menu minus quit;
+program keeps right-click in TYPE body when it asked for
+mouse reporting — pane menu via header/sidebar row, or body
+in COMMAND; Esc cancels, nothing changes). Mouse click
+inside a pane types there; click outside
 (sidebar/chrome/empty) is COMMAND and selects/acts; coloured chrome symbols are clickable (tab + / ×,
 merged-row/pane-header stack, | split beside, - split below,
 maximize, × close,

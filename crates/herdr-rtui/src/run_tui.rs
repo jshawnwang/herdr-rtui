@@ -7,7 +7,7 @@
 //! Stock upstream: works — no upstream shape of its own.
 
 use crate::{config, hc, App};
-use crate::{ASK_VERBS, AltOutcome, Args, AskChip, AskChipKind, AskKind, BadgeClick, BadgeOwner, ChromeKind, EVENT_REFRESH_MIN, FocusDir, FocusPane, HostRequestDispatcher, HostRequestDone, InputMode, KeyDispatch, LayoutState, MOTION_FRAME, MachineState, ModDock, ModPicker, NotifyLimiter, PaneTree, PendingSpawn, PickerRow, RenameTarget, RequestTarget, ResizeDrag, ResizeKind, Selection, SplitResizeDrag, SelectionWrap, StackState, SidebarHit, SpaceId, SplitDir, alt_digit, alt_direction, alt_direction_action, alt_direction_outcome, alt_page, alt_pass_hint, alt_pass_reason, alt_shift_digit, apply_direction_action, apply_reach, apply_read_result, apply_resize_drag, apply_set_badge, apply_space_labels, ask_at_tokens, ask_close_return, ask_delivered_text, ask_line_rect, ask_master, ask_open, ask_picker_rows, ask_refresh_picker, ask_resolve_token, ask_sent_toast, ask_source, attach, attach_backoff, attach_mouse_forward, badge_click, badge_owner_alive, blocked_indices, blocked_jump, chord_for_key, chord_label, chrome_at, chrome_hover_at, chrome_vivid, close_nothing_hint, cm_acknowledge, color, commit_rename, copy_selection, cross_pane_interiors, cycle_stack, debug_panel_rect, demo_echo, demo_new_terminal_in, dir_door_claimed, dir_mod_matches, dispatch_program_keys, display_width, dock_label, divider_at, drag_zone, draw, enrich_agent_detection, event_refresh_now, events_label, execute_effects, leave_space_stack, fail_placeholder, graphics, hc_key_name, help_lines, herdr_data, hover_deadlines, hover_tooltip_box_at, hover_tooltip_icon_name, hover_tooltip_svg, hover_tooltip_target, hover_wake_in, inherit_space_identity, is_main_anchor, is_main_tab, llm_config_path, machine_nodes, menu_items, menu_rect, menu_window_start, merged_cluster_x, tab_bar_layout, tab_suffix_w, mod_graphics, mod_input_cycle, mod_input_op, mod_short_name, mode_after_action, motion_active, needs_you_strip_at, origin_spawn_machine, osc52_copy, overlay, pane_at, pane_copy_id, pane_geometry, pane_geometry_strips, pane_neighbor, pending_candidate, picker_rect, picker_visible_rows, prefix_label, pretty_mod_hotkey, project_mods_here, project_mods_refresh, read_poll_delay, read_poll_want, refresh_output, refresh_split_output, report_issue_effects, resize_hit, resolve_key_dispatch, run_command_verb, ConfigPage, config_cycle_value, config_panel_rect, config_panel_window, config_panel_close, config_apply_change, run_spawn_machine, run_spawn_opens_new_tab, selected_pane_inner, selection_bounds, set_motion_phase, sharing, sharing_create, sharing_dialog_layout, sharing_fetch, sharing_poll, sharing_rpc, sharing_rpc_checked, idle_expand_key, select_sidebar_row, sidebar_click, sidebar_inner_height, sidebar_zones, sidebar_title_rows, sidebar_wheel, smart_esc_rule, snapshot_same, space_default_name, space_spawn_labels, space_stack_view_only_refusal, split_click_index, split_refusal, stack_active, stack_indices, stack_pane_route, start_resize_drag, step_dock_size, step_sidebar_width, strip_rows_len, swap_placeholder, switch_mod, tab_bar_right_len, tab_index_for_number, terminal_machine_id, terminal_space_id, time_deadline_dirty, toggle_float, float_rect, toggle_space_stack, toggle_stack, unfocus_feedback, unique_terminal_name, unknown_command_hint, which_key_deadline, which_key_wake_in, windowed_sidebar_rows, worktree_root, xwindow, zoomed_geometry_strips};
+use crate::{ASK_VERBS, AltOutcome, Args, AskChip, AskChipKind, AskKind, BadgeClick, BadgeOwner, ChromeKind, ContextMenu, ContextTarget, EVENT_REFRESH_MIN, FocusDir, FocusPane, HostRequestDispatcher, HostRequestDone, InputMode, KeyDispatch, LayoutState, MOTION_FRAME, MachineState, ModDock, ModPicker, NotifyLimiter, PaneTree, PendingSpawn, PickerRow, RenameTarget, RequestTarget, ResizeDrag, ResizeKind, Selection, SplitResizeDrag, SelectionWrap, StackState, SidebarHit, SpaceId, SplitDir, alt_digit, alt_direction, alt_direction_action, alt_direction_outcome, alt_page, alt_pass_hint, alt_pass_reason, alt_shift_digit, apply_direction_action, apply_reach, apply_read_result, apply_resize_drag, apply_set_badge, apply_space_labels, ask_at_tokens, ask_close_return, ask_delivered_text, ask_line_rect, ask_master, ask_open, ask_picker_rows, ask_refresh_picker, ask_resolve_token, ask_sent_toast, ask_source, attach, attach_backoff, attach_mouse_forward, badge_click, badge_owner_alive, blocked_indices, blocked_jump, chord_for_key, chord_label, chrome_at, chrome_hover_at, context_items, context_rect, context_target_at, context_title, chrome_vivid, close_nothing_hint, cm_acknowledge, color, commit_rename, copy_selection, cross_pane_interiors, cycle_stack, debug_panel_rect, demo_echo, demo_new_terminal_in, dir_door_claimed, dir_mod_matches, dispatch_program_keys, display_width, dock_label, divider_at, drag_zone, draw, enrich_agent_detection, event_refresh_now, events_label, execute_effects, leave_space_stack, enter_space_stack, fail_placeholder, graphics, hc_key_name, help_lines, herdr_data, hover_deadlines, hover_tooltip_box_at, hover_tooltip_icon_name, hover_tooltip_svg, hover_tooltip_target, hover_wake_in, inherit_space_identity, is_main_anchor, is_main_tab, llm_config_path, machine_nodes, menu_items, menu_rect, menu_window_start, merged_cluster_x, tab_bar_layout, tab_suffix_w, mod_graphics, mod_input_cycle, mod_input_op, mod_short_name, mode_after_action, motion_active, needs_you_strip_at, origin_spawn_machine, osc52_copy, overlay, pane_at, pane_copy_id, pane_geometry, pane_geometry_strips, pane_neighbor, pending_candidate, picker_rect, picker_visible_rows, prefix_label, pretty_mod_hotkey, project_mods_here, project_mods_refresh, read_poll_delay, read_poll_want, refresh_output, refresh_split_output, report_issue_effects, resize_hit, resolve_key_dispatch, run_command_verb, ConfigPage, config_cycle_value, config_panel_rect, config_panel_window, config_panel_close, config_apply_change, run_spawn_machine, run_spawn_opens_new_tab, selected_pane_inner, selection_bounds, set_motion_phase, sharing, sharing_create, sharing_dialog_layout, sharing_fetch, sharing_poll, sharing_rpc, sharing_rpc_checked, idle_expand_key, select_sidebar_row, sidebar_click, sidebar_inner_height, sidebar_zones, sidebar_title_rows, sidebar_wheel, smart_esc_rule, snapshot_same, space_default_name, space_spawn_labels, space_stack_view_only_refusal, split_click_index, split_refusal, stack_active, stack_indices, stack_pane_route, start_resize_drag, step_dock_size, step_sidebar_width, strip_rows_len, swap_placeholder, switch_mod, tab_bar_right_len, tab_index_for_number, terminal_machine_id, terminal_space_id, time_deadline_dirty, toggle_float, float_rect, toggle_space_stack, toggle_stack, unfocus_feedback, unique_terminal_name, unknown_command_hint, which_key_deadline, which_key_wake_in, windowed_sidebar_rows, worktree_root, xwindow, zoomed_geometry_strips};
 use crossterm::event::{
     self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
     Event, KeyCode, KeyModifiers, MouseButton, MouseEventKind,
@@ -1216,10 +1216,27 @@ pub(crate) fn run_tui(mut args: Args) -> Result<(), String> {
                 // land TYPE when they finish; rename
                 // returns to the pre-click mode, so
                 // capture before entering COMMAND.
-                if matches!(kind, ChromeKind::NewSpace | ChromeKind::RenameSpace) {
+                if matches!(kind, ChromeKind::NewSpace | ChromeKind::RenameSpace | ChromeKind::RenameSpaceAt(_)) {
                     app.capture_rename_return(&snap);
                 }
-                app.enter_command(&snap);
+                app.context_menu = None;
+                // Copy / context-target rows (refs #780)
+                // never steal typing from the selected
+                // pane just to act on the clicked thing;
+                // their handlers land focus/mode as part
+                // of the chosen action itself.
+                if !matches!(
+                    kind,
+                    ChromeKind::CopyPaneId(_)
+                        | ChromeKind::TypePane(_)
+                        | ChromeKind::RemoveTabOnlyAt(_)
+                        | ChromeKind::SpaceOpen(_)
+                        | ChromeKind::SpaceStackView(_)
+                        | ChromeKind::RenameSpaceAt(_)
+                        | ChromeKind::BookmarkSpaceAt(_)
+                ) {
+                    app.enter_command(&snap);
+                }
                 match kind {
                     ChromeKind::NewTab => {
                         pending_actions.push_back(config::Action::NewTab)
@@ -1285,10 +1302,18 @@ pub(crate) fn run_tui(mut args: Args) -> Result<(), String> {
                         pending_actions
                             .push_back(config::Action::PinToggle);
                     }
-                    ChromeKind::FlagTab(_) => {
-                        // Tab flag (refs #631): act on the
-                        // active tab as-is; selection stays
-                        // where the layout has it.
+                    ChromeKind::FlagTab(i) => {
+                        // Tab flag (refs #631/#780): the
+                        // flag cell is the active tab;
+                        // a context row may name another
+                        // tab — switch to it as part of
+                        // the chosen action, then flag it.
+                        if i != app.active_tab {
+                            app.switch_tab(i, &snap);
+                            app.land_command(&snap);
+                            refresh_output(&mut snap, app.selected);
+                            refresh_split_output(&mut snap, &app);
+                        }
                         pending_actions
                             .push_back(config::Action::PinToggle);
                     }
@@ -1590,6 +1615,216 @@ pub(crate) fn run_tui(mut args: Args) -> Result<(), String> {
                     }
                     ChromeKind::TrustDeny => {
                         trust_decide!(false);
+                    }
+                    ChromeKind::TypePane(i) => {
+                        // Context TYPE (refs #780):
+                        // selecting the clicked pane is
+                        // part of this chosen action.
+                        if snap.terminals.get(i).is_some() {
+                            app.selected = i;
+                            app.sidebar_scroll = None;
+                            app.force_leave_pin_tab(&snap);
+                            if app.enter_type(&snap) {
+                                last_action = Some(format!(
+                                    "TYPE \u{b7} {}",
+                                    snap.terminals[i].label
+                                ));
+                            } else {
+                                last_action = Some(
+                                    "TYPE: pane unavailable or agent writer".into(),
+                                );
+                            }
+                            refresh_output(&mut snap, app.selected);
+                        }
+                    }
+                    ChromeKind::RemoveTabOnlyAt(i) => {
+                        // Context remove-tab-only
+                        // (refs #780): clicked tab,
+                        // panes keep running.
+                        match app.remove_tab_view(&snap, i) {
+                            Ok(msg) => {
+                                refresh_output(&mut snap, app.selected);
+                                refresh_split_output(&mut snap, &app);
+                                let _ = args
+                                    .cfg
+                                    .persist_pinned_tabs(&app.pinned_tabs());
+                                last_action = Some(msg);
+                            }
+                            Err(msg) => last_action = Some(msg),
+                        }
+                    }
+                    ChromeKind::SpaceOpen(si) => {
+                        // Context open space (refs
+                        // #780): land on that space's
+                        // pane in COMMAND without the
+                        // stack overlay; an empty
+                        // bookmark spawns there, like
+                        // its sidebar row click.
+                        let sp = app.spaces(&snap).get(si).cloned();
+                        match sp {
+                            None => {
+                                last_action = Some("space gone".into());
+                            }
+                            Some(sp) if sp.bookmark && sp.terminals == 0 => {
+                                if sp.unavailable {
+                                    last_action = Some(format!(
+                                        "bookmark {} unavailable (dir/machine gone)",
+                                        sp.id.label()
+                                    ));
+                                } else {
+                                    leave_space_stack(&mut app);
+                                    app.selected_space_row =
+                                        Some(sp.id.clone());
+                                    app.bookmark_spawn = Some(sp.id.clone());
+                                    last_action = Some(format!(
+                                        "bookmark {}: starting shell\u{2026}",
+                                        sp.id.label()
+                                    ));
+                                }
+                            }
+                            Some(sp) => {
+                                let members: Vec<usize> = snap
+                                    .terminals
+                                    .iter()
+                                    .enumerate()
+                                    .filter(|(_, t)| {
+                                        terminal_space_id(&snap, t) == sp.id
+                                    })
+                                    .map(|(i, _)| i)
+                                    .collect();
+                                if members.is_empty() {
+                                    last_action = Some(format!(
+                                        "space {}: no live panes",
+                                        sp.id.label()
+                                    ));
+                                } else {
+                                    leave_space_stack(&mut app);
+                                    app.active_space = Some(sp.id.clone());
+                                    app.selected_space_row =
+                                        Some(sp.id.clone());
+                                    app.selected_group_row = None;
+                                    app.selected_machine = None;
+                                    app.folded_spaces.remove(&sp.id);
+                                    app.folded_machines
+                                        .remove(&sp.id.machine);
+                                    app.accordion_apply(&snap, &sp.id);
+                                    if !members.contains(&app.selected) {
+                                        app.selected = app
+                                            .space_last_used
+                                            .get(&sp.id)
+                                            .and_then(|addr| {
+                                                members.iter().copied().find(
+                                                    |&i| {
+                                                        &snap.terminals[i]
+                                                            .address
+                                                            == addr
+                                                    },
+                                                )
+                                            })
+                                            .unwrap_or(members[0]);
+                                    }
+                                    app.sidebar_scroll = None;
+                                    app.force_leave_pin_tab(&snap);
+                                    app.land_command(&snap);
+                                    refresh_output(
+                                        &mut snap,
+                                        app.selected,
+                                    );
+                                    last_action = Some(format!(
+                                        "space {} open \u{b7} {} pane{} \u{b7} i type",
+                                        sp.id.label(),
+                                        members.len(),
+                                        if members.len() == 1 {
+                                            ""
+                                        } else {
+                                            "s"
+                                        }
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                    ChromeKind::SpaceStackView(si) => {
+                        // Context stack view (refs
+                        // #780): same entry as the
+                        // space-row name click, minus
+                        // double-click rename timing.
+                        let sp = app.spaces(&snap).get(si).cloned();
+                        match sp {
+                            None => {
+                                last_action = Some("space gone".into());
+                            }
+                            Some(sp) => {
+                                app.selected_space_row =
+                                    Some(sp.id.clone());
+                                match enter_space_stack(
+                                    &mut app, &snap, &sp.id,
+                                ) {
+                                    Some(msg) => {
+                                        refresh_output(
+                                            &mut snap,
+                                            app.selected,
+                                        );
+                                        last_action = Some(msg);
+                                    }
+                                    None => {
+                                        last_action = Some(format!(
+                                            "space {}: no live panes to stack",
+                                            sp.id.label()
+                                        ));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    ChromeKind::RenameSpaceAt(si) => {
+                        let sp = app.spaces(&snap).get(si).cloned();
+                        match sp {
+                            Some(sp)
+                                if app.start_space_rename(
+                                    &snap, &sp.id, false,
+                                ) =>
+                            {
+                                last_action = Some(format!(
+                                    "rename space {} \u{2014} type, Enter keeps, Esc cancels",
+                                    sp.id.label()
+                                ));
+                            }
+                            _ => {
+                                app.rename_return = None;
+                                last_action =
+                                    Some("rename space: no space".into());
+                            }
+                        }
+                    }
+                    ChromeKind::BookmarkSpaceAt(si) => {
+                        let sp = app.spaces(&snap).get(si).cloned();
+                        last_action = Some(match sp {
+                            Some(sp) => match app.toggle_bookmark(&sp.id) {
+                                Some(now) => {
+                                    let rows = app.bookmark_rows();
+                                    match args.cfg.persist_bookmarks(&rows) {
+                                        Ok(_) => format!(
+                                            "bookmark {} {}",
+                                            sp.id.label(),
+                                            if now {
+                                                "saved"
+                                            } else {
+                                                "removed (panes keep running)"
+                                            }
+                                        ),
+                                        Err(e) => {
+                                            format!("bookmark save failed: {e}")
+                                        }
+                                    }
+                                }
+                                None => {
+                                    "bookmark: legacy space has no dir"
+                                        .into()
+                                }
+                            },
+                            None => "bookmark: space gone".into(),
+                        });
                     }
                     ChromeKind::ModBadge => {
                         app.menu = None;
@@ -3267,6 +3502,7 @@ pub(crate) fn run_tui(mut args: Args) -> Result<(), String> {
                     || app.config_panel.is_some()
                     || app.picker.is_some()
                     || app.menu.is_some()
+                    || app.context_menu.is_some()
                     || app.space_rename.is_some()
                     || overlays.top_modal().is_some();
                 if let Some(bytes) = xwin.sync(
@@ -3502,6 +3738,83 @@ pub(crate) fn run_tui(mut args: Args) -> Result<(), String> {
                                     vec![name],
                                     &send_tx,
                                 ));
+                            }
+                            continue;
+                        }
+                        // Right-click context menu is
+                        // modal (refs #780): j/k/arrows
+                        // move, Enter runs the row on
+                        // its clicked target, Esc/q
+                        // cancels changing nothing
+                        // (no selection/mode/focus/
+                        // layout move). It can open
+                        // over TYPE via header/sidebar,
+                        // so it wins before typing
+                        // dispatch; synthetic queued
+                        // actions still run first.
+                        if app.context_menu.is_some()
+                            && !(key.code == KeyCode::F(13)
+                                && !pending_actions.is_empty())
+                        {
+                            let frame = last_frame
+                                .as_ref()
+                                .map(|b| b.area)
+                                .unwrap_or(ratatui::layout::Rect::new(0, 0, 100, 30));
+                            let target = app
+                                .context_menu
+                                .as_ref()
+                                .unwrap()
+                                .target
+                                .clone();
+                            let items = context_items(
+                                frame, &args.cfg, &app, &snap, &layout, &target,
+                            );
+                            match key.code {
+                                KeyCode::Esc | KeyCode::Char('q') => {
+                                    app.context_menu = None;
+                                    last_action =
+                                        Some("menu closed".into());
+                                }
+                                KeyCode::Down | KeyCode::Char('j') => {
+                                    if let Some(menu) =
+                                        &mut app.context_menu
+                                    {
+                                        menu.sel = (menu.sel + 1)
+                                            .min(items.len().saturating_sub(1));
+                                    }
+                                }
+                                KeyCode::Up | KeyCode::Char('k') => {
+                                    if let Some(menu) =
+                                        &mut app.context_menu
+                                    {
+                                        menu.sel =
+                                            menu.sel.saturating_sub(1);
+                                    }
+                                }
+                                KeyCode::Enter => {
+                                    let sel = app
+                                        .context_menu
+                                        .as_ref()
+                                        .map(|m| m.sel)
+                                        .unwrap_or(0);
+                                    if let Some((label, hint, kind, enabled)) =
+                                        items.get(sel).cloned()
+                                    {
+                                        if enabled {
+                                            app.context_menu = None;
+                                            chrome_execute!(kind);
+                                            spawn_bookmark!();
+                                        } else {
+                                            // Disabled: name
+                                            // the reason, menu
+                                            // stays open.
+                                            last_action = Some(format!(
+                                                "{label}: {hint}"
+                                            ));
+                                        }
+                                    }
+                                }
+                                _ => {}
                             }
                             continue;
                         }
@@ -5061,6 +5374,7 @@ pub(crate) fn run_tui(mut args: Args) -> Result<(), String> {
                             && app.help.is_none()
                             && app.picker.is_none()
                             && app.menu.is_none()
+                            && app.context_menu.is_none()
                             && chord_for_key(&key).as_ref()
                                 != Some(&args.cfg.prefix)
                         {
@@ -9644,6 +9958,149 @@ report_issue_effects(&args, &snap),
                             _ => {}
                         }
                     }
+                    // Right-click context menu mouse
+                    // (refs #780): hover/wheel move,
+                    // left-click a row runs it on the
+                    // clicked target, left-click
+                    // outside cancels changing
+                    // nothing, right-click another
+                    // target retargets, right-click
+                    // the same target (or inside the
+                    // menu) closes. Modal; nothing
+                    // reaches panes underneath.
+                    Event::Mouse(mouse) if app.context_menu.is_some() => {
+                        let frame = last_frame
+                            .as_ref()
+                            .map(|b| b.area)
+                            .unwrap_or(ratatui::layout::Rect::new(0, 0, 100, 30));
+                        let menu = app.context_menu.clone().unwrap();
+                        let items = context_items(
+                            frame, &args.cfg, &app, &snap, &layout, &menu.target,
+                        );
+                        let rect = context_rect(frame, menu.x, menu.y, &items);
+                        let visible =
+                            rect.height.saturating_sub(2) as usize;
+                        let start = menu_window_start(
+                            menu.sel,
+                            items.len(),
+                            visible,
+                        );
+                        let row = (mouse.row >= rect.y + 1
+                            && mouse.row < rect.y + rect.height - 1
+                            && mouse.column >= rect.x
+                            && mouse.column < rect.x + rect.width)
+                            .then(|| {
+                                start + (mouse.row - rect.y - 1) as usize
+                            })
+                            .filter(|i| *i < items.len());
+                        let inside = mouse.column >= rect.x
+                            && mouse.column < rect.x + rect.width
+                            && mouse.row >= rect.y
+                            && mouse.row < rect.y + rect.height;
+                        match mouse.kind {
+                            MouseEventKind::Down(MouseButton::Left) =>
+                                match row {
+                                    Some(i) => {
+                                        let (label, hint, kind, enabled) =
+                                            items[i].clone();
+                                        if enabled {
+                                            app.context_menu = None;
+                                            chrome_execute!(kind);
+                                            spawn_bookmark!();
+                                        } else {
+                                            if let Some(m) =
+                                                &mut app.context_menu
+                                            {
+                                                m.sel = i;
+                                            }
+                                            last_action = Some(format!(
+                                                "{label}: {hint}"
+                                            ));
+                                        }
+                                    }
+                                    None => {
+                                        app.context_menu = None;
+                                        last_action =
+                                            Some("menu closed".into());
+                                    }
+                                },
+                            MouseEventKind::Down(MouseButton::Right) => {
+                                if inside {
+                                    app.context_menu = None;
+                                    last_action =
+                                        Some("menu closed".into());
+                                } else {
+                                    let target = context_target_at(
+                                        frame,
+                                        &args.cfg,
+                                        &app,
+                                        &snap,
+                                        &layout,
+                                        mouse.column,
+                                        mouse.row,
+                                    );
+                                    if target == menu.target {
+                                        app.context_menu = None;
+                                        last_action =
+                                            Some("menu closed".into());
+                                    } else {
+                                        let items = context_items(
+                                            frame,
+                                            &args.cfg,
+                                            &app,
+                                            &snap,
+                                            &layout,
+                                            &target,
+                                        );
+                                        let sel = items
+                                            .iter()
+                                            .position(|(_, _, _, enabled)| {
+                                                *enabled
+                                            })
+                                            .unwrap_or(0);
+                                        last_action = Some(format!(
+                                            "{} menu: j/k move, Enter run, Esc close",
+                                            context_title(
+                                                &app, &snap, &layout, &target
+                                            )
+                                        ));
+                                        app.context_menu = Some(ContextMenu {
+                                            target,
+                                            x: mouse.column,
+                                            y: mouse.row,
+                                            sel,
+                                        });
+                                        app.pointer = Some((
+                                            mouse.column,
+                                            mouse.row,
+                                        ));
+                                    }
+                                }
+                            }
+                            MouseEventKind::Moved
+                            | MouseEventKind::Drag(MouseButton::Left) => {
+                                if let Some(i) = row {
+                                    if let Some(m) = &mut app.context_menu {
+                                        m.sel = i;
+                                    }
+                                }
+                                app.pointer =
+                                    Some((mouse.column, mouse.row));
+                            }
+                            MouseEventKind::ScrollDown => {
+                                if let Some(m) = &mut app.context_menu {
+                                    m.sel = (m.sel + 1)
+                                        .min(items.len().saturating_sub(1));
+                                }
+                            }
+                            MouseEventKind::ScrollUp => {
+                                if let Some(m) = &mut app.context_menu {
+                                    m.sel = m.sel.saturating_sub(1);
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
                     // ≡ menu mouse (refs #301): click a row
                     // runs it, click outside closes, wheel /
                     // hover moves the selection. Modal like
@@ -9740,6 +10197,129 @@ report_issue_effects(&args, &snap),
                                 last_action =
                                     Some("debug overlay off".into());
                             }
+                        }
+                    }
+                    // Right-click opens the context
+                    // menu for the thing under the
+                    // pointer (refs #780), anchored
+                    // at the pointer. Locked /
+                    // HANDOVER / guest / any open
+                    // modal wins (their arms above,
+                    // plus the explicit guards here);
+                    // opening changes no selection/
+                    // mode/focus/layout. Never steal
+                    // the program's right-click:
+                    // TYPE + mouse reporting + pane
+                    // body forwards exactly as today
+                    // through attach_mouse_forward
+                    // (Shift+right stays local where
+                    // the terminal delivers it).
+                    // Pane menu route then is header
+                    // / sidebar row, or body in
+                    // COMMAND / TYPE without mouse
+                    // reporting. Right-drag: nothing
+                    // new (only Down opens).
+                    Event::Mouse(mouse)
+                        if matches!(
+                            mouse.kind,
+                            MouseEventKind::Down(MouseButton::Right)
+                        ) && app.context_menu.is_none()
+                            && !app.locked
+                            && !app.handover(&snap)
+                            && !app.prefix_pending
+                            && app.menu.is_none()
+                            && app.help.is_none()
+                            && app.picker.is_none()
+                            && app.config_panel.is_none()
+                            && app.ask_line.is_none()
+                            && app.name_picker.is_none()
+                            && app.pane_picker.is_none()
+                            && app.close_warn.is_none()
+                            && app.space_rename.is_none()
+                            && app.trust_prompt.is_none()
+                            && !app.debug.open
+                            && app.sharing.dialog.is_none()
+                            && app.sharing.guest.is_none()
+                            && overlays.top_modal().is_none()
+                            && split_resize_drag.is_none()
+                            && resize_drag.is_none()
+                            && float_drag.is_none() =>
+                    {
+                        let frame = last_frame
+                            .as_ref()
+                            .map(|b| b.area)
+                            .unwrap_or(ratatui::layout::Rect::new(0, 0, 100, 30));
+                        let target = context_target_at(
+                            frame,
+                            &args.cfg,
+                            &app,
+                            &snap,
+                            &layout,
+                            mouse.column,
+                            mouse.row,
+                        );
+                        // Program keeps right-click in
+                        // TYPE body (refs #780): the
+                        // selected pane's interior is
+                        // the program's when it asked
+                        // for mouse reporting.
+                        let selected_address = snap
+                            .terminals
+                            .get(app.selected)
+                            .map(|t| t.address.clone());
+                        let in_selected_body = app.typing(&snap)
+                            && matches!(
+                                &target,
+                                ContextTarget::Pane(address)
+                                    if Some(address) == selected_address.as_ref()
+                            )
+                            && selected_pane_inner(
+                                frame, &args.cfg, &layout, &app, &snap,
+                            )
+                            .is_some_and(|inner| {
+                                mouse.column >= inner.x
+                                    && mouse.column < inner.x + inner.width
+                                    && mouse.row >= inner.y
+                                    && mouse.row < inner.y + inner.height
+                            });
+                        let forwarded = in_selected_body
+                            && attach_mouse_forward(
+                                &mut attach_state,
+                                frame,
+                                &args.cfg,
+                                &layout,
+                                &app,
+                                &snap,
+                                &mouse,
+                            );
+                        if forwarded {
+                            selection = None;
+                        } else {
+                            let items = context_items(
+                                frame,
+                                &args.cfg,
+                                &app,
+                                &snap,
+                                &layout,
+                                &target,
+                            );
+                            let sel = items
+                                .iter()
+                                .position(|(_, _, _, enabled)| *enabled)
+                                .unwrap_or(0);
+                            last_action = Some(format!(
+                                "{} menu: j/k move, Enter run, Esc close",
+                                context_title(&app, &snap, &layout, &target)
+                            ));
+                            app.context_menu = Some(ContextMenu {
+                                target,
+                                x: mouse.column,
+                                y: mouse.row,
+                                sel,
+                            });
+                            app.pointer =
+                                Some((mouse.column, mouse.row));
+                            selection = None;
                         }
                     }
                     // Hover tooltip box mouse (refs #486):
@@ -11391,7 +11971,7 @@ report_issue_effects(&args, &snap),
                             "guest view is read-only \u{2014} paste is not sent to the host".into(),
                         );
                     }
-                    Event::Paste(_) if app.config_panel.is_some() || app.help.is_some() || app.picker.is_some() || app.menu.is_some() || app.debug.open || app.locked || (overlays.top_modal().is_some() && overlays.top_input().is_none()) => {}
+                    Event::Paste(_) if app.config_panel.is_some() || app.help.is_some() || app.picker.is_some() || app.menu.is_some() || app.context_menu.is_some() || app.debug.open || app.locked || (overlays.top_modal().is_some() && overlays.top_input().is_none()) => {}
                     Event::Paste(text) if app.space_rename.is_some() => {
                         // Paste into rename field: one line,
                         // never the pane.

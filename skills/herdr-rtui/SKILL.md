@@ -100,6 +100,15 @@ Mouse + graphics (guide: Keyboard, mouse, and legacy hotkeys; Mods)
 - Clickable chrome (colour marks, no `[]`), X-style hover + halo +
   dwell tooltip, `"icons": "ascii"`, `"motion": false`,
   `"click_bar": "full"|"compact"|"off"` (#301/#486).
+- Right-click context menu per target (#780, rtui-only host UI;
+  upstream equivalent UNVERIFIED): pane/tab/space/mod rows reuse
+  ≡ actions, empty/status = general menu minus quit; open/cancel
+  changes no selection/mode/focus/layout, chosen row acts on the
+  clicked target; program keeps right-click in TYPE body with
+  mouse reporting (pane menu via header/sidebar row, or body in
+  COMMAND / TYPE without mouse reporting; Shift+right local
+  where delivered, per-terminal UNVERIFIED); locked/HANDOVER/
+  guest/open modal wins; no paste-on-right/middle/mod hook v1.
 - Kitty pixels: pane graphics, mod `svg()`/`image()`,
   canvas/`paint_path` (`pane_graphics`/`mod_graphics`/
   `paint_graphics`), braille/glyph fallback, no layout jump
@@ -243,7 +252,7 @@ says otherwise — `docs/compat-test-report.md`, user guide):
 | JS mods | gpui-style mods, `main.js`; gallery `yes*` = code-compatible, GUI UNVERIFIED | `mod.js` (rename to install upstream) + host extensions: pinned/dir/project mods (project `"primary": true` chooses the badge, #598), `herdr.bundle`, `herdr.username()` (#766), canvas/`svg()`/inline image regions, `flowchart()` cell node with host mouse pan (#690/#774), `wheel_up`/`wheel_down` areas (#774) |
 | Input | prefix + hotkeys, `layout.switch` | modal TYPE/COMMAND/HANDOVER, `?ask`/`@`, `/commands`, Smart Esc, Alt layers; no equivalent in in-repo upstream docs (GUI UNVERIFIED) |
 | Layout | layout presets + switch | tab = pin + flagged layout (#631), active-tab restore (#639), pin-leave lands owning tab/main (#642), space = machine + repo, partial/multi-stack tree node (#723), space stack, branch door + idle-pane collapse to summary counts (#768), bookmarks, split follows visible pane, main anchor unremovable/unrenamable, mod addressed close/select/pin resolves owning tab, stack persisted per layout/flagged tab (main session-only) + restart last active, inactive close keeps place, move/drag pin-safe, space-stack exit uniform across tab/Alt/prefix/menu/mod paths, tab-bar `+N` overflow + ≡ menu tab rows, split divider mouse resize, provably-dead auto-prune main/ordinary + remove-all unavailable (#630/#640/#641/#643/#644/#645/#646/#300/#754) |
-| Mouse | mod `.hover()`/`.cursor_pointer()` APIs (compat report) | clickable chrome, X-style hover/halo/tooltip, host button hover/pressed/active by default, bracket-free plain clickable words (#742) |
+| Mouse | mod `.hover()`/`.cursor_pointer()` APIs (compat report) | clickable chrome, X-style hover/halo/tooltip, host button hover/pressed/active by default, bracket-free plain clickable words, right-click context menu per target (pane/tab/space/mod; program keeps right-click in TYPE body; upstream equivalent UNVERIFIED) (#742/#780) |
 | Graphics | GPUI `paint_path`, asset `image()` | kitty pixels (pane/mod/paint), inline SVG `<text>` system font + click regions, braille/glyph fallback, `flowchart()` terminal-cell boxes/edges (no graphics protocol, #690; drag/wheel pan, #774), causal-graph generic flow JSON import incl. `end` nodes + empty-nodes manifest (#625/#773), steps chips/strip + producer-marked current step (#778) |
 | Sharing | hc machines; invite RPC unverified/unsent in guide | `hc-share://`/`hc-share-local://` pane invite, needs fork hc; cross-machine spawn stays on that machine; layout tab sharing Viewer, dev builds (#735): `--tab-share-daemon`, `--join-tab-file … --watch` |
 | Diagnostics | `herdr-app check` runs mod `init()` | `--debug`/`--check`/`--snapshot`/`--list-mods`, DBG overlay, `--report-issue`, `--skill` (this text) |

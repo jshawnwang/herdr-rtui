@@ -13208,3 +13208,319 @@ titles.contains(&"Prefix: Ctrl+A COMMAND, then"),
             .collect::<Vec<_>>().join("\n");
         assert!(text.contains("Unstack"), "stack hint:\n{text}");
     }
+
+    #[test]
+    fn context_target_detection_780() {
+        // Right-click target = thing under pointer
+        // (refs #780): sidebar terminal row is that
+        // pane (identity = address), space row is that
+        // space, tab label is that tab, mod dock is the
+        // mod, pane body is that pane, status/empty is
+        // the general menu.
+        let snap = hc::demo_snapshot("demo data (--demo)");
+        let cfg = config::Config::default();
+        let layout = LayoutState::from_cfg(&cfg);
+        let mut app = App::default();
+        app.selected = 0;
+        let frame = ratatui::layout::Rect::new(0, 0, 100, 30);
+        let geo = pane_geometry(frame, &cfg, &layout);
+        let at = |app: &App, layout: &LayoutState, x: u16, y: u16| {
+            context_target_at(frame, &cfg, app, &snap, layout, x, y)
+        };
+        // Sidebar rows: find terminal t2 + first space.
+        let rows = windowed_sidebar_rows(&snap, &app, sidebar_inner_height(&geo, &app));
+        let row_y = |want: &SidebarRow| {
+            geo.sidebar.y
+                + sidebar_title_rows(&app)
+                + rows.iter().position(|r| r == want).unwrap() as u16
+        };
+        assert_eq!(
+            at(&app, &layout, geo.sidebar.x + 4, row_y(&SidebarRow::Terminal(1))),
+            ContextTarget::Pane("t2".into())
+        );
+        match at(&app, &layout, geo.sidebar.x + 6, row_y(&SidebarRow::Space(0))) {
+            ContextTarget::Space(id) => assert_eq!(id.label(), "herdr-rtui"),
+            other => panic!("space row target: {other:?}"),
+        }
+        // Tab label cell (chrome target names it). A
+        // second tab: the main region's t-id cells are
+        // the pane identity (refs #627), not the tab.
+        app.tabs.push(TabState::new("shell"));
+        let tab = chrome_targets(frame, &cfg, &app, &snap, &layout)
+            .into_iter()
+            .find(|t| t.kind == ChromeKind::PinTab(1))
+            .expect("second tab target");
+        assert_eq!(at(&app, &layout, tab.x + 1, tab.y), ContextTarget::Tab(1));
+        // Pane body = selected pane; status bar = general.
+        let output = geo.output.unwrap();
+        assert_eq!(
+            at(&app, &layout, output.x + 5, output.y + 5),
+            ContextTarget::Pane("t1".into())
+        );
+        assert_eq!(
+            at(&app, &layout, 5, geo.status_bar.y),
+            ContextTarget::General
+        );
+        // Mod dock.
+        let dock = LayoutState {
+            sidebar_width: 22,
+            mod_dock: ModDock::Right,
+            mod_size: 30,
+            mod_name: Some("clock".into()),
+        };
+        let geo2 = pane_geometry(frame, &cfg, &dock);
+        assert_eq!(
+            at(&app, &dock, geo2.main.x + 3, geo2.main.y + 3),
+            ContextTarget::Mod
+        );
+    }
+
+    #[test]
+    fn context_items_rows_780() {
+        // Rows per target (refs #780), acting on the
+        // clicked thing, disabled rows dim with the
+        // honest reason, quit never in a context menu.
+        let mut snap = hc::demo_snapshot("demo data (--demo)");
+        let cfg = config::Config::default();
+        let layout = LayoutState::from_cfg(&cfg);
+        let mut app = App::default();
+        app.selected = 0;
+        app.split = Some(PaneTree::pair("t1", SplitDir::Vertical, "t2"));
+        app.tabs.push(TabState::new("shell"));
+        let frame = ratatui::layout::Rect::new(0, 0, 100, 30);
+        let labels = |items: &[(String, String, ChromeKind, bool)]| {
+            items.iter().map(|(l, _, _, _)| l.clone()).collect::<Vec<_>>()
+        };
+        // Pane t2 while t1 is selected: kinds carry t2.
+        let items = context_items(
+            frame, &cfg, &app, &snap, &layout,
+            &ContextTarget::Pane("t2".into()),
+        );
+        assert_eq!(
+            labels(&items),
+            vec![
+                "TYPE in pane", "split beside", "split below",
+                "new stacked pane", "maximize pane", "Stack all",
+                "copy pane id", "share pane", "close pane",
+            ]
+        );
+        assert_eq!(items[0].2, ChromeKind::TypePane(1));
+        assert_eq!(items[1].2, ChromeKind::SplitBeside(1));
+        assert_eq!(items[8].2, ChromeKind::ClosePane(1));
+        assert_eq!(items[8].1, "kills everywhere");
+        assert!(items[8].3, "close enabled in split");
+        // Demo = no live hc: share disabled, reason named.
+        assert!(!items[7].3);
+        assert_eq!(items[7].1, "needs live hc");
+        // Unavailable pane: TYPE/split/share disabled
+        // with reason, close removes the slot.
+        snap.terminals[1].status = Some("unavailable".into());
+        let items = context_items(
+            frame, &cfg, &app, &snap, &layout,
+            &ContextTarget::Pane("t2".into()),
+        );
+        for i in [0usize, 1, 2, 3, 7] {
+            assert!(!items[i].3, "row {i} disabled: {:?}", items[i]);
+            assert_eq!(items[i].1, "pane unavailable", "row {i}");
+        }
+        assert!(items[8].3);
+        assert_eq!(items[8].1, "removes unavailable slot");
+        snap.terminals[1].status = Some("blocked".into());
+        // Gone pane: every row disabled, named gone.
+        let items = context_items(
+            frame, &cfg, &app, &snap, &layout,
+            &ContextTarget::Pane("t99".into()),
+        );
+        assert!(items.iter().all(|(_, hint, _, enabled)| {
+            !enabled && hint == "pane gone"
+        }), "{items:?}");
+        // Tab rows: clicked tab, main stays.
+        let items = context_items(
+            frame, &cfg, &app, &snap, &layout, &ContextTarget::Tab(1),
+        );
+        assert_eq!(
+            labels(&items),
+            vec!["switch to tab", "pin pane as tab", "remove tab only", "close tab", "new tab"]
+        );
+        assert_eq!(items[2].2, ChromeKind::RemoveTabOnlyAt(1));
+        assert_eq!(items[3].2, ChromeKind::CloseTab(1));
+        assert!(items.iter().all(|(_, _, _, enabled)| *enabled), "{items:?}");
+        let items = context_items(
+            frame, &cfg, &app, &snap, &layout, &ContextTarget::Tab(0),
+        );
+        assert!(!items[2].3 && !items[3].3, "main remove/close disabled");
+        assert_eq!(items[2].1, "main tab stays");
+        assert_eq!(items[3].1, "main tab stays");
+        // Space rows: legacy demo space has no dir to
+        // bookmark; open/stack/rename live.
+        let space_id = app.spaces(&snap)[0].id.clone();
+        let items = context_items(
+            frame, &cfg, &app, &snap, &layout,
+            &ContextTarget::Space(space_id),
+        );
+        assert_eq!(
+            labels(&items),
+            vec!["open space", "stack view", "rename space", "bookmark space"]
+        );
+        assert!(items[0].3 && items[1].3 && items[2].3, "{items:?}");
+        assert!(!items[3].3);
+        assert_eq!(items[3].1, "legacy space has no dir");
+        // Mod rows; close disabled with no mod shown.
+        let items = context_items(
+            frame, &cfg, &app, &snap, &layout, &ContextTarget::Mod,
+        );
+        assert_eq!(labels(&items), vec!["close mod", "mod picker"]);
+        assert!(!items[0].3);
+        assert_eq!(items[0].1, "no mod shown");
+        assert!(items[1].3);
+        // General = menu minus quit.
+        let items = context_items(
+            frame, &cfg, &app, &snap, &layout, &ContextTarget::General,
+        );
+        assert!(!items.iter().any(|(_, _, kind, _)| *kind == ChromeKind::Quit));
+        assert!(items.iter().any(|(l, _, _, _)| l == "new tab"));
+    }
+
+    #[test]
+    fn context_rect_edge_clamp_780() {
+        // Anchored at pointer, edge flip/clamp, no
+        // overflow at 60/80/100, short-terminal
+        // windowing like the menu (refs #780).
+        let snap = hc::demo_snapshot("demo data (--demo)");
+        let cfg = config::Config::default();
+        let layout = LayoutState::from_cfg(&cfg);
+        let app = App::default();
+        for width in [60u16, 80, 100] {
+            for height in [10u16, 24, 30] {
+                let frame = ratatui::layout::Rect::new(0, 0, width, height);
+                for target in [
+                    ContextTarget::Pane("t1".into()),
+                    ContextTarget::General,
+                ] {
+                    let items =
+                        context_items(frame, &cfg, &app, &snap, &layout, &target);
+                    for (ax, ay) in [
+                        (0, 0),
+                        (width - 1, 0),
+                        (0, height - 1),
+                        (width - 1, height - 1),
+                        (width / 2, height / 2),
+                    ] {
+                        let rect = context_rect(frame, ax, ay, &items);
+                        assert!(
+                            rect.x + rect.width <= width
+                                && rect.y + rect.height <= height,
+                            "{width}x{height} anchor {ax},{ay} rect {rect:?}"
+                        );
+                        assert!(rect.width >= 16 && rect.height >= 3);
+                    }
+                }
+            }
+        }
+        // Short terminal: general menu windows, the
+        // selected last row stays on screen.
+        let frame = ratatui::layout::Rect::new(0, 0, 80, 10);
+        let items = context_items(
+            frame, &cfg, &app, &snap, &layout, &ContextTarget::General,
+        );
+        let rect = context_rect(frame, 40, 5, &items);
+        let visible = rect.height.saturating_sub(2) as usize;
+        let start = menu_window_start(items.len() - 1, items.len(), visible);
+        assert!(start + visible >= items.len());
+    }
+
+    #[test]
+    fn context_open_cancel_no_change_780() {
+        // Opening/cancelling changes nothing (refs
+        // #780): target detection + row building are
+        // pure, and the open state itself carries only
+        // target/anchor/selection-row.
+        let snap = hc::demo_snapshot("demo data (--demo)");
+        let cfg = config::Config::default();
+        let layout = LayoutState::from_cfg(&cfg);
+        let mut app = App::default();
+        app.selected = 0;
+        app.focus_pane = FocusPane::Pane;
+        app.split = Some(PaneTree::pair("t1", SplitDir::Vertical, "t2"));
+        app.set_pane_mode("t1", InputMode::Type);
+        let before = (
+            app.selected,
+            app.active_tab,
+            app.focus_pane,
+            app.mode(&snap),
+            app.split.clone(),
+            app.stack,
+            app.zoom,
+        );
+        let frame = ratatui::layout::Rect::new(0, 0, 100, 30);
+        let geo = pane_geometry(frame, &cfg, &layout);
+        let target = context_target_at(
+            frame, &cfg, &app, &snap, &layout,
+            geo.sidebar.x + 4, geo.sidebar.y + 2,
+        );
+        let items = context_items(frame, &cfg, &app, &snap, &layout, &target);
+        let _ = context_rect(frame, 10, 10, &items);
+        app.context_menu = Some(ContextMenu {
+            target,
+            x: 10,
+            y: 10,
+            sel: 0,
+        });
+        app.context_menu = None;
+        let after = (
+            app.selected,
+            app.active_tab,
+            app.focus_pane,
+            app.mode(&snap),
+            app.split.clone(),
+            app.stack,
+            app.zoom,
+        );
+        assert_eq!(before, after);
+    }
+
+    #[test]
+    fn context_draw_frame_780() {
+        // Exact-frame render (refs #780): menu title +
+        // rows drawn inside the frame at 60/80/100 and
+        // on a short terminal, anchored near the
+        // bottom-right corner (edge flip/clamp).
+        let snap = hc::demo_snapshot("demo data (--demo)");
+        let cfg = config::Config::default();
+        let layout = LayoutState::from_cfg(&cfg);
+        for (width, height) in [(60u16, 24u16), (80, 24), (100, 30), (80, 10)] {
+            let mut app = App::default();
+            app.context_menu = Some(ContextMenu {
+                target: ContextTarget::Pane("t2".into()),
+                x: width - 1,
+                y: height - 1,
+                sel: 0,
+            });
+            let mut term = Terminal::new(
+                ratatui::backend::TestBackend::new(width, height),
+            )
+            .unwrap();
+            term.draw(|f| {
+                crate::draw::draw_context_menu(f, &cfg, &app, &snap, &layout)
+            })
+            .unwrap();
+            let buf = term.backend().buffer().clone();
+            let text = (0..buf.area.height)
+                .map(|y| {
+                    (0..buf.area.width)
+                        .map(|x| buf[(x, y)].symbol())
+                        .collect::<String>()
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            assert!(text.contains("t2"), "{width}x{height} title:\n{text}");
+            assert!(
+                text.contains("TYPE in pane"),
+                "{width}x{height} rows:\n{text}"
+            );
+            // No row overflows the frame width.
+            for line in text.lines() {
+                assert!(line.chars().count() <= width as usize);
+            }
+        }
+    }

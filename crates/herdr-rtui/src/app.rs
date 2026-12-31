@@ -8,7 +8,7 @@
 
 use crate::{config, hc, sharing};
 use crate::{Duration, GroupInfo, HOVER_GRACE_MS, MachineInfo, ModDock, RenameTarget, SidebarRow, SpaceInfo, SplitDir, dir_space_id, handover_writer_label, is_main_anchor, is_main_tab, migrate_stack_tree, pane_short_id, pin_label, pin_of, exit_space_stack, leave_space_stack, reconcile_space_stack, sidebar_rows, space_stack_view_only_refusal, spaces_of, tab_number, terminal_git, terminal_row_text, terminal_space_id};
-use crate::{FocusDir, Args, AskLine, ChromeKind, DebugState, DividerHit, HerdrData, HerdrEntry, MachineState, ModBadge, ModPicker, FloatPane, PaneTree, PathBuf, SpaceId, SpaceRename, SpaceStackState, TabState, agent_marker, ask_agent_label, help_sections, llm_config_path, machine_nodes, prefix_label, prefix_spec, report_issue_url, report_markdown, terminal_machine_id, terminal_space};
+use crate::{FocusDir, Args, AskLine, ChromeKind, ContextMenu, DebugState, DividerHit, HerdrData, HerdrEntry, MachineState, ModBadge, ModPicker, FloatPane, PaneTree, PathBuf, SpaceId, SpaceRename, SpaceStackState, TabState, agent_marker, ask_agent_label, help_sections, llm_config_path, machine_nodes, prefix_label, prefix_spec, report_issue_url, report_markdown, terminal_machine_id, terminal_space};
 
 pub(crate) fn herdr_data(snap: &hc::Snapshot, app: &App, args: &Args) -> HerdrData {
     let cfg = &args.cfg;
@@ -374,6 +374,11 @@ pub(crate) struct App {
     /// M1 chrome menu (refs #301): Some(selected row) while
     /// the ≡ menu is open (modal, like picker/help).
     pub(crate) menu: Option<usize>,
+    /// Right-click context menu (refs #780): target +
+    /// anchor + selected row while open. Opening or
+    /// cancelling it changes no selection/mode/focus/
+    /// layout; only a chosen row acts, on its target.
+    pub(crate) context_menu: Option<ContextMenu>,
     /// Fallback selection address seen when the active
     /// pinned tab became unavailable (refs #402): the
     /// selection index points at some other terminal
@@ -677,6 +682,7 @@ impl Default for App {
             config_apply_key: None,
             picker: None,
             menu: None,
+            context_menu: None,
             pin_fallback_address: None,
             machine_switch: None,
             hover_chrome: None,
