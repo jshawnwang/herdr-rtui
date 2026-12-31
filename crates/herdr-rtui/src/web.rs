@@ -9,6 +9,9 @@
 //! and the web layer never talks to hc directly.
 //! Std-only HTTP/WebSocket: no new dependency, idle is a
 //! blocking accept + condvar waits, never a poll loop.
+//! Space pages (refs #784): a local space's working-dir
+//! `pages/` serves at `/localhost/<slug>/`, read-only
+//! discovery, never auto-created.
 //!
 //! Principle: Honesty (primary), Agent communication (secondary), UI (secondary).
 //! Class: just-us.
@@ -19,7 +22,7 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
@@ -160,6 +163,11 @@ struct Inner {
     /// card): pane address -> {by, at}. Cleared when the
     /// pane stops being blocked; never types keys.
     core_acks: HashMap<String, Value>,
+    /// Cached space-pages listing (refs #784): key =
+    /// space id/machine/dir list, refreshed at most
+    /// every 5 s so snapshot enrichment stays cheap.
+    /// Direct /localhost/<slug>/ serving is uncached.
+    static_pages_cache: Option<(String, std::time::Instant, Vec<Value>)>,
     cards: Vec<Card>,
     reports: Vec<Report>,
     html_pages: Vec<HtmlPage>,
@@ -376,6 +384,7 @@ impl Brain {
                 sink: None,
                 frontends: HashMap::new(),
                 core_acks: HashMap::new(),
+                static_pages_cache: None,
                 cards: Vec::new(),
                 reports: Vec::new(),
                 html_pages: Vec::new(),
@@ -446,7 +455,7 @@ impl Brain {
                 .unwrap_or_default();
             inner.core_acks.retain(|pane, _| blocked.contains(pane));
             inner.snapshot = base;
-            let enriched = enrich_locked(&inner);
+            let enriched = enrich_locked(&mut inner);
             let serialized = enriched.to_string();
             if serialized != inner.snapshot_serialized {
                 inner.snapshot_serialized = serialized;
@@ -459,8 +468,8 @@ impl Brain {
     }
 
     pub fn snapshot_value(&self) -> Value {
-        let inner = self.inner.lock().unwrap();
-        enrich_locked(&inner)
+        let mut inner = self.inner.lock().unwrap();
+        enrich_locked(&mut inner)
     }
 
     pub fn base_snapshot(&self) -> Value {
@@ -1116,7 +1125,253 @@ fn web_value_locked(inner: &Inner, include_link: bool) -> Value {
     })
 }
 
-fn enrich_locked(inner: &Inner) -> Value {
+
+// --- Space pages (refs #784) ---
+
+/// One local space whose working dir has a `pages/`
+/// folder. `root` is the canonical pages dir; the slug
+/// is the URL name, never a filesystem path.
+struct SpacePages {
+    slug: String,
+    label: String,
+    root: PathBuf,
+}
+
+/// Slug for `/localhost/<slug>/`: last label segment
+/// (fish label `~/p/my-proj` -> `my-proj`), lowercased,
+/// non `[a-z0-9]` runs collapse to `-`, capped, never
+/// empty (`space` fallback). Collisions get `-2`, `-3`
+/// in snapshot order (see `space_pages`).
+fn space_slug(label: &str, dir: &str) -> String {
+    let base = label
+        .rsplit('/')
+        .find(|part| !part.is_empty() && *part != "~" && *part != ".")
+        .unwrap_or(label);
+    let mut slug = String::new();
+    for ch in base.chars() {
+        if ch.is_ascii_alphanumeric() {
+            slug.push(ch.to_ascii_lowercase());
+        } else if !slug.is_empty() && !slug.ends_with('-') {
+            slug.push('-');
+        }
+        if slug.len() >= 48 {
+            break;
+        }
+    }
+    let slug = slug.trim_matches('-').to_string();
+    if !slug.is_empty() {
+        return slug;
+    }
+    // Label had no ASCII (e.g. CJK only): fall back to
+    // the dir basename, then a fixed name.
+    let dir_base = Path::new(dir)
+        .file_name()
+        .map(|b| b.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    if dir_base != base {
+        let from_dir = space_slug(&dir_base, "");
+        if from_dir != "space" {
+            return from_dir;
+        }
+    }
+    "space".to_string()
+}
+
+/// Canonical `pages/` root for a space dir, or None.
+/// Read-only: never creates the folder. A symlinked
+/// `pages/` (escape out of the working dir) is refused,
+/// as is a missing/non-dir pages. Remote spaces never
+/// reach here (caller filters machine == local).
+fn pages_root(dir: &str) -> Option<PathBuf> {
+    let pages = Path::new(dir).join("pages");
+    let meta = std::fs::symlink_metadata(&pages).ok()?;
+    if !meta.file_type().is_dir() {
+        return None;
+    }
+    let root = pages.canonicalize().ok()?;
+    let dir_canon = Path::new(dir).canonicalize().ok()?;
+    if root != dir_canon.join("pages") {
+        return None;
+    }
+    Some(root)
+}
+
+/// Local spaces with a `pages/` folder, snapshot order
+/// (stable rows), collision-safe slugs. Only spaces
+/// with pages are returned; a space without one is
+/// absent, never auto-created.
+fn space_pages(snapshot: &Value) -> Vec<SpacePages> {
+    let mut out: Vec<SpacePages> = Vec::new();
+    let mut used: std::collections::HashSet<String> =
+        std::collections::HashSet::new();
+    let Some(spaces) = snapshot.get("spaces").and_then(Value::as_array)
+    else {
+        return out;
+    };
+    for space in spaces {
+        if space.get("machine").and_then(Value::as_str) != Some("local") {
+            continue;
+        }
+        let Some(dir) = space.get("dir").and_then(Value::as_str) else {
+            continue;
+        };
+        if dir.is_empty() {
+            continue;
+        }
+        let Some(root) = pages_root(dir) else {
+            continue;
+        };
+        let label = space
+            .get("label")
+            .and_then(Value::as_str)
+            .unwrap_or("space")
+            .to_string();
+        let base = space_slug(&label, dir);
+        let mut slug = base.clone();
+        let mut n = 2;
+        while used.contains(&slug) {
+            slug = format!("{base}-{n}");
+            n += 1;
+        }
+        used.insert(slug.clone());
+        out.push(SpacePages { slug, label, root });
+    }
+    out
+}
+
+fn percent_encode_segment(segment: &str) -> String {
+    let mut out = String::new();
+    for b in segment.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+/// HTML pages under a pages root for the dashboard
+/// grouping: recursive, depth/entry/listing capped,
+/// symlinks skipped (escape is refused at serve time
+/// too), sorted by relative path for stable rows.
+/// Returns (pages, truncated).
+fn list_space_pages(slug: &str, root: &Path) -> (Vec<Value>, bool) {
+    const MAX_DEPTH: usize = 4;
+    const MAX_SCAN: usize = 1000;
+    const MAX_LIST: usize = 50;
+    let mut found: Vec<String> = Vec::new();
+    let mut scanned = 0usize;
+    let mut truncated = false;
+    let mut stack: Vec<(PathBuf, usize, String)> =
+        vec![(root.to_path_buf(), 0, String::new())];
+    while let Some((dir, depth, prefix)) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            scanned += 1;
+            if scanned > MAX_SCAN {
+                truncated = true;
+                break;
+            }
+            let Ok(file_type) = entry.file_type() else {
+                continue;
+            };
+            if file_type.is_symlink() {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let rel = if prefix.is_empty() {
+                name.clone()
+            } else {
+                format!("{prefix}/{name}")
+            };
+            if file_type.is_dir() {
+                if depth < MAX_DEPTH {
+                    stack.push((entry.path(), depth + 1, rel));
+                }
+            } else if file_type.is_file() {
+                let lower = name.to_ascii_lowercase();
+                if lower.ends_with(".html") || lower.ends_with(".htm") {
+                    found.push(rel);
+                }
+            }
+        }
+        if truncated {
+            break;
+        }
+    }
+    found.sort();
+    if found.len() > MAX_LIST {
+        truncated = true;
+        found.truncate(MAX_LIST);
+    }
+    let pages = found
+        .iter()
+        .map(|rel| {
+            let href = format!(
+                "/localhost/{slug}/{}",
+                rel.split('/')
+                    .map(percent_encode_segment)
+                    .collect::<Vec<_>>()
+                    .join("/")
+            );
+            json!({"name": rel, "href": href})
+        })
+        .collect();
+    (pages, truncated)
+}
+
+/// Snapshot `static_pages` values, cached 5 s per
+/// space-set so 2 s snapshot refresh + WebSocket
+/// enrichment never walk pages trees at idle. Slug +
+/// label + href only, no absolute path, no token.
+fn static_pages_cached(inner: &mut Inner) -> Vec<Value> {
+    let key = inner
+        .snapshot
+        .get("spaces")
+        .and_then(Value::as_array)
+        .map(|spaces| {
+            spaces
+                .iter()
+                .map(|s| {
+                    format!(
+                        "{}|{}|{}",
+                        s.get("id").and_then(Value::as_str).unwrap_or(""),
+                        s.get("machine").and_then(Value::as_str).unwrap_or(""),
+                        s.get("dir").and_then(Value::as_str).unwrap_or("")
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
+        .unwrap_or_default();
+    if let Some((cached_key, at, values)) = &inner.static_pages_cache {
+        if *cached_key == key && at.elapsed() < Duration::from_secs(5) {
+            return values.clone();
+        }
+    }
+    let values: Vec<Value> = space_pages(&inner.snapshot)
+        .iter()
+        .map(|sp| {
+            let (pages, truncated) = list_space_pages(&sp.slug, &sp.root);
+            json!({
+                "slug": sp.slug,
+                "label": sp.label,
+                "machine": "localhost",
+                "href": format!("/localhost/{}/", sp.slug),
+                "pages": pages,
+                "truncated": truncated,
+            })
+        })
+        .collect();
+    inner.static_pages_cache =
+        Some((key, std::time::Instant::now(), values.clone()));
+    values
+}
+
+fn enrich_locked(inner: &mut Inner) -> Value {
     let mut out = inner.snapshot.clone();
     if !out.is_object() {
         out = json!({"type": "snapshot", "live": false});
@@ -1160,6 +1415,7 @@ fn enrich_locked(inner: &Inner) -> Value {
             })
             .collect(),
     );
+    out["static_pages"] = Value::Array(static_pages_cached(inner));
     let mut frontends: Vec<(u64, Value)> =
         inner.frontends.iter().map(|(k, v)| (*k, v.clone())).collect();
     frontends.sort_by_key(|(k, _)| *k);
@@ -1571,6 +1827,16 @@ fn handle_connection(brain: &Brain, mut stream: TcpStream, port: u16) {
             }
             serve_static(brain, &mut stream, path);
         }
+        ("GET", path)
+            if path == "/localhost" || path.starts_with("/localhost/") =>
+        {
+            if !authed(brain, &req, port) {
+                respond_json(&mut stream, "401 Unauthorized",
+                    &json!({"error": "web: token required"}));
+                return;
+            }
+            serve_space_pages(brain, &mut stream, path);
+        }
         _ => {
             respond_json(
                 &mut stream,
@@ -1621,25 +1887,20 @@ fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// Serve a configured static_dir under /static/ (refs
-/// #782): token required by caller, canonical jail (no
-/// symlink escape), index.html for directories, no
-/// directory listing ever.
-fn serve_static(
-    brain: &Brain,
+/// Serve a file jailed under a canonical root (refs
+/// #782 static_dir, #784 space pages): token required
+/// by caller, `..`/backslash refused, symlink escape
+/// refused by canonical check, index.html for
+/// directories, no directory listing ever, 16MiB cap.
+/// `what` names the surface in errors ("static"/"page").
+fn serve_jailed(
     stream: &mut TcpStream,
-    raw_path: &str,
+    root: &Path,
+    raw_rel: &str,
+    what: &str,
 ) {
-    let Some(root) = brain.static_dir() else {
-        respond_json(
-            stream,
-            "404 Not Found",
-            &json!({"error": "web: no static_dir configured"}),
-        );
-        return;
-    };
-    let rel = percent_decode(raw_path.trim_start_matches("/static/"));
-    let mut target = root.clone();
+    let rel = percent_decode(raw_rel);
+    let mut target = root.to_path_buf();
     for part in rel.split('/') {
         if part.is_empty() || part == "." {
             continue;
@@ -1648,7 +1909,7 @@ fn serve_static(
             respond_json(
                 stream,
                 "403 Forbidden",
-                &json!({"error": "web: static path escape refused"}),
+                &json!({"error": format!("web: {what} path escape refused")}),
             );
             return;
         }
@@ -1658,7 +1919,7 @@ fn serve_static(
         respond_json(
             stream,
             "404 Not Found",
-            &json!({"error": "web: static_dir does not exist"}),
+            &json!({"error": format!("web: {what} root does not exist")}),
         );
         return;
     };
@@ -1669,7 +1930,7 @@ fn serve_static(
         respond_json(
             stream,
             "404 Not Found",
-            &json!({"error": "web: no such static file (no directory listing)"}),
+            &json!({"error": format!("web: no such {what} file (no directory listing)")}),
         );
         return;
     };
@@ -1677,7 +1938,7 @@ fn serve_static(
         respond_json(
             stream,
             "403 Forbidden",
-            &json!({"error": "web: static path escape refused"}),
+            &json!({"error": format!("web: {what} path escape refused")}),
         );
         return;
     }
@@ -1687,6 +1948,8 @@ fn serve_static(
                 .extension()
                 .and_then(|e| e.to_str())
                 .unwrap_or("")
+                .to_ascii_lowercase()
+                .as_str()
             {
                 "html" | "htm" => "text/html; charset=utf-8",
                 "css" => "text/css",
@@ -1712,13 +1975,82 @@ fn serve_static(
         Ok(_) => respond_json(
             stream,
             "413 Payload Too Large",
-            &json!({"error": "web: static file over 16MiB cap"}),
+            &json!({"error": format!("web: {what} file over 16MiB cap")}),
         ),
         Err(e) => respond_json(
             stream,
             "404 Not Found",
-            &json!({"error": format!("web: static read failed: {e}")}),
+            &json!({"error": format!("web: {what} read failed: {e}")}),
         ),
+    }
+}
+
+/// Serve a configured static_dir under /static/ (refs
+/// #782), unchanged by space pages (#784).
+fn serve_static(brain: &Brain, stream: &mut TcpStream, raw_path: &str) {
+    let Some(root) = brain.static_dir() else {
+        respond_json(
+            stream,
+            "404 Not Found",
+            &json!({"error": "web: no static_dir configured"}),
+        );
+        return;
+    };
+    if !root.exists() {
+        respond_json(
+            stream,
+            "404 Not Found",
+            &json!({"error": "web: static_dir does not exist"}),
+        );
+        return;
+    }
+    let rel = raw_path
+        .strip_prefix("/static")
+        .unwrap_or("")
+        .trim_start_matches('/');
+    serve_jailed(stream, &root, rel, "static");
+}
+
+/// Serve a local space's working-dir `pages/` at
+/// `/localhost/<slug>/...` (refs #784): machine segment
+/// first (other machines later), slug is not a path,
+/// unknown slug is a named 404, bare slug redirects to
+/// the trailing-slash form so relative links resolve.
+/// Fresh lookup per request (no cache): a pages folder
+/// created after daemon start serves at once.
+fn serve_space_pages(brain: &Brain, stream: &mut TcpStream, raw_path: &str) {
+    let rest = raw_path
+        .strip_prefix("/localhost")
+        .unwrap_or("")
+        .trim_start_matches('/');
+    let (slug_raw, rel) = match rest.split_once('/') {
+        Some((slug, rel)) => (slug, Some(rel)),
+        None => (rest, None),
+    };
+    let slug = percent_decode(slug_raw);
+    let snapshot = brain.base_snapshot();
+    let Some(space) = space_pages(&snapshot)
+        .into_iter()
+        .find(|sp| sp.slug == slug)
+    else {
+        respond_json(
+            stream,
+            "404 Not Found",
+            &json!({"error": format!(
+                "web: no such space pages {slug:?} (local spaces with a pages/ folder only; open from dashboard Static pages)"
+            )}),
+        );
+        return;
+    };
+    match rel {
+        None => respond(
+            stream,
+            "301 Moved Permanently",
+            "text/plain; charset=utf-8",
+            b"",
+            &[("Location", format!("/localhost/{}/", space.slug))],
+        ),
+        Some(rel) => serve_jailed(stream, &space.root, rel, "page"),
     }
 }
 
@@ -1840,7 +2172,7 @@ h1{{font-size:1rem;margin:0 0 .25rem}} h2{{font-size:.85rem;text-transform:upper
 .dot{{width:.6rem;height:.6rem;border-radius:50%;background:#5b6577;flex:none;align-self:center}}
 .blocked .dot,.needs-you .dot{{background:#e8b13c}} .working .dot{{background:#57c785}}
 .error .dot{{background:#e05d5d}} .done .dot{{background:#4c8dff}}
-.dim{{color:#8fa3bf}} .grow{{flex:1}} a{{color:#7aa2f7}} button{{background:#232936;color:#d8dee9;border:1px solid #39415a;border-radius:.35rem;padding:.2rem .6rem;cursor:pointer;font:inherit}}
+.dim{{color:#8fa3bf}} .grow{{flex:1}} a{{color:#7aa2f7}} a.row{{text-decoration:none;color:inherit;cursor:pointer}} a.row:hover{{border-color:#39415a}} a.row:focus-visible{{outline:2px solid #7aa2f7;outline-offset:1px}} a.page-link{{margin-left:1.4rem}} button{{background:#232936;color:#d8dee9;border:1px solid #39415a;border-radius:.35rem;padding:.2rem .6rem;cursor:pointer;font:inherit}}
 button:disabled{{opacity:.45;cursor:default}} .body{{white-space:pre-wrap;flex-basis:100%}}
 #stale{{color:#e8b13c}} iframe{{width:100%;height:24rem;border:1px solid #262b36;border-radius:.4rem;background:#fff}}
 </style></head><body>
@@ -1967,6 +2299,31 @@ function render() {{
     r.appendChild(a); r.appendChild(el('span','dim', web.static_dir));
     box.appendChild(r); }}
   if (!any) empty(box, 'no reports yet');
+  // Static pages (refs #784): grouped by space, only
+  // spaces with a pages/ folder, stable snapshot order.
+  // Whole row is a real link (click + keyboard focus),
+  // page entries are links too — never JS-only.
+  const staticPages = snap.static_pages || [];
+  if (staticPages.length) {{
+    box = section('Static pages');
+    for (const sp of stableSort(staticPages, s => 'static:' + s.slug)) {{
+      const a = el('a', 'row'); a.href = sp.href;
+      a.appendChild(el('span','dot'));
+      a.appendChild(el('span','grow', sp.label));
+      const count = (sp.pages || []).length;
+      a.appendChild(el('span','dim',
+        count + (sp.truncated ? '+' : '') +
+        (count === 1 && !sp.truncated ? ' page' : ' pages') +
+        ' · open'));
+      box.appendChild(a);
+      for (const page of sp.pages || []) {{
+        const pa = el('a', 'row page-link'); pa.href = page.href;
+        pa.appendChild(el('span','dot'));
+        pa.appendChild(el('span','grow', page.name));
+        box.appendChild(pa);
+      }}
+    }}
+  }}
   // System
   box = section('System');
   const sys = row(snap.live ? 'working' : 'error');
@@ -2199,8 +2556,8 @@ fn serve_websocket(brain: &Brain, req: &Request, mut stream: TcpStream) {
             return;
         }
         let (serial, snapshot) = {
-            let inner = brain.inner.lock().unwrap();
-            (inner.serial, enrich_locked(&inner))
+            let mut inner = brain.inner.lock().unwrap();
+            (inner.serial, enrich_locked(&mut inner))
         };
         if serial != last_serial {
             last_serial = serial;
@@ -3251,6 +3608,143 @@ mod tests {
             .as_array()
             .unwrap()
             .is_empty());
+    }
+
+    #[test]
+    fn space_pages_slug_grouping_jail_and_token() {
+        // Slug rules: last label segment, collapse, fallback.
+        assert_eq!(space_slug("~/p/My Project!", "/x/y"), "my-project");
+        assert_eq!(space_slug("~/p/herdr-rtui", "/x/herdr-rtui"), "herdr-rtui");
+        assert_eq!(space_slug("專案", "/x/proj-a"), "proj-a");
+        assert_eq!(space_slug("專案", "/x/專案"), "space");
+
+        let base = std::env::temp_dir().join(format!(
+            "herdr-rtui-web-test-{}-space-pages",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        let mk = |name: &str, pages: bool| -> PathBuf {
+            let dir = base.join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            if pages {
+                std::fs::create_dir_all(dir.join("pages/sub")).unwrap();
+                std::fs::write(
+                    dir.join("pages/index.html"),
+                    format!("hello {name}"),
+                )
+                .unwrap();
+                std::fs::write(dir.join("pages/sub/flow.html"), "flow")
+                    .unwrap();
+                std::fs::create_dir_all(dir.join("pages/empty")).unwrap();
+            }
+            dir
+        };
+        let a = mk("a", true);
+        let b = mk("b", true);
+        let c = mk("c", false);
+        let d = mk("d", true);
+        let e = mk("e", false);
+        std::fs::write(base.join("secret.txt"), "secret").unwrap();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(
+                base.join("secret.txt"),
+                a.join("pages/link.txt"),
+            )
+            .unwrap();
+            // pages/ itself symlinked outside: refused/absent.
+            std::os::unix::fs::symlink(base.join("a/pages"), e.join("pages"))
+                .unwrap();
+        }
+        let brain = test_brain("space-pages-brain");
+        let space = |id: &str, label: &str, machine: &str, dir: &PathBuf| {
+            json!({"id": id, "label": label, "machine": machine,
+                   "dir": dir.display().to_string(), "panes": 1,
+                   "status": null})
+        };
+        brain.set_snapshot(json!({
+            "type": "snapshot", "live": true, "source": "hc",
+            "machines": [], "panes": [], "mods": [], "handover": null,
+            "spaces": [
+                space("s1", "~/p/alpha", "local", &a),
+                space("s2", "~/q/alpha", "local", &b),
+                space("s3", "~/p/nopages", "local", &c),
+                space("s4", "~/p/remote", "other", &d),
+                space("s5", "~/p/escaped", "local", &e),
+            ],
+        }));
+        let snap = brain.snapshot_value();
+        let pages = snap["static_pages"].as_array().unwrap();
+        // Grouped by space, snapshot order, collision suffix,
+        // no-pages + remote + symlink-pages spaces absent.
+        assert_eq!(pages.len(), 2, "{pages:?}");
+        assert_eq!(pages[0]["slug"], "alpha");
+        assert_eq!(pages[0]["href"], "/localhost/alpha/");
+        assert_eq!(pages[1]["slug"], "alpha-2");
+        assert_eq!(pages[1]["href"], "/localhost/alpha-2/");
+        let names: Vec<&str> = pages[0]["pages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, ["index.html", "sub/flow.html"]);
+        assert_eq!(
+            pages[0]["pages"][1]["href"],
+            "/localhost/alpha/sub/flow.html"
+        );
+        // No auto-create in the no-pages project.
+        assert!(!c.join("pages").exists());
+
+        // Route: token required, index/subpage served,
+        // unknown slug named 404, traversal + symlink
+        // escape 403, dir without index 404 (no listing).
+        let token = brain.inner.lock().unwrap().token.clone();
+        let get = |path: &str, cookie: bool| -> String {
+            let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let mut client =
+                TcpStream::connect(("127.0.0.1", port)).unwrap();
+            let (server, _) = listener.accept().unwrap();
+            let mut req = format!(
+                "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n"
+            );
+            if cookie {
+                req.push_str(&format!(
+                    "Cookie: rtui_web_{port}={token}\r\n"
+                ));
+            }
+            req.push_str("\r\n");
+            client.write_all(req.as_bytes()).unwrap();
+            handle_connection(&brain, server, port);
+            let mut out = String::new();
+            client.read_to_string(&mut out).unwrap();
+            out
+        };
+        assert!(get("/localhost/alpha/", false).contains("401"));
+        assert!(get("/localhost/alpha/", true).contains("hello a"));
+        assert!(get("/localhost/alpha/sub/flow.html", true).contains("flow"));
+        assert!(get("/localhost/alpha-2/", true).contains("hello b"));
+        let redirect = get("/localhost/alpha", true);
+        assert!(redirect.contains("301"), "{redirect}");
+        assert!(redirect.contains("Location: /localhost/alpha/"));
+        let unknown = get("/localhost/nope/", true);
+        assert!(unknown.contains("404"), "{unknown}");
+        assert!(unknown.contains("no such space pages"));
+        assert!(
+            get("/localhost/alpha/%2e%2e/%2e%2e/secret.txt", true)
+                .contains("403")
+        );
+        assert!(get("/localhost/alpha/../secret.txt", true).contains("403"));
+        #[cfg(unix)]
+        assert!(get("/localhost/alpha/link.txt", true).contains("403"));
+        assert!(get("/localhost/alpha/empty/", true).contains("404"));
+        // Dashboard rows are real links, not JS-only.
+        let dash = dashboard_html("test");
+        assert!(dash.contains("Static pages"));
+        assert!(dash.contains("a.href = sp.href"));
+        assert!(dash.contains("pa.href = page.href"));
+        assert!(dash.contains("el('a', 'row')"));
     }
 
 }
