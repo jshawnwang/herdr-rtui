@@ -2345,17 +2345,7 @@ impl SpaceEntry {
         index.is_file().then_some(index)
     }
     fn pages_readme(&self) -> Option<String> {
-        let root = self.root.as_ref()?;
-        for name in ["README.md", "readme.md"] {
-            if let Ok(meta) =
-                std::fs::symlink_metadata(root.join(name))
-            {
-                if meta.file_type().is_file() {
-                    return Some(name.to_string());
-                }
-            }
-        }
-        None
+        readme_in(self.root.as_ref()?)
     }
     /// Root README is the index entry (no pages
     /// index/README ahead of it, refs #790):
@@ -2369,19 +2359,42 @@ impl SpaceEntry {
     }
 }
 
-/// Root `README.md` (then `readme.md`) for a space
-/// dir, or None (refs #790). A symlinked README is
-/// refused, like a symlinked `pages/`.
-fn root_readme(dir: &str) -> Option<String> {
-    for name in ["README.md", "readme.md"] {
-        let path = Path::new(dir).join(name);
-        if let Ok(meta) = std::fs::symlink_metadata(&path) {
-            if meta.file_type().is_file() {
-                return Some(name.to_string());
-            }
+/// Actual on-disk README filename in a dir, or None
+/// (refs #790): case-insensitive match preserving the
+/// real case, because a case-insensitive filesystem
+/// (Windows/macOS) answers `README.md` for a file
+/// actually named `readme.md` and the listing/breadcrumb
+/// must name the real file. Exact `README.md` wins,
+/// then `readme.md`, then any other case variant. A
+/// symlinked README is refused, like a symlinked
+/// `pages/`.
+fn readme_in(dir: &Path) -> Option<String> {
+    let mut found: Vec<String> = Vec::new();
+    for entry in std::fs::read_dir(dir).ok()?.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !name.eq_ignore_ascii_case("readme.md") {
+            continue;
+        }
+        if entry
+            .file_type()
+            .map(|t| t.is_file())
+            .unwrap_or(false)
+        {
+            found.push(name);
         }
     }
-    None
+    for preferred in ["README.md", "readme.md"] {
+        if found.iter().any(|n| n == preferred) {
+            return Some(preferred.to_string());
+        }
+    }
+    found.sort();
+    found.into_iter().next()
+}
+
+/// Root README for a space dir (refs #790).
+fn root_readme(dir: &str) -> Option<String> {
+    readme_in(Path::new(dir))
 }
 
 /// Slug for `/localhost/<slug>/`: last label segment
@@ -7726,5 +7739,30 @@ mod tests {
             assert!(html.contains("createElement('br')"));
             assert!(!html.contains(".innerHTML"));
         }
+    }
+
+    #[test]
+    fn readme_lookup_preserves_actual_case() {
+        // Windows/macOS case-insensitive FS: a file
+        // named readme.md must list as readme.md, not
+        // README.md (refs #790 dev-publish failure).
+        let base = std::env::temp_dir().join(format!(
+            "herdr-rtui-web-test-{}-readme-case",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        std::fs::write(base.join("readme.md"), "# lower\n").unwrap();
+        assert_eq!(readme_in(&base).as_deref(), Some("readme.md"));
+        // Exact README.md preferred when both exist
+        // (case-sensitive FS only; elsewhere this is
+        // the same file and still README.md/readme.md).
+        std::fs::write(base.join("README.md"), "# upper\n").unwrap();
+        let got = readme_in(&base).unwrap();
+        assert!(
+            got == "README.md" || got == "readme.md",
+            "{got}"
+        );
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

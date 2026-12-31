@@ -239,6 +239,7 @@ mkdir -p herdr-rtui-dev &amp;&amp; tar xzf herdr-rtui-dev.tar.gz -C herdr-rtui-d
       <li>Dev build stamp 不再於 squash title 以 <code>(refs #issue)</code> 結尾、缺少 <code>(#PR)</code> 時退回 <code>pr0</code>：release workflow 改由 HEAD commit 解析 PR，直接 commit 則 stamp <code>g&lt;shortsha&gt;</code>（refs #751）。UNVERIFIED: merge 後第一個真實 dev stamp。</li>
       <li>Unavailable slot 不再累積（refs #754）：可證明已死的 leaf（machine 有回應、pane 不在清單）在啟動與 refresh 時從 main 與一般分頁自動清除，狀態列顯示 <code>pruned N unavailable</code>，持久化的 layout 寫入乾淨狀態；flagged layout 與 pin 保留誠實 slot，在側邊欄歸到所屬 layout 之下，不再假裝在 main space。<code>≡</code> 選單新增 <code>?N unavailable · remove all</code>（只在有 slot 時顯示），一次清除所有 layout 的 slot，含 pin 分頁——不殺任何 pane，單獨的 unavailable pin 保留——stack 循環跳過 slot。Machine 離線或未列出無法證明死亡，其 slot 保留。UNVERIFIED：真實第二台 machine／LAN 呈現。</li>
       <li><code>hc server start</code> 本身耗時超過 5 秒 socket-poll 等待時，auto-launch 不再退回 demo（refs #755）：poll 預算現在從 start 指令結束時起算（與文件所述一致），不再從指令啟動時起算，因此啟動較慢、結束後不久才回應的 core 能直接連上 live，不必手動執行 <code>hc server start</code>。指令仍在執行時的 30 秒上限不變，start 指令失敗時仍立即退回標示清楚的 demo 並顯示原因。UNVERIFIED：在啟動較慢的機器上重測。</li>
+      <li>Markdown README lookup（refs #790）：在 case-insensitive filesystem（Windows/macOS）上，dashboard listing 與 breadcrumb 現在顯示實際的 README 檔名（<code>readme.md</code> 保持 <code>readme.md</code>，兩者都存在時仍優先 exact <code>README.md</code>），修復 Windows test/dev-publish 失敗。</li>
     </ul>
     <!-- END GENERATED whats-new -->
     <p class="muted">已發布條目在 <a href="https://github.com/jshawnwang/herdr-rtui/blob/main/CHANGELOG.md">CHANGELOG</a>（英文）；這份清單是下一個 release 從各 PR fragments 組裝的內容。</p>
