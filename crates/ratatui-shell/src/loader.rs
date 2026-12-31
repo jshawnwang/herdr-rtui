@@ -1921,6 +1921,10 @@ globalThis.herdr = (() => {
     // host-supplied (d.username), "" when unknown. Pure
     // info — real in demo/check/snapshot/headless too.
     username: () => String(d.username ?? ""),
+    // rtui extension exeDir() (refs #796): directory of the
+    // running binary, host-supplied (d.exe_dir), "" when
+    // unknown. Pure info — real in every mode.
+    exeDir: () => String(d.exe_dir ?? ""),
     // Host-resolved herdr-cm config path (same file host
     // llmComplete reads); "" when host did not supply one.
     herdrCmConfig: () => String(d.herdr_cm_config ?? ""),
@@ -2731,6 +2735,7 @@ export const run = (n, a) => h().run(n, a);
 export const checking = () => h().checking();
 export const home = () => h().home();
 export const username = () => h().username();
+export const exeDir = () => h().exeDir();
 export const herdrCmConfig = () => h().herdrCmConfig();
 export const appHome = () => h().appHome();
 export const layouts = () => h().layouts();
@@ -6099,6 +6104,36 @@ mod tests {
             "import { username } from \"herdr\";\n\
              import { text } from \"ratatui-shell\";\n\
              export default () => text('[' + username() + ']');",
+            &HerdrData::default(),
+        )
+        .unwrap();
+        assert_eq!(n.text.as_deref(), Some("[]"));
+    }
+
+    #[cfg(feature = "quickjs")]
+    #[test]
+    fn exe_dir_returns_host_supplied_binary_dir() {
+        // rtui extension exeDir() (refs #796): host-supplied
+        // binary directory, also in demo data (pure info);
+        // unsupplied stays honest "".
+        let data = HerdrData {
+            live: false,
+            source: "demo data (test)".into(),
+            exe_dir: "/opt/rtui".into(),
+            ..Default::default()
+        };
+        let n = parse_mod_source_with(
+            "import { exeDir } from \"herdr\";\n\
+             import { text } from \"ratatui-shell\";\n\
+             export default () => text(exeDir());",
+            &data,
+        )
+        .unwrap();
+        assert_eq!(n.text.as_deref(), Some("/opt/rtui"));
+        let n = parse_mod_source_with(
+            "import { exeDir } from \"herdr\";\n\
+             import { text } from \"ratatui-shell\";\n\
+             export default () => text('[' + exeDir() + ']');",
             &HerdrData::default(),
         )
         .unwrap();
