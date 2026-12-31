@@ -87,7 +87,7 @@ in sync when a feature ships or changes (refs #595).
 | Sharing | hc machines; invite RPC unverified/unsent in guide | `hc-share://`/`hc-share-local://` pane invite, needs fork hc; cross-machine spawn stays on that machine (#472/#483) — [Sharing a pane](#sharing-a-pane-refs-472); layout tab sharing Viewer, dev builds (#735) — [Sharing a tab/layout](#sharing-a-tablayout-refs-735) |
 | Diagnostics | `herdr-app check` runs mod `init()` | `--debug`/`--check`/`--snapshot`/`--list-mods`, DBG overlay, `--report-issue`, `--skill` — [Diagnostics](#diagnostics) |
 | Pinned/dir/project mods | no equivalent in in-repo upstream docs (GUI UNVERIFIED) | pinned mods (up to 4, badge, hidden-running, #557); dir mods badge on cd-in (#576); project mods in `.herdr-mods/` with trust prompt, `"primary": true` chooses the badge (#582/#598) — [Mod discovery](#mod-discovery) |
-| Headless protocol | no equivalent in in-repo upstream docs (GUI UNVERIFIED) | `--headless` protocol v1 for frontends: 0600 Unix socket, JSON-lines `hello`/`snapshot` + `focus`/`ask`/`send`/`handover`/`space`/`open-terminal` commands + universal mods `mods[]`/`mod` open/panel declarative tree with live data + background ticker + read-only pty snapshots + backend-served panel.html escape hatch + static universal verdict in picker/`--list-mods`/install review/`--check`/`mods[]` (no mod code runs, capped Compatible, reasons named) (#617/#620/#626/#673/#686/#770/#772); internal web dashboard (ours, #782): daemon brain + browser face on 127.0.0.1:47890 + token, publish-card/report/html, declared approve/choose; space pages (ours, #784): local space working-dir `pages/` at `/localhost/<slug>/`; agent detail (ours, #786): Needs-you/Now rows link to `/localhost/agent/<slug>/`; per-space config (ours, #787 slice 1): `<space>/.herdr/config.json` safe keys (`color`, `web.pages`, `web.pages_dir`, `stack_default`, pinned installed mods) over `settings.json`, web Config Space tab editor, pinned-mods TUI dock apply a named remainder (stored + validated only); agent available + ask (ours, #789): CLI register/heartbeat presence for non-pane agents + ask the space master agent from its page — [Web dashboard](#web-dashboard-refs-782) — [Headless protocol](#headless-protocol-refs-617) |
+| Headless protocol | no equivalent in in-repo upstream docs (GUI UNVERIFIED) | `--headless` protocol v1 for frontends: 0600 Unix socket, JSON-lines `hello`/`snapshot` + `focus`/`ask`/`send`/`handover`/`space`/`open-terminal` commands + universal mods `mods[]`/`mod` open/panel declarative tree with live data + background ticker + read-only pty snapshots + backend-served panel.html escape hatch + static universal verdict in picker/`--list-mods`/install review/`--check`/`mods[]` (no mod code runs, capped Compatible, reasons named) (#617/#620/#626/#673/#686/#770/#772); internal web dashboard (ours, #782): daemon brain + browser face on 127.0.0.1:47890 + token, publish-card/report/html, declared approve/choose; space pages (ours, #784): local space working-dir `pages/` at `/localhost/<slug>/`; agent detail (ours, #786): Needs-you/Now rows link to `/localhost/agent/<slug>/`; per-space config (ours, #787 slice 1): `<space>/.herdr/config.json` safe keys (`color`, `web.pages`, `web.pages_dir`, `stack_default`, pinned installed mods) over `settings.json`, web Config Space tab editor, pinned-mods TUI dock apply a named remainder (stored + validated only); agent available + ask (ours, #789): CLI register/heartbeat presence for non-pane agents + ask the space master agent from its page — [Web dashboard](#web-dashboard-refs-782) — [Headless protocol](#headless-protocol-refs-617); — [Web dashboard](#web-dashboard-refs-782) — [Headless protocol](#headless-protocol-refs-617); markdown pages (ours, #790): every `pages/*.md` renders as a readable page (`?raw=1` exact file, dashboard Static pages lists `.md` too), GitHub-like hand-rolled subset (tables/task lists/anchors/TOC, no new dependency), local-first links/images (external images click-to-open, never auto-loaded), root `README.md` index fallback serving referenced files only (no dotfiles/`.git`), `pages/*.md` raw HTML is explicit publish like `pages/*.html` while root README/reports get a safe subset + strict CSP, card bodies inline markdown only — [Web dashboard](#web-dashboard-refs-782) — [Headless protocol](#headless-protocol-refs-617) |
 | Gallery mods | herdr-app mods are the compat target; `convert-mod` audits porting | 39 bundled mods (38 runnable + converter fixture), each snapshotted in CI and labelled in `mods/README.md` for herdr-app support (yes = code-compatible, GUI unverified; no = rtui-only) — [Mods](#mods), [convert-mod](#convert-mod-auditing-a-herdr-app-mod) |
 
 ## Install
@@ -2459,12 +2459,16 @@ herdr-rtui daemon-stop
 
 Cards are declarative JSON: stable `id` updates in place,
 title <=120, status `needs-you|working|done|info|error`,
-body <=16KiB plain text (no raw HTML), declared actions
+body <=16KiB inline markdown only (bold/italic/code/
+link/line breaks; no headings, tables, images, or raw
+HTML), declared actions
 `focus|ack|approve|decline|choose` (<=8, choose options
 <=8), optional `ttl_secs`, <=200 cards/session. The brain
 stamps real source + time; a publisher-supplied source is
-ignored. Markdown reports <=256KiB render sandboxed (no
-scripts, no external fetch). Published single-file HTML
+ignored. Markdown reports <=256KiB render with the
+shared renderer below, sandboxed (no scripts, no
+external fetch; relative links stay plain text, there
+is no jail to resolve them in). Published single-file HTML
 <=1MiB serves sandboxed opaque-origin (no token/cookie
 access, no external fetch in v1) with expiry + source
 label. A configured `static_dir` serves under `/static/`
@@ -2538,6 +2542,70 @@ dashboard **Config** section is the default editor
 daemon validates, applies live and writes the file.
 `/config` in the TUI stays the global fallback over the
 same schema; files stay the source of truth.
+
+Markdown pages (refs #790): every `.md` file in
+`pages/` renders as a readable page, and the
+dashboard **Static pages** list includes `.md` files
+too. `?raw=1` on any page URL shows the exact file.
+The renderer is a GitHub-like hand-rolled subset (no
+new dependency): headings with `#anchor` links,
+bold/italic/strikethrough/inline code, links/images,
+ordered/nested/read-only task lists, tables,
+blockquote, horizontal rule, fenced code with its
+language label (no syntax highlighting in v1), and
+frontmatter hidden except `title:` (else the first
+H1, else the filename, becomes the page title).
+Rendered pages get a light nav — breadcrumb
+space/file, **Raw**, **Dashboard** — and a table of
+contents only when the document has at least 4
+headings. Read-only in v1: edit the file, reload
+(`no-store`), see the change; edit-in-web is later.
+No new config: markdown is on by default,
+`"web": false` still opts the whole dashboard out,
+and per-space `web.pages: false` (refs #787) stops
+that space's markdown/README serving and listing
+too (`web.pages_dir` renames the folder the `.md`
+pages are read from).
+
+Link/image policy is local-first, the same in
+reports: a relative target inside the jail works
+(linked `.md` renders, `#heading` anchors jump), a
+target escaping the jail or using `javascript:` /
+`file:` renders as plain text, an external link
+opens a new tab (`rel=noopener`), an external image
+is never auto-loaded (alt text + click-to-open), and
+`data:` images are allowed.
+
+Root README fallback: a local space with no
+`pages/index.html` and no `pages/README.md` but a
+root `README.md` (then `readme.md`) renders that
+README at `/localhost/<slug>/` and appears in
+**Static pages** — index precedence is
+`pages/index.html` > `pages/README.md` > root
+`README.md` > the generated agent front door
+(refs #789). The root README serves **referenced
+files only**: assets/docs it links (and, through a
+linked `.md`, that document's references) serve;
+an unreferenced direct path is a 404, dotfiles and
+`.git` never serve, symlink escape is refused, the
+16MiB cap and token still apply, and the dashboard
+listing never names unreferenced files.
+
+Raw HTML is split by trust. `pages/*.md` is explicit
+publish, exactly like `pages/*.html`: raw HTML in it
+passes through, scripts included — only put markdown
+there that you would publish as HTML. A root README
+and published reports get a safe subset instead
+(`details`/`summary`/`br`/`kbd`/`sub`/`sup` and
+`p align`, links/images through the policy above;
+`script`/`style`/`iframe`/`form`, event handlers and
+`style`/`class`/`id` attributes are stripped or
+escaped) under a strict CSP (`default-src 'none'`,
+images self/`data:` only); reports keep their
+sandbox. A referenced `.html`/`.svg` asset from a
+root README serves sandboxed so it cannot run script
+on the dashboard origin. A configured `static_dir`
+renders `.md` the same explicit-publish way.
 
 Agent detail (refs #786): Needs-you and Now rows are
 real links to `/localhost/agent/<slug>/` (slug = agent
