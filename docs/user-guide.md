@@ -58,8 +58,8 @@ archive) or a repo checkout (`cargo run -p herdr-rtui -- ...`).
 | #18 | Zellij-style borders + tight padding | [Configuration](#configuration) | `herdr-rtui --demo --border-style rounded --padding 0` |
 | #19 | Termux (Android arm64) | [Termux](#termux-android) | in Termux: `sh scripts/install-termux.sh` |
 
-Current release: **v0.2.14** (`herdr-rtui --version`). 39 mods ship in
-`mods/` (38 runnable + the converter fixture); each is
+Current release: **v0.2.14** (`herdr-rtui --version`). 40 mods ship in
+`mods/` (39 runnable + the converter fixture); each is
 snapshotted in CI, previewed in the gallery, and labelled
 for herdr-app support there and in `mods/README.md`.
 
@@ -87,8 +87,8 @@ in sync when a feature ships or changes (refs #595).
 | Sharing | hc machines; invite RPC unverified/unsent in guide | `hc-share://`/`hc-share-local://` pane invite, needs fork hc; cross-machine spawn stays on that machine (#472/#483) — [Sharing a pane](#sharing-a-pane-refs-472); layout tab sharing Viewer, dev builds (#735) — [Sharing a tab/layout](#sharing-a-tablayout-refs-735) |
 | Diagnostics | `herdr-app check` runs mod `init()` | `--debug`/`--check`/`--snapshot`/`--list-mods`, DBG overlay, `--report-issue`, `--skill` — [Diagnostics](#diagnostics) |
 | Pinned/dir/project mods | no equivalent in in-repo upstream docs (GUI UNVERIFIED) | pinned mods (up to 4, badge, hidden-running, #557); dir mods badge on cd-in (#576); project mods in `.herdr-mods/` with trust prompt, `"primary": true` chooses the badge (#582/#598) — [Mod discovery](#mod-discovery) |
-| Headless protocol | no equivalent in in-repo upstream docs (GUI UNVERIFIED) | `--headless` protocol v1 for frontends: 0600 Unix socket, JSON-lines `hello`/`snapshot` + `focus`/`ask`/`send`/`handover`/`space`/`open-terminal` commands + universal mods `mods[]`/`mod` open/panel declarative tree with live data + background ticker + read-only pty snapshots + backend-served panel.html escape hatch + static universal verdict in picker/`--list-mods`/install review/`--check`/`mods[]` (no mod code runs, capped Compatible, reasons named) (#617/#620/#626/#673/#686/#770/#772); internal web dashboard (ours, #782): daemon brain + browser face on 127.0.0.1:47890 + token, publish-card/report/html, declared approve/choose; space pages (ours, #784): local space working-dir `pages/` at `/localhost/<slug>/`; agent detail (ours, #786): Needs-you/Now rows link to `/localhost/agent/<slug>/`; per-space config (ours, #787 slice 1): `<space>/.herdr/config.json` safe keys (`color`, `web.pages`, `web.pages_dir`, `stack_default`, pinned installed mods) over `settings.json`, web Config Space tab editor, pinned-mods TUI dock apply a named remainder (stored + validated only) — [Web dashboard](#web-dashboard-refs-782) — [Headless protocol](#headless-protocol-refs-617) |
-| Gallery mods | herdr-app mods are the compat target; `convert-mod` audits porting | 39 bundled mods (38 runnable + converter fixture), each snapshotted in CI and labelled in `mods/README.md` for herdr-app support (yes = code-compatible, GUI unverified; no = rtui-only) — [Mods](#mods), [convert-mod](#convert-mod-auditing-a-herdr-app-mod) |
+| Headless protocol | no equivalent in in-repo upstream docs (GUI UNVERIFIED) | `--headless` protocol v1 for frontends: 0600 Unix socket, JSON-lines `hello`/`snapshot` + `focus`/`ask`/`send`/`handover`/`space`/`open-terminal` commands + universal mods `mods[]`/`mod` open/panel declarative tree with live data + background ticker + read-only pty snapshots + backend-served panel.html escape hatch + static universal verdict in picker/`--list-mods`/install review/`--check`/`mods[]` (no mod code runs, capped Compatible, reasons named) (#617/#620/#626/#673/#686/#770/#772); internal web dashboard (ours, #782): daemon brain + browser face on 127.0.0.1:47890 + token, publish-card/report/html, declared approve/choose; space pages (ours, #784): local space working-dir `pages/` at `/localhost/<slug>/`; agent detail (ours, #786): Needs-you/Now rows link to `/localhost/agent/<slug>/`; Plan page (ours, #794): mods publish plan items via `herdr.webPublish`/`webWaitAction`/`webAckAction` (or `publish-plan` CLI), brain renders `/plan` columns Needs you/Doing/Next/Blocked/Unsorted + space/provider filters, dashboard Needs-you + TUI strip count, declared open/refresh/approve/decline/choose one-click ack, replace-by-source, ttl stale named — [Web dashboard](#web-dashboard-refs-782) — [Headless protocol](#headless-protocol-refs-617) |
+| Gallery mods | herdr-app mods are the compat target; `convert-mod` audits porting | 40 bundled mods (39 runnable + converter fixture), each snapshotted in CI and labelled in `mods/README.md` for herdr-app support (yes = code-compatible, GUI unverified; no = rtui-only) — [Mods](#mods), [convert-mod](#convert-mod-auditing-a-herdr-app-mod) |
 
 ## Install
 
@@ -1207,7 +1207,7 @@ submitted lines echo into it.
 
 A mod is a real ES module default-exporting a tree — or a render
 function for async/stateful mods. Start from the examples:
-[`mods/README.md`](../mods/README.md) indexes 39 mods (38 runnable
+[`mods/README.md`](../mods/README.md) indexes 40 mods (39 runnable
 plus the converter fixture)
 (button, toggle, input, badge, progress, counter, clock, paint clock, canvas, agents dashboard, monitor, help, theme, layout, flowchart,
 imports, async, compat, legacy hotkeys, causal-graph, …). Each row is
@@ -2427,9 +2427,8 @@ with the restart route, never silently served.
   the same headless snapshot — no second brain, the web
   never talks to hc directly. Source + stale are labelled.
 - V1 interaction: read + focus + ack + declared
-  approve/decline/choose only. No free-text send, no
-  terminal-in-browser, no generic exec; the one form is
-  the Config Space tab below (safe keys only).
+  approve/decline/choose only. No config forms, no
+  free-text send, no terminal-in-browser, no generic exec.
   A generic blocked pane (no card) gets focus/ack only;
   no keys are ever guessed into a terminal.
 
@@ -2479,53 +2478,8 @@ content types like `static_dir`. Discovery is read-only:
 `pages/` is never auto-created in your project, remote
 spaces are absent (never faked), and configured
 `web.static_dir` under `/static/` keeps working.
-Renaming the folder or disabling per space is per-space
-config (next paragraph); extra folders stay unbuilt.
-
-Per-space config (refs #787 slice 1): each space may
-carry `<space>/.herdr/config.json` (like
-`.vscode/settings.json`). Global `settings.json` is the
-default layer; the space file overrides it for that
-space. Discovery walks up from the space dir to the
-nearest `.herdr/config.json`, stopping at `$HOME`
-(`~/.herdr/config.json` applies only to the home space
-itself). Opening a space never creates `.herdr/`; the
-web editor creates it only on first save, and Reset
-removes one key, never the file's other or unknown
-keys. v1 safe keys only, no trust prompt because
-nothing here can run code:
-
-```json
-{
-  "color": "#39c5cf",
-  "web": { "pages": true, "pages_dir": "pages" },
-  "stack_default": false,
-  "pinned_mods": ["clock"]
-}
-```
-
-`color` (`#rrggbb`) wins over settings `space_colors`
-in the dashboard and TUI sidebar (global
-`space_color: false` still hides all identity colours).
-`web.pages: false` stops serving that space's pages;
-`web.pages_dir` renames the folder and must stay inside
-the space (absolute/`..`/symlink escape and `.herdr`
-itself are refused). `stack_default` applies to a new
-tab created while focused in that space; restored tabs
-keep their saved flag. `pinned_mods` names installed
-mods only and is stored/shown effective in the editor,
-snapshot and `--check`; applying it to the TUI
-status-bar dock is a named remainder, not yet built.
-Env, commands, paths outside the space and unknown
-keys are ignored with a named warning in the dashboard
-and `--check` — never silently applied, and no
-env/command/code ever runs from this file in v1. The
-dashboard **Config** section is the default editor
-(Space tab functional; Global tab writing
-`settings.json` is slice 2, labelled in the UI); the
-daemon validates, applies live and writes the file.
-`/config` in the TUI stays the global fallback over the
-same schema; files stay the source of truth.
+Renaming the folder, disabling per space, or extra
+folders is config-later, not this slice.
 
 Agent detail (refs #786): Needs-you and Now rows are
 real links to `/localhost/agent/<slug>/` (slug = agent
@@ -2555,12 +2509,63 @@ state `pending -> delivered -> acked/done`, or
 never fake success. One click wins; a second sees
 already-answered.
 
+Plan page (refs #794): mods publish plan items to the
+brain and the web renders them at `/plan` (dashboard
+header links it), grouped by column — **Needs you**,
+**Doing**, **Next**, **Blocked**, **Unsorted** — with
+space and provider filters, stable order inside a
+column, source + age on every row. Column meaning comes
+from the publishing mod; core stays tracker-agnostic.
+The dashboard **Needs you** section also lists plan
+needs-you items, and the TUI strip shows only the plan
+needs-you count (`! plan: N need you`) — the board
+detail lives on the web page. Localhost + token only,
+same as the dashboard.
+
+```js
+import { webPublish, webWaitAction, webAckAction } from "herdr";
+await webPublish([
+  { id: "item-1", title: "Review the plan page",
+    column: "needs-you", space: "proj", provider: "fixture",
+    url: "https://example.com/issues/1", labels: ["ready"],
+    actions: [{ kind: "open", label: "open",
+                url: "https://example.com/issues/1" },
+              { kind: "refresh", label: "refresh" }] },
+], { ttlSecs: 300, note: "optional source note" });
+const action = await webWaitAction("item-1", 290000);
+await webAckAction("item-1");
+```
+
+```sh
+echo '{"items":[{"id":"item-1","title":"Review","column":"next"}]}' \
+  | herdr-rtui publish-plan - --ttl 300
+```
+
+Publishing replaces the source's whole set by stable
+`id` (absent items leave the board, present ids update
+in place keeping order); caps are 200 items/source and
+500 total. The brain stamps source (`mod:<name>` for
+mods) + time — a publisher-supplied source is ignored —
+and renders plain text only, no raw HTML from mods.
+Declared actions only: `open` is a rendered link;
+`refresh`/`approve`/`decline`/`choose` click back to the
+publisher (`webWaitAction` / `wait-action`), which must
+ack (`webAckAction` / `ack-action`); one click wins, a
+second sees already-answered, and a delivered-but-unacked
+action survives republish. When the batch `ttlSecs`
+lapses (publishing mod stopped), items and their source
+are named stale with age and a next action, buttons
+disabled — never silently live. `mods/example-plan` is a
+runnable fixture publisher. UNVERIFIED: Windows/macOS/
+Android/GUI/LAN/phone for the Plan page.
+
 Headless verbs (same owner-only socket): `daemon-info`,
-`register-frontend`, `publish-card`, `publish-report`,
-`publish-html`, `wait-action`, `ack-action`, `web-rotate`,
-`daemon-stop`. Snapshot gains `web`, `cards`, `reports`,
-`html_pages`, `static_pages`, `agents`, `space_configs`,
-`frontends`, `core_acks`.
+`register-frontend`, `publish-card`, `publish-plan`,
+`publish-report`, `publish-html`, `wait-action`,
+`ack-action`, `web-rotate`, `daemon-stop`. Snapshot gains
+`web`, `cards`, `plan_items`, `plan_sources`, `reports`,
+`html_pages`, `static_pages`, `agents`, `frontends`,
+`core_acks`.
 
 UNVERIFIED: Windows/macOS/Android/GUI/LAN/phone for the
 web dashboard; Windows daemon transport is named
