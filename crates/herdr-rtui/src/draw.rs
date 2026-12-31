@@ -12,7 +12,7 @@ use crate::{config, hc, App, Frame};
 use crate::draw_config_panel;
 use crate::{AskKind, BadgeDoor, Hitbox, List, Margin, ModDock, PaneStyle, Selection, SelectionWrap, SidebarHit, SidebarRow, agent_color_hex, agent_colors, agent_identity_style, ask_is_agent, attach, badge_kind, badge_layout, bucket_counts, badge_style, chrome_compact, cm_active, cm_indicator, cm_state, cm_style, current_space_color, door_layout, draw_ask_line, draw_input_row, draw_picker, draw_tab_bar, group_row_line, handover_writer_label, highlight_selection, input_row_y, machine_row_line, merged_suffix_text, merged_top_row, mod_short_name, overlay, pane_at, pane_geometry_strips, pane_icon_span, pane_short_id, pin_label, pinned_layout, pinned_warning, pulse_style, reach_pill, ripple_step, shell_prompt, sidebar_inner_height, sidebar_rows, sidebar_status_line, sidebar_title_rows, sidebar_window_start, space_row_line_rename, stack_active, stack_layouts, tab_stack_state, StackState, status_chrome_reserve, status_kind, status_span, status_symbol, status_word, strip_lines_mod, terminal_git, terminal_row_text, visible_panes, windowed_sidebar_rows, zoomed_geometry_strips};
 use crate::{FocusPane, HelpSection, InputMode, ModWatcher, Path, PathBuf, VERSION, agent_marker, char_width, chord_label, mod_graphics, pane_title_name, prefix_label, prefix_short_label, selected_pane_inner, space_color_hex, space_color_hex_id, terminal_machine_id};
-use crate::{Block, Borders, ChromeKind, ChromeTarget, Clear, Color, Duration, HOVER_GRACE_MS, HoverPhase, LayoutState, Line, Modifier, Paragraph, RenameTarget, Span, StatusKind, Style, badge_display, blend_color, chrome_glyph, chrome_halo, chrome_hover_glyph, chrome_targets, chrome_vivid, color, dir_badge_text, display_width, ellipsize, fg_on, hover_phase, menu_items, menu_rect, menu_window_start, tab_number, pinned_button_text, project_badge_text, project_mods_here, sharing, status_style};
+use crate::{Block, Borders, ChromeKind, ChromeTarget, Clear, Color, Duration, HOVER_GRACE_MS, HoverPhase, LayoutState, Line, Modifier, Paragraph, RenameTarget, Span, StatusKind, Style, badge_display, blend_color, chrome_glyph, chrome_halo, chrome_hover_glyph, chrome_targets, chrome_vivid, color, dir_badge_text, display_width, ellipsize, fg_on, hover_phase, menu_items, menu_rect, menu_window_start, context_items, context_rect, context_title, tab_number, pinned_button_text, project_badge_text, project_mods_here, sharing, status_style};
 
 /// Paint a halo/ring background on blank or border-line
 /// cells only (refs #486): glyphs/title/neighbour icons
@@ -190,6 +190,7 @@ pub(crate) fn hover_tooltip_target(
 ) -> Option<ChromeTarget> {
     if modal_open
         || app.menu.is_some()
+        || app.context_menu.is_some()
         || app.help.is_some()
         || app.config_panel.is_some()
         || app.picker.is_some()
@@ -1105,9 +1106,47 @@ pub(crate) fn draw_menu(
     let Some(sel) = app.menu else { return };
     let items = menu_items(cfg, app, snap, layout);
     let rect = menu_rect(f.area(), items.len());
+    let title = format!(
+        " {} menu ",
+        chrome_glyph(ChromeKind::Menu, cfg, cfg.sidebar_visible)
+    );
+    draw_menu_rows(f, cfg, app, snap, layout, &items, rect, sel, &title);
+}
+
+/// Right-click context menu overlay (refs #780): same
+/// rows/rendering as the \u{2261} menu, anchored at the
+/// pointer with edge flip/clamp, title naming the
+/// clicked target. Drawn above panes, below help/picker.
+pub(crate) fn draw_context_menu(
+    f: &mut Frame,
+    cfg: &config::Config,
+    app: &App,
+    snap: &hc::Snapshot,
+    layout: &LayoutState,
+) {
+    let Some(menu) = app.context_menu.clone() else { return };
+    let items = context_items(f.area(), cfg, app, snap, layout, &menu.target);
+    let rect = context_rect(f.area(), menu.x, menu.y, &items);
+    let title = format!(" {} ", ellipsize(&context_title(app, snap, layout, &menu.target), rect.width.saturating_sub(4) as usize));
+    draw_menu_rows(f, cfg, app, snap, layout, &items, rect, menu.sel, &title);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_menu_rows(
+    f: &mut Frame,
+    cfg: &config::Config,
+    app: &App,
+    snap: &hc::Snapshot,
+    layout: &LayoutState,
+    items: &[(String, String, ChromeKind, bool)],
+    rect: ratatui::layout::Rect,
+    sel: usize,
+    title: &str,
+) {
     if rect.width < 16 || rect.height < 3 {
         return;
     }
+    let _ = layout;
     let accent = color(&cfg.palette.accent);
     let dim = Style::default().fg(color(&cfg.palette.dim));
     let sel_style = Style::default()
@@ -1190,10 +1229,7 @@ pub(crate) fn draw_menu(
     let block = Block::default()
         .borders(Borders::ALL)
         .border_style(Style::default().fg(accent))
-        .title(format!(
-            " {} menu ",
-            chrome_glyph(ChromeKind::Menu, cfg, cfg.sidebar_visible)
-        ))
+        .title(title.to_string())
         .style(
             Style::default()
                 .fg(color(&cfg.palette.foreground))
@@ -3770,6 +3806,7 @@ pub(crate) fn draw(
                 && app.picker.is_none()
                 && app.help.is_none()
                 && app.menu.is_none()
+                && app.context_menu.is_none()
             {
                 (
                     InputMode::Type,
@@ -3829,7 +3866,7 @@ pub(crate) fn draw(
                         " Esc/q close\u{b7}j/k scroll".into()
                     },
                 )
-            } else if app.menu.is_some() {
+            } else if app.menu.is_some() || app.context_menu.is_some() {
                 (
                     InputMode::Command,
                     "menu".into(),
@@ -4426,6 +4463,7 @@ pub(crate) fn draw(
     // help/picker (mutually exclusive in practice).
     draw_guest(f, cfg, app, pane_area);
     draw_menu(f, cfg, app, snap, layout);
+    draw_context_menu(f, cfg, app, snap, layout);
     if let Some((move_mode, sel)) = app.pane_picker {
         let rows = app.pane_picker_rows(snap);
         let mut lines = vec![Line::from(if move_mode { " move pane to tab" } else { " add pane" })];

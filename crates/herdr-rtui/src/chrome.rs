@@ -8,7 +8,7 @@
 //! Stock upstream: works — rtui chrome only.
 
 use crate::{config, hc, App};
-use crate::{Borders, Color, FocusPane, HOVER_TOOLTIP_DELAY_MS, LayoutState, MERGED_CLUSTER_W, Modifier, SidebarRow, SplitDir, StackState, StatusKind, Style, blend_color, brand_width, char_width, color, display_width, fg_on, is_main_tab, machine_nodes, merged_cluster_x, main_identity_parts, outer_borders, pane_geometry, pane_geometry_strips, prefix_label, prefix_short_label, sidebar_inner_height, sidebar_title_rows, sidebar_zones, SidebarHit, split_refusal, stack_active, stack_icon_glyph, stack_toggle_label, tab_stack_state, status_style, status_symbol, strip_rows_len, tab_bar_right_len, tab_bar_layout, tab_suffix_w, tab_full_name, tab_labels_snap, tab_number, terminal_dir, terminal_machine_id, trust_prompt_rect, visible_panes, windowed_sidebar_rows, zoomed_geometry_strips};
+use crate::{Borders, Color, FocusPane, HOVER_TOOLTIP_DELAY_MS, LayoutState, MERGED_CLUSTER_W, Modifier, SidebarRow, SpaceId, SplitDir, StackState, StatusKind, Style, blend_color, brand_width, char_width, color, display_width, fg_on, is_main_tab, machine_nodes, merged_cluster_x, main_identity_parts, outer_borders, pane_at, pane_geometry, pane_geometry_strips, prefix_label, prefix_short_label, sidebar_inner_height, sidebar_title_rows, sidebar_zones, SidebarHit, split_click_index, split_refusal, stack_active, stack_icon_glyph, stack_toggle_label, tab_stack_state, status_style, status_symbol, strip_rows_len, tab_bar_right_len, tab_bar_layout, tab_suffix_w, tab_full_name, tab_labels_snap, tab_number, terminal_dir, terminal_machine_id, trust_prompt_rect, visible_panes, windowed_sidebar_rows, zoomed_geometry_strips};
 use std::time::Duration;
 
 /// M1 mouse-clickable chrome target (refs #301). One kind
@@ -116,6 +116,24 @@ pub(crate) enum ChromeKind {
     ModeCommand,
     /// Menu-only HANDOVER toggle (refs #525).
     Handover,
+    /// Context menu only (refs #780): TYPE in this
+    /// pane, selecting it as part of the chosen action.
+    TypePane(usize),
+    /// Context menu only (refs #780): remove this tab
+    /// only (panes keep running), clicked tab, not
+    /// necessarily the active one.
+    RemoveTabOnlyAt(usize),
+    /// Context menu only (refs #780): open this space
+    /// (index into `app.spaces(snap)`).
+    SpaceOpen(usize),
+    /// Context menu only (refs #780): stack view of
+    /// this space.
+    SpaceStackView(usize),
+    /// Context menu only (refs #780): rename this space.
+    RenameSpaceAt(usize),
+    /// Context menu only (refs #780): bookmark /
+    /// remove bookmark for this space.
+    BookmarkSpaceAt(usize),
     /// Sidebar branch row name (refs #768): hover
     /// vivid + tooltip names the door; click stacks
     /// that worktree's panes. (space idx, group idx)
@@ -1103,9 +1121,9 @@ pub(crate) fn chrome_glyph(kind: ChromeKind, cfg: &config::Config, sidebar_visib
     match kind {
         ChromeKind::NewTab => "+",
         ChromeKind::NewStackPane(_) | ChromeKind::NewSpace => "+",
-        ChromeKind::RenameSpace => if ascii { "e" } else { "\u{270e}" },
-        ChromeKind::BookmarkSpace => if ascii { "*" } else { "\u{2605}" },
-        ChromeKind::RemoveTabOnly => if ascii { "x" } else { "\u{00d7}" },
+        ChromeKind::RenameSpace | ChromeKind::RenameSpaceAt(_) => if ascii { "e" } else { "\u{270e}" },
+        ChromeKind::BookmarkSpace | ChromeKind::BookmarkSpaceAt(_) => if ascii { "*" } else { "\u{2605}" },
+        ChromeKind::RemoveTabOnly | ChromeKind::RemoveTabOnlyAt(_) => if ascii { "x" } else { "\u{00d7}" },
         ChromeKind::CloseTab(_)
         | ChromeKind::ClosePane(_)
         | ChromeKind::CloseUnavailable(_)
@@ -1118,7 +1136,7 @@ pub(crate) fn chrome_glyph(kind: ChromeKind, cfg: &config::Config, sidebar_visib
         ChromeKind::ZoomPane(_) => {
             if ascii { "^" } else { "\u{2197}" }
         }
-        ChromeKind::StackPane(_) => {
+        ChromeKind::StackPane(_) | ChromeKind::SpaceStackView(_) => {
             if ascii { "S" } else { "\u{25a4}" }
         }
         // Flag only on current/focused pane
@@ -1157,6 +1175,8 @@ pub(crate) fn chrome_glyph(kind: ChromeKind, cfg: &config::Config, sidebar_visib
         | ChromeKind::ModeCommand
         | ChromeKind::Handover
         | ChromeKind::RemoveAllUnavailable
+        | ChromeKind::TypePane(_)
+        | ChromeKind::SpaceOpen(_)
         | ChromeKind::Quit => "",
         ChromeKind::SharePane(_) | ChromeKind::ShareTab | ChromeKind::JoinShare | ChromeKind::SharesList => {
             if ascii { "S" } else { "\u{2197}" }
@@ -2492,6 +2512,533 @@ pub(crate) fn menu_window_start(sel: usize, total: usize, visible: usize) -> usi
         return 0;
     }
     sel.saturating_sub(visible - 1).min(total - visible)
+}
+
+/// Right-click context menu target (refs #780): the
+/// thing under the pointer. Identity is carried in the
+/// menu, so opening/cancelling changes nothing and a
+/// chosen action acts on the clicked thing, never only
+/// on whatever happened to be selected.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ContextTarget {
+    /// Terminal address (identity, not a snapshot
+    /// index that can shift under an open menu).
+    Pane(String),
+    Tab(usize),
+    Space(SpaceId),
+    Mod,
+    General,
+}
+
+/// An open right-click context menu (refs #780):
+/// target, anchor cell (the pointer), selected row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ContextMenu {
+    pub(crate) target: ContextTarget,
+    pub(crate) x: u16,
+    pub(crate) y: u16,
+    pub(crate) sel: usize,
+}
+
+/// Which context target is at (x, y) (refs #780), from
+/// the same geometry draw / left-click hit-testing use.
+/// Tab label/flag/close cells are that tab; merged-row
+/// pane icons and the identity t-id are that pane;
+/// sidebar terminal rows are that pane, space/group/
+/// count rows are that space; the mod dock is the mod;
+/// pane body/header/title rows are that pane; empty
+/// area, status bar and everything else is the general
+/// menu (minus quit).
+pub(crate) fn context_target_at(
+    frame: ratatui::layout::Rect,
+    cfg: &config::Config,
+    app: &App,
+    snap: &hc::Snapshot,
+    layout: &LayoutState,
+    x: u16,
+    y: u16,
+) -> ContextTarget {
+    let strip_rows = strip_rows_len(snap, app, cfg);
+    let geo = match app.zoom {
+        Some(z) => zoomed_geometry_strips(frame, cfg, layout, z, strip_rows),
+        None => pane_geometry_strips(frame, cfg, layout, strip_rows),
+    };
+    let inside = |r: ratatui::layout::Rect| {
+        x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height
+    };
+    // Tab bar first: its cells win over the pane below.
+    if cfg.show_tab_bar && app.zoom.is_none() && y == geo.tab_bar.y {
+        if let Some(target) = chrome_at(frame, cfg, app, snap, layout, x, y) {
+            return match target.kind {
+                ChromeKind::PinTab(i)
+                | ChromeKind::CloseTab(i)
+                | ChromeKind::FlagTab(i) => ContextTarget::Tab(i),
+                ChromeKind::CopyPaneId(i)
+                | ChromeKind::SplitBeside(i)
+                | ChromeKind::SplitBelow(i)
+                | ChromeKind::ZoomPane(i)
+                | ChromeKind::StackPane(i)
+                | ChromeKind::PinPane(i)
+                | ChromeKind::ClosePane(i) => match snap.terminals.get(i) {
+                    Some(t) => ContextTarget::Pane(t.address.clone()),
+                    None => ContextTarget::General,
+                },
+                _ => ContextTarget::General,
+            };
+        }
+        // Chrome off / narrow: the drawn tab regions
+        // still name their tab (same layout as draw).
+        let cluster = merged_cluster_x(&geo, cfg, app, snap);
+        let bar = tab_bar_layout(
+            frame.width,
+            app,
+            tab_bar_right_len(snap, cfg),
+            Some(snap),
+            cluster,
+            cfg.click_bar != config::ClickBar::Off,
+            cfg.icons,
+            tab_suffix_w(app, snap, cfg.icons, cluster),
+        );
+        if let Some((_, _, i)) = bar
+            .regions
+            .iter()
+            .find(|(a, b, _)| x >= *a && x < *b)
+        {
+            return ContextTarget::Tab(*i);
+        }
+        return ContextTarget::General;
+    }
+    // Sidebar rows.
+    if cfg.sidebar_visible && geo.sidebar.width > 0 && inside(geo.sidebar) {
+        let rows = windowed_sidebar_rows(snap, app, sidebar_inner_height(&geo, app));
+        if let Some((_, hit)) = pane_at(&geo, cfg, x, y, &rows, sidebar_title_rows(app)) {
+            return match hit {
+                Some(SidebarHit::Terminal(i)) => match snap.terminals.get(i) {
+                    Some(t) => ContextTarget::Pane(t.address.clone()),
+                    None => ContextTarget::General,
+                },
+                Some(SidebarHit::Space(si))
+                | Some(SidebarHit::SpaceMarker(si))
+                | Some(SidebarHit::Group(si, _))
+                | Some(SidebarHit::GroupMarker(si, _))
+                | Some(SidebarHit::Counts(si, _)) => {
+                    match app.spaces(snap).get(si) {
+                        Some(sp) => ContextTarget::Space(sp.id.clone()),
+                        None => ContextTarget::General,
+                    }
+                }
+                _ => ContextTarget::General,
+            };
+        }
+        return ContextTarget::General;
+    }
+    // Pane body / header / stack title row.
+    if let Some(output) = geo.output {
+        if inside(output) {
+            if let Some(i) = split_click_index(&geo, cfg, app, snap, x, y) {
+                if let Some(t) = snap.terminals.get(i) {
+                    return ContextTarget::Pane(t.address.clone());
+                }
+            }
+            if let Some(t) = snap.terminals.get(app.selected) {
+                return ContextTarget::Pane(t.address.clone());
+            }
+            return ContextTarget::General;
+        }
+    }
+    // Mod dock (incl. main-place mod filling main).
+    if layout.mod_shown() && geo.main.width > 0 && geo.main.height > 0 && inside(geo.main) {
+        return ContextTarget::Mod;
+    }
+    ContextTarget::General
+}
+
+/// Context menu title (refs #780): the clicked thing,
+/// named once in the border.
+pub(crate) fn context_title(
+    app: &App,
+    snap: &hc::Snapshot,
+    layout: &LayoutState,
+    target: &ContextTarget,
+) -> String {
+    match target {
+        ContextTarget::Pane(address) => snap
+            .terminals
+            .iter()
+            .find(|t| &t.address == address)
+            .map(|t| format!("{} \u{b7} {}", pane_short_id(&t.address), pane_title_name(t)))
+            .unwrap_or_else(|| "pane".into()),
+        ContextTarget::Tab(i) => format!("tab: {}", tab_full_name(app, *i, Some(snap))),
+        ContextTarget::Space(id) => format!("space: {}", id.label()),
+        ContextTarget::Mod => layout
+            .mod_name
+            .clone()
+            .map(|n| format!("mod: {n}"))
+            .unwrap_or_else(|| "mod".into()),
+        ContextTarget::General => "menu".into(),
+    }
+}
+
+/// Context menu rows for a target (refs #780): the
+/// existing \u{2261} menu actions/rendering, scoped to the
+/// clicked thing. No second action system: rows are
+/// `ChromeKind`s executed by the same chrome route.
+/// Disabled rows stay visible, dim, with the honest
+/// reason in the hint. Quit is never here — it stays
+/// \u{2261}-menu-only, general menu included.
+pub(crate) fn context_items(
+    frame: ratatui::layout::Rect,
+    cfg: &config::Config,
+    app: &App,
+    snap: &hc::Snapshot,
+    layout: &LayoutState,
+    target: &ContextTarget,
+) -> Vec<(String, String, ChromeKind, bool)> {
+    let prefix = prefix_label(&cfg.prefix);
+    match target {
+        ContextTarget::General => menu_items(cfg, app, snap, layout)
+            .into_iter()
+            .filter(|(_, _, kind, _)| *kind != ChromeKind::Quit)
+            .collect(),
+        ContextTarget::Mod => vec![
+            (
+                "close mod".into(),
+                if layout.mod_shown() {
+                    format!("{prefix} m \u{2192} None")
+                } else {
+                    "no mod shown".into()
+                },
+                ChromeKind::CloseMod,
+                layout.mod_shown(),
+            ),
+            ("mod picker".into(), format!("{prefix} m"), ChromeKind::ModPicker, true),
+        ],
+        ContextTarget::Pane(address) => {
+            let i = snap
+                .terminals
+                .iter()
+                .position(|t| &t.address == address)
+                .unwrap_or(usize::MAX);
+            let term = snap.terminals.get(i);
+            let address = address.clone();
+            let unavailable = term.is_some_and(|t| app.entry_unavailable(t));
+            let slot = term.is_some_and(|t| t.status.as_deref() == Some("unavailable"));
+            let bordered = cfg.border_style.border_type().is_some();
+            let strip_rows = strip_rows_len(snap, app, cfg);
+            let geo = match app.zoom {
+                Some(z) => zoomed_geometry_strips(frame, cfg, layout, z, strip_rows),
+                None => pane_geometry_strips(frame, cfg, layout, strip_rows),
+            };
+            let split_row = |dir: SplitDir, key: &str, kind: ChromeKind, label: &str| {
+                if term.is_none() {
+                    (label.into(), "pane gone".into(), kind, false)
+                } else if unavailable {
+                    (label.into(), "pane unavailable".into(), kind, false)
+                } else {
+                    match split_refusal(app, &address, dir, geo.output, bordered, &prefix) {
+                        Some(reason) => (label.into(), reason, kind, false),
+                        None => (label.into(), format!("{prefix} {key}"), kind, true),
+                    }
+                }
+            };
+            let outside_tree = app.split.as_ref().is_some_and(|t| {
+                t.pane_count() >= 2 && !t.contains(&address)
+            });
+            let close_ok = unavailable
+                || app.split.as_ref().is_some_and(|t| t.contains(&address))
+                || app.tabs.len() > 1;
+            let zoom_other = app.zoom.is_some() && i != app.selected;
+            vec![
+                (
+                    "TYPE in pane".into(),
+                    if term.is_none() {
+                        "pane gone".into()
+                    } else if unavailable {
+                        "pane unavailable".into()
+                    } else {
+                        "i / Enter / click pane".into()
+                    },
+                    ChromeKind::TypePane(i),
+                    term.is_some() && !unavailable,
+                ),
+                split_row(SplitDir::Vertical, "v", ChromeKind::SplitBeside(i), "split beside"),
+                split_row(SplitDir::Horizontal, "-", ChromeKind::SplitBelow(i), "split below"),
+                (
+                    if app.space_stack.is_some() {
+                        "new pane in space stack".into()
+                    } else {
+                        "new stacked pane".into()
+                    },
+                    if term.is_none() {
+                        "pane gone".into()
+                    } else if unavailable {
+                        "pane unavailable".into()
+                    } else {
+                        format!("{prefix} c")
+                    },
+                    ChromeKind::NewStackPane(i),
+                    term.is_some() && !unavailable,
+                ),
+                (
+                    if app.zoom.is_some() && !zoom_other {
+                        "unmaximize pane".into()
+                    } else {
+                        "maximize pane".into()
+                    },
+                    if zoom_other {
+                        "unmaximize the zoomed pane first".into()
+                    } else if term.is_none() {
+                        "pane gone".into()
+                    } else {
+                        format!("{prefix} z")
+                    },
+                    ChromeKind::ZoomPane(i),
+                    term.is_some() && !zoom_other,
+                ),
+                (
+                    stack_toggle_label(app).into(),
+                    if app.space_stack.is_some() {
+                        "~ exits".into()
+                    } else if outside_tree {
+                        "select a split pane first".into()
+                    } else if term.is_none() {
+                        "pane gone".into()
+                    } else {
+                        format!("{prefix} Shift+s")
+                    },
+                    ChromeKind::StackPane(i),
+                    term.is_some()
+                        && (app.space_stack.is_some() || !outside_tree),
+                ),
+                (
+                    "copy pane id".into(),
+                    if term.is_none() {
+                        "pane gone".into()
+                    } else {
+                        "click copies".into()
+                    },
+                    ChromeKind::CopyPaneId(i),
+                    term.is_some(),
+                ),
+                (
+                    "share pane".into(),
+                    if term.is_none() {
+                        "pane gone".into()
+                    } else if unavailable {
+                        "pane unavailable".into()
+                    } else if snap.live {
+                        "menu".into()
+                    } else {
+                        "needs live hc".into()
+                    },
+                    ChromeKind::SharePane(i),
+                    term.is_some() && !unavailable && snap.live,
+                ),
+                (
+                    "close pane".into(),
+                    if term.is_none() {
+                        "pane gone".into()
+                    } else if slot {
+                        "removes unavailable slot".into()
+                    } else if close_ok {
+                        "kills everywhere".into()
+                    } else {
+                        "last pane of last tab".into()
+                    },
+                    ChromeKind::ClosePane(i),
+                    term.is_some() && close_ok,
+                ),
+            ]
+        }
+        ContextTarget::Tab(i) => {
+            let i = *i;
+            let tab = app.tabs.get(i);
+            let main = tab.is_some() && is_main_tab(app, i);
+            let only = app.tabs.len() <= 1;
+            let remove_ok = tab.is_some() && !main && !only;
+            let remove_hint: String = if tab.is_none() {
+                "tab gone".into()
+            } else if main {
+                "main tab stays".into()
+            } else if only {
+                "last tab".into()
+            } else {
+                "panes keep running".into()
+            };
+            let flag_label = match tab {
+                None => "flag/unflag".into(),
+                Some(t) if t.flagged => "unflag layout".into(),
+                Some(t) if t.pin.is_some() => "unpin pane".into(),
+                Some(t) if t.split.as_ref().is_some_and(|tree| tree.pane_count() > 1) => {
+                    "flag layout".into()
+                }
+                Some(_) if i == app.active_tab && app.split.as_ref().is_some_and(|tree| tree.pane_count() > 1) => {
+                    "flag layout".into()
+                }
+                Some(_) => "pin pane as tab".into(),
+            };
+            vec![
+                (
+                    if i == app.active_tab {
+                        "switch to tab (active)".into()
+                    } else {
+                        "switch to tab".into()
+                    },
+                    if tab.is_none() {
+                        "tab gone".into()
+                    } else if i == app.active_tab {
+                        "Enter restores layout".into()
+                    } else {
+                        match tab_number(app, i) {
+                            Some(n) if n <= 9 => format!("Alt+{n}"),
+                            _ => "menu".into(),
+                        }
+                    },
+                    ChromeKind::PinTab(i),
+                    tab.is_some(),
+                ),
+                (
+                    flag_label,
+                    if tab.is_none() {
+                        "tab gone".into()
+                    } else {
+                        format!("{prefix} Shift+p")
+                    },
+                    ChromeKind::FlagTab(i),
+                    tab.is_some(),
+                ),
+                (
+                    "remove tab only".into(),
+                    remove_hint.clone(),
+                    ChromeKind::RemoveTabOnlyAt(i),
+                    remove_ok,
+                ),
+                (
+                    "close tab".into(),
+                    if remove_ok {
+                        "tab \u{00d7} \u{b7} kills its panes".into()
+                    } else {
+                        remove_hint
+                    },
+                    ChromeKind::CloseTab(i),
+                    remove_ok,
+                ),
+                ("new tab".into(), "menu".into(), ChromeKind::NewTab, true),
+            ]
+        }
+        ContextTarget::Space(id) => {
+            let spaces = app.spaces(snap);
+            let si = spaces
+                .iter()
+                .position(|sp| &sp.id == id)
+                .unwrap_or(usize::MAX);
+            let sp = spaces.get(si);
+            let bookmarked = sp.is_some_and(|sp| {
+                sp.id.dir.as_ref().is_some_and(|d| {
+                    app.bookmarks.contains(&(sp.id.machine.clone(), d.clone()))
+                })
+            });
+            let has_dir = sp.is_some_and(|sp| sp.id.dir.is_some());
+            let empty_bookmark = sp.is_some_and(|sp| sp.bookmark && sp.terminals == 0);
+            vec![
+                (
+                    "open space".into(),
+                    match sp {
+                        None => "space gone".into(),
+                        Some(sp) if sp.unavailable => {
+                            "bookmark unavailable (dir/machine gone)".into()
+                        }
+                        Some(_) if empty_bookmark => "starts a shell there".into(),
+                        Some(sp) if sp.terminals == 0 => "no live panes".into(),
+                        Some(_) => "click space row".into(),
+                    },
+                    ChromeKind::SpaceOpen(si),
+                    sp.is_some_and(|sp| !sp.unavailable && (sp.terminals > 0 || empty_bookmark)),
+                ),
+                (
+                    "stack view".into(),
+                    match sp {
+                        None => "space gone".into(),
+                        Some(sp) if sp.terminals == 0 => "no live panes to stack".into(),
+                        Some(_) => "~ exits".into(),
+                    },
+                    ChromeKind::SpaceStackView(si),
+                    sp.is_some_and(|sp| sp.terminals > 0),
+                ),
+                (
+                    "rename space".into(),
+                    if sp.is_none() {
+                        "space gone".into()
+                    } else {
+                        format!("{prefix} ,")
+                    },
+                    ChromeKind::RenameSpaceAt(si),
+                    sp.is_some(),
+                ),
+                (
+                    if bookmarked {
+                        "remove bookmark".into()
+                    } else {
+                        "bookmark space".into()
+                    },
+                    if sp.is_none() {
+                        "space gone".into()
+                    } else if !has_dir {
+                        "legacy space has no dir".into()
+                    } else if bookmarked {
+                        "panes keep running".into()
+                    } else {
+                        format!("{prefix} Shift+b")
+                    },
+                    ChromeKind::BookmarkSpaceAt(si),
+                    sp.is_some() && has_dir,
+                ),
+            ]
+        }
+    }
+}
+
+/// Context menu rect (refs #780): anchored at the
+/// pointer, edge flip/clamp so it never overflows the
+/// frame at 60/80/100 cols, height windowed like the
+/// \u{2261} menu on short terminals (selected row stays on
+/// screen via `menu_window_start`).
+pub(crate) fn context_rect(
+    frame: ratatui::layout::Rect,
+    anchor_x: u16,
+    anchor_y: u16,
+    items: &[(String, String, ChromeKind, bool)],
+) -> ratatui::layout::Rect {
+    let desired = items
+        .iter()
+        .map(|(label, hint, _, _)| display_width(label) + display_width(hint) + 7)
+        .max()
+        .unwrap_or(28)
+        .clamp(28, 40);
+    let width = (desired as u16)
+        .min(frame.width.saturating_sub(2))
+        .max(16.min(frame.width));
+    let height = ((items.len() + 2) as u16)
+        .min(frame.height.saturating_sub(1).max(3))
+        .max(3.min(frame.height));
+    // Flip left when the menu would run past the right
+    // edge, then clamp inside the frame either way.
+    let x = if anchor_x + width <= frame.x + frame.width {
+        anchor_x
+    } else {
+        anchor_x.saturating_sub(width.saturating_sub(1))
+    }
+    .clamp(frame.x, frame.x + frame.width.saturating_sub(width));
+    // Below the pointer when it fits, above near the
+    // bottom edge, then clamp.
+    let below = anchor_y.saturating_add(1);
+    let y = if below + height <= frame.y + frame.height {
+        below
+    } else {
+        anchor_y.saturating_sub(height)
+    }
+    .clamp(frame.y, frame.y + frame.height.saturating_sub(height));
+    ratatui::layout::Rect { x, y, width, height }
 }
 
 /// Heavier hover glyph (refs #486): a terminal glyph is
