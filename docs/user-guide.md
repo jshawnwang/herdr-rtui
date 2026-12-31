@@ -82,7 +82,7 @@ in sync when a feature ships or changes (refs #595).
 | Input | prefix + hotkeys, `layout.switch` | modal TYPE/COMMAND/HANDOVER, `?ask`/`@`, `/commands`, Smart Esc, Alt layers, per-agent `◆` colour (#525/#526/#457/#592); no equivalent in in-repo upstream docs (GUI UNVERIFIED) — [Using the TUI](#using-the-tui), [Keyboard, mouse, and legacy hotkeys](#keyboard-mouse-and-legacy-hotkeys) |
 | Layout | layout presets + switch | tab = pin + flagged layout (#631), space = machine + repo (worktree `↳` groups), partial/multi-stack layout-tree node with focused `prefix+c` + Stack all/Unstack toggle (#723), space stack, bookmarks, split follows visible pane to its tab, active-tab click/Alt+number restores its layout, leaving a pin lands on the pane's owning tab or main, main anchor unremovable/unrenamable, mod addressed close/select/pin resolves the owning tab, layout tree + expanded panes + restore tree persisted per layout/flagged tab (main session-only) + restart lands last active tab, inactive tab close keeps place, move/drag cannot break pins, space-stack exit uniform across tab/Alt/prefix/menu/mod paths, branch row as door (click/`j`/`k`+Enter stacks the worktree, `↳` folds only) + plain idle panes collapsed to `◆`/`○`/`!` summary counts (singular drops the number, count click expands in place, `sidebar_idle_panes: "show"` restores every row) (#768), tab-bar `+N` overflow + ≡ menu tab rows, divider mouse resize incl. beside a stack, provably-dead leaves auto-pruned from main/ordinary tabs + `?N unavailable · remove all` for flagged/pin-tab slots (#723/#497/#553/#556/#630/#639/#640/#641/#642/#643/#644/#645/#646/#300/#754/#768) — [Using the TUI](#using-the-tui), [Layouts](#layouts) |
 | Mouse | mod `.hover()`/`.cursor_pointer()` APIs (compat report) | clickable chrome, X-style hover/halo/tooltip, host button hover/pressed/active by default, bracket-free plain clickable words (#301/#486/#571/#742) — [Keyboard, mouse, and legacy hotkeys](#keyboard-mouse-and-legacy-hotkeys) |
-| Graphics | GPUI `paint_path`, asset `image()` | kitty pixels (pane/mod/paint), inline SVG `<text>` system font + click regions, braille/glyph fallback (#456/#465/#567/#573), `flowchart()` terminal-cell boxes/edges (no graphics protocol, #690), causal-graph generic flow JSON import incl. `end` nodes + empty-nodes manifest (#625/#773) — [Mods](#mods) |
+| Graphics | GPUI `paint_path`, asset `image()` | kitty pixels (pane/mod/paint), inline SVG `<text>` system font + click regions, braille/glyph fallback (#456/#465/#567/#573), `flowchart()` terminal-cell boxes/edges (no graphics protocol, #690), causal-graph generic flow JSON import incl. `end` nodes + empty-nodes manifest (#625/#773), steps chips/strip + producer-marked current step (#778) — [Mods](#mods) |
 | Sharing | hc machines; invite RPC unverified/unsent in guide | `hc-share://`/`hc-share-local://` pane invite, needs fork hc; cross-machine spawn stays on that machine (#472/#483) — [Sharing a pane](#sharing-a-pane-refs-472); layout tab sharing Viewer, dev builds (#735) — [Sharing a tab/layout](#sharing-a-tablayout-refs-735) |
 | Diagnostics | `herdr-app check` runs mod `init()` | `--debug`/`--check`/`--snapshot`/`--list-mods`, DBG overlay, `--report-issue`, `--skill` — [Diagnostics](#diagnostics) |
 | Pinned/dir/project mods | no equivalent in in-repo upstream docs (GUI UNVERIFIED) | pinned mods (up to 4, badge, hidden-running, #557); dir mods badge on cd-in (#576); project mods in `.herdr-mods/` with trust prompt, `"primary": true` chooses the badge (#582/#598) — [Mod discovery](#mod-discovery) |
@@ -1213,6 +1213,27 @@ evidence. An empty-nodes manifest (`flow.nodes: []` or omitted,
 refs #773) still imports: title/agent/guide/inputs show with an
 honest no-nodes note and no graph, instead of failing or being
 read as causal-graph/v1; dangling edges from it still fail named.
+Steps preview (refs #778): the detail panel shows wrapping
+step chips — all steps at a glance, status colour, click a
+chip to jump, many steps window around the selection — and
+the graph panel folds steps to one glyph strip so the graph
+gets the height (click the strip to unfold chips, `▾ fold
+steps` to refold; `j`/`k` works folded and the strip
+follows). Which step is *doing* now is producer-marked
+only: `flow.current: "<node id>"` is the canonical marker,
+node `status: "running"` is an accepted alias for the same
+id; unknown `flow.current`, multiple running nodes, or
+running ≠ `flow.current` are named load errors, reload
+re-reads the file so the marker moves live, and with no
+marker the strip honestly says "no current marked" — current
+is never guessed from the first unknown/bad step. Chips,
+strip and graph cells mark current `▶` + label (strip always
+expands the current label even when you are looking
+elsewhere, `looking n/n …` shown separately); the selected
+step keeps its `>` marker + active paint, and bad status
+colour wins over both. Empty-nodes manifest: no chips/strip
+noise, the no-nodes note stays. Tests: `node
+scripts/test-causal-graph-steps.mjs`.
 Synthetic examples: copy `mods/causal-graph/example-flow.json`
 (or `example-flow-empty.json` for the empty manifest) to
 `causal-flow.json` in a terminal's workdir. Tests: `node
@@ -1232,7 +1253,9 @@ The graph panel (graph button, or Enter from detail) draws
 the flowchart in terminal cells by default (refs #690): the
 host `flowchart()` node paints layered status-coloured boxes
 with orthogonal edges, edge labels, decision as double border
-+ `◆`, monitor as `●` on the top border, selected as a bold
++ `◆`, monitor as `●` on the top border, current (doing,
+refs #778) as `▶` on the top border + bold status-colour
+border (bad red wins), selected as a bold
 bright border — no graphics protocol, so SSH, Android and
 plain terminals all draw it, CJK labels use the terminal font
 and text stays copyable. Click a box to select its step;
@@ -1696,7 +1719,7 @@ Host modules:
   `flowchart(nodes, edges, {weight, title, ascii})` is an rtui
   extension (refs #690): declarative nodes (`{id, label,
   summary, status: ok|bad|unknown|info, decision, monitor,
-  selected, action}`) + edges (`{from, to, label}`), painted
+  selected, current, action}`) + edges (`{from, to, label}`), painted
   by the host as layered terminal cells (click rects,
   selection-following scroll/pan, wide layers pan). The same
   node data rides the panel wire as a `flowchart` row for

@@ -1,7 +1,7 @@
 {
     "agent": "example-agent",
-    "guide": "Synthetic example: copy to causal-flow.json in a workdir and open causal-graph.",
     "flow": {
+        "current": "build",
         "edges": [
             {
                 "from": "start",
@@ -53,6 +53,7 @@
             }
         ]
     },
+    "guide": "Synthetic example: copy to causal-flow.json in a workdir and open causal-graph. flow.current marks the doing step (Build package); reload after editing it to move the marker.",
     "inputs": [
         {
             "id": "version",
