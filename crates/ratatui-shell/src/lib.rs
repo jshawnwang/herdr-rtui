@@ -258,7 +258,10 @@ pub struct UiNode {
 /// border + `◆` prefix, `monitor` a `●` badge on the top
 /// border, `selected` a bold bright border (mod-marked,
 /// host never guesses) and keeps the viewport scrolled /
-/// panned so it stays visible. `action`, when set, is
+/// panned so it stays visible, `current` the doing node
+/// (refs #778: `▶` on the top border + bold status-colour
+/// border, bad red wins; distinct from `selected`, which
+/// is only where the user is looking). `action`, when set, is
 /// dispatched on click like a button's `on_click`;
 /// hover/pressed recolour cells only — no image upload.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -277,6 +280,10 @@ pub struct FlowNode {
     pub monitor: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub selected: bool,
+    /// Doing/current node (refs #778), mod-marked from an
+    /// explicit producer marker; host never guesses it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub current: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub action: Option<String>,
 }
