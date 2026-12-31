@@ -1931,6 +1931,11 @@ pub(crate) fn help_sections(
                 ),
                 g("wheel in sidebar", "scroll machine/space/pane list", &[]),
                 g(
+                    "right-click",
+                    "context menu for pane/tab/space/mod (general menu on empty/status, no quit); program keeps right-click in TYPE body when it asked for mouse reporting — pane menu via header/sidebar row, or body in COMMAND; Esc/outside click cancels, nothing changes",
+                    &[],
+                ),
+                g(
                     "click row",
                     "pane select COMMAND; space/branch name stacks its panes; count cluster expands plain panes; double-click space renames; marker folds only",
                     &[],

@@ -2785,10 +2785,10 @@ pub(crate) fn context_items(
                     } else {
                         "maximize pane".into()
                     },
-                    if zoom_other {
-                        "unmaximize the zoomed pane first".into()
-                    } else if term.is_none() {
+                    if term.is_none() {
                         "pane gone".into()
+                    } else if zoom_other {
+                        "unmaximize the zoomed pane first".into()
                     } else {
                         format!("{prefix} z")
                     },
@@ -2797,12 +2797,12 @@ pub(crate) fn context_items(
                 ),
                 (
                     stack_toggle_label(app).into(),
-                    if app.space_stack.is_some() {
+                    if term.is_none() {
+                        "pane gone".into()
+                    } else if app.space_stack.is_some() {
                         "~ exits".into()
                     } else if outside_tree {
                         "select a split pane first".into()
-                    } else if term.is_none() {
-                        "pane gone".into()
                     } else {
                         format!("{prefix} Shift+s")
                     },
