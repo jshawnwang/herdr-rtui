@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Import tests for mods/causal-graph/flow.js (refs #625,
-// tolerant import refs #773).
+// tolerant import refs #773, current step refs #778).
 // Run: node scripts/test-causal-graph-flow.mjs
 import { readFileSync } from "node:fs";
 import { isFlowJson, parseFlow, FLOW_NOTE }
@@ -43,6 +43,9 @@ check("decision diamond", byId.checks.shape === "diamond" &&
 check("job box + monitor badge", byId.build.shape === "rect" &&
   byId.build.monitor === true && byId.build.summary.includes("monitor"));
 check("no status invented", g.nodes.every((n) => n.status === "unknown"));
+check("example flow.current is build (doing, refs #778)",
+  g.current === "build" && byId.build.current === true &&
+  g.nodes.filter((n) => n.current).length === 1);
 check("end terminal nodes: box + summary end",
   byId.done.kind === "end" && byId.done.shape === "rect" &&
   byId.done.summary === "end" && byId.stop.kind === "end" &&
@@ -68,6 +71,11 @@ check("flowchart svg labels + monitor badge + regions",
   svg.regions.length === 6 &&
   svg.svg.includes("Done") && svg.svg.includes("end") &&
   svg.regions.find((r) => r.id === "build").active === true);
+const svgCur = flowchartSvg(g, "done", "example-flow.json", "build");
+check("svg current marker distinct from selected ring",
+  svgCur.svg.includes("▶") &&
+  svgCur.regions.find((r) => r.id === "build").current === true &&
+  svgCur.regions.find((r) => r.id === "done").active === true);
 
 // links/transitions + source/target + on + next + status honoured
 const alt = parseFlow({
@@ -114,6 +122,34 @@ const omitted = parseFlow({ schema: 1, title: "Omitted", flow: {} },
 check("flow{} with omitted nodes imports as empty manifest",
   omitted.no_nodes === true && omitted.meta.title === "Omitted");
 
+// Current step (refs #778): flow.current canonical,
+// status "running" alias, conflicts named, none = null.
+const cur = parseFlow({ schema: 1, flow: {
+  current: "b",
+  nodes: [{ id: "a", status: "ok" }, { id: "b", status: "bad" }],
+} }, "cur.json");
+check("flow.current canonical, bad status kept",
+  cur.current === "b" && cur.nodes[1].current === true &&
+  cur.nodes[1].status === "bad");
+const runAlias = parseFlow({ schema: 1, flow: {
+  nodes: [{ id: "a", status: "ok" }, { id: "b", status: "running" }],
+} }, "run.json");
+check("status running alias canonicalized, colour unknown",
+  runAlias.current === "b" && runAlias.nodes[1].current === true &&
+  runAlias.nodes[1].status === "unknown");
+const bothSame = parseFlow({ schema: 1, flow: { current: "b",
+  nodes: [{ id: "a" }, { id: "b", status: "running" }] } }, "both.json");
+check("flow.current + running agreeing ok", bothSame.current === "b");
+check("no marker = current null, never guessed",
+  alt.current === null && alt.nodes.every((n) => !n.current));
+check("empty manifest current null", empty.current === null);
+// Reload moves current: re-parsing an updated file (the
+// mod reload path) yields the new marker.
+const moved = parseFlow({ schema: 1, flow: { current: "a",
+  nodes: [{ id: "a" }, { id: "b", status: "ok" }] } }, "cur.json");
+check("reload moves current", moved.current === "a" &&
+  moved.nodes[0].current === true && !moved.nodes[1].current);
+
 // Honest errors, no partial graph
 throws("dangling edge named", () => parseFlow({
   flow: { nodes: [{ id: "a" }],
@@ -147,6 +183,23 @@ throws("empty manifest unsupported edge shape still named", () => parseFlow({
 throws("nodes not array named", () => parseFlow({
   flow: { nodes: "a" },
 }, "x.json"), "flow.nodes is not an array");
+throws("unknown flow.current named", () => parseFlow({
+  flow: { current: "ghost", nodes: [{ id: "a" }] },
+}, "x.json"), "flow.current unknown node \"ghost\"");
+throws("multiple running named", () => parseFlow({
+  flow: { nodes: [{ id: "a", status: "running" },
+    { id: "b", status: "running" }] },
+}, "x.json"), "multiple running nodes");
+throws("running vs flow.current conflict named", () => parseFlow({
+  flow: { current: "a",
+    nodes: [{ id: "a" }, { id: "b", status: "running" }] },
+}, "x.json"), "conflicts with flow.current");
+throws("flow.current bad shape named", () => parseFlow({
+  flow: { current: { id: "a" }, nodes: [{ id: "a" }] },
+}, "x.json"), "flow.current unsupported shape");
+throws("empty manifest flow.current still named", () => parseFlow({
+  flow: { current: "a", nodes: [] },
+}, "x.json"), "flow.current unknown node");
 throws("bad guide shape named", () => parseFlow({
   guide: 42, flow: { nodes: [] },
 }, "x.json"), "guide unsupported shape 42");
