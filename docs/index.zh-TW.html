@@ -192,7 +192,10 @@ mkdir -p herdr-rtui-dev &amp;&amp; tar xzf herdr-rtui-dev.tar.gz -C herdr-rtui-d
     <h2>最新消息（未發布）</h2>
     <!-- BEGIN GENERATED whats-new (scripts/changelog.py docs-index; do not hand-edit) -->
     <p class="muted">由 <code>scripts/changelog.py docs-index</code> 從 <code>changelog.d/</code> fragments 產生 — 請勿手改；在 PR 裡加 fragment 即可。</p>
-    <p>尚無未發布條目。</p>
+    <h3>新增</h3>
+    <ul>
+      <li>Global config 編輯器（refs #787 slice 2）：dashboard Config <strong>Global</strong> tab 編輯 global <code>settings.json</code>——prefix press-to-capture（點一下、按下 chord；plain keys 與 <code>ctrl+g</code> lock 具名拒絕、永不保存；也可打字輸入 chord）、theme picker 與 <code>/config</code> scalar toggles——每列 source badge（<code>settings.json</code>/<code>default</code>/<code>CLI</code>）+ Reset（Reset 只移除該 key），保留 unknown keys、invalid existing JSON 拒絕且永不覆寫、atomic writes、在已連線 TUI 即時套用（restart-labelled 列具名，如 <code>start_mode</code>）。TUI 裡 <code>/config prefix ctrl+a</code> 用同一 validator。Complex keys 與 keys editor 仍為後續；pinned-mods 的 TUI dock 套用仍為具名 remainder。UNVERIFIED：Windows/macOS/Android/GUI/LAN/phone，browser-reserved chords（如 ctrl+t）無法 capture——改打字輸入。</li>
+    </ul>
     <!-- END GENERATED whats-new -->
     <p class="muted">已發布條目在 <a href="https://github.com/jshawnwang/herdr-rtui/blob/main/CHANGELOG.md">CHANGELOG</a>（英文）；這份清單是下一個 release 從各 PR fragments 組裝的內容。</p>
   </section>

@@ -192,7 +192,10 @@ mkdir -p herdr-rtui-dev &amp;&amp; tar xzf herdr-rtui-dev.tar.gz -C herdr-rtui-d
     <h2>What's new (unreleased)</h2>
     <!-- BEGIN GENERATED whats-new (scripts/changelog.py docs-index; do not hand-edit) -->
     <p class="muted">Generated from <code>changelog.d/</code> fragments by <code>scripts/changelog.py docs-index</code> — do not hand-edit; add a fragment in your PR instead.</p>
-    <p>No unreleased entries yet.</p>
+    <h3>Added</h3>
+    <ul>
+      <li>Global config editor (refs #787 slice 2): the dashboard Config <strong>Global</strong> tab edits global <code>settings.json</code> — prefix press-to-capture (click, press the chord; plain keys and <code>ctrl+g</code> lock refused by name, never saved; typed chord also works), theme picker, and the <code>/config</code> scalar toggles — with source badge (<code>settings.json</code>/<code>default</code>/<code>CLI</code>) + Reset per row (Reset removes only that key), unknown keys preserved, invalid existing JSON refused and never clobbered, atomic writes, applied live in connected TUIs (restart-labelled rows named, e.g. <code>start_mode</code>). <code>/config prefix ctrl+a</code> works in the TUI with the same validator. Complex keys and the keys editor stay later; pinned-mods TUI dock apply remains a named remainder. UNVERIFIED: Windows/macOS/Android/GUI/LAN/phone, browser-reserved chords (e.g. ctrl+t) cannot be captured — type them instead.</li>
+    </ul>
     <!-- END GENERATED whats-new -->
     <p class="muted">Released entries live in the <a href="https://github.com/jshawnwang/herdr-rtui/blob/main/CHANGELOG.md">CHANGELOG</a>; this list is what the next release assembles from per-PR fragments.</p>
   </section>
