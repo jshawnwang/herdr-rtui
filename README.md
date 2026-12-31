@@ -158,7 +158,7 @@ from the tiny `example-button` / `example-toggle` /
 `example-progress` / `example-input`), each snapshotted in CI, previewed in the
 gallery, and labelled there and in `mods/README.md` for
 herdr-app support (yes = code-compatible, GUI unverified;
-partial = herdr-cm only; no = rtui-only). The `causal-graph` mod is a read-only causal stepper for `causal-graph/v1` JSON with a drawn flowchart panel (terminal cells by default — no graphics protocol, works SSH/Android/plain; `cells|pixels` toggle for SVG pixels in Rio/kitty; clickable nodes select their step in both modes; in cells mode drag pans a large flow, wheel / Shift+wheel scroll, double-click empty resets to the selection, and wheel over the step list scrolls the list only, refs #774), generic flow/manifest JSON import (decision = diamond, monitor badge, inputs panel; try `mods/causal-graph/example-flow.json`), Mermaid flowchart export (copyable text) and subset import from workdir `.mmd` files (try it: copy
+partial = herdr-cm only; no = rtui-only). The `causal-graph` mod is a read-only causal stepper for `causal-graph/v1` JSON with a drawn flowchart panel (terminal cells by default — no graphics protocol, works SSH/Android/plain; in cells mode drag pans a large flow, wheel / Shift+wheel scroll, double-click empty resets to the selection, and wheel over the step list scrolls the list only, refs #774; `cells|pixels` toggle for SVG pixels in Rio/kitty; clickable nodes select their step in both modes), generic flow/manifest JSON import (decision = diamond, `kind: "end"` terminal box, monitor badge, inputs panel, guide text; an empty-nodes manifest imports with title/agent/guide/inputs and an honest no-nodes note, no graph, refs #773; try `mods/causal-graph/example-flow.json` and `mods/causal-graph/example-flow-empty.json`), Mermaid flowchart export (copyable text) and subset import from workdir `.mmd` files (try it: copy
 `mods/causal-graph/example.mmd` to `causal-graph.mmd` in a
 terminal's workdir). Mod text fields
 are real: `InputState`/`Input` (single-line) and
@@ -203,11 +203,11 @@ in sync when a feature ships or changes (refs #595).
 | Input | prefix + hotkeys, `layout.switch` | modal TYPE/COMMAND/HANDOVER, `?ask`/`@`, `/commands`, Smart Esc, Alt layers, per-agent `◆` colour + `◎`/`◉` reach indicator + `reach read/send` verb (#525/#526/#457/#592/#606); no equivalent in in-repo upstream docs (GUI UNVERIFIED) |
 | Layout | layout presets + switch | tab = pin + flagged layout (#631), space = machine + repo (worktree `↳` groups), partial/multi-stack layout-tree node with focused `prefix+c` + Stack all/Unstack toggle (#723), space stack, bookmarks, split follows visible pane to its tab, active-tab click/Alt+number restores its layout, leaving a pin lands on the pane's owning tab or main, main anchor unremovable/unrenamable, mod addressed close/select/pin resolves the owning tab, layout tree + expanded panes + restore tree persisted per layout/flagged tab (main session-only) + restart lands last active tab, inactive tab close keeps place, move/drag cannot break pins, space-stack exit uniform across tab/Alt/prefix/menu/mod paths, branch row as door (click/`j`/`k`+Enter stacks the worktree, `↳` folds only) + plain idle panes collapsed to `◆`/`○`/`!` summary counts (singular drops the number, count click expands in place, `sidebar_idle_panes: "show"` restores every row) (#768), tab-bar `+N` overflow + ≡ menu tab rows, divider mouse resize incl. beside a stack, provably-dead leaves auto-pruned from main/ordinary tabs + `?N unavailable · remove all` for flagged/pin-tab slots (#723/#497/#553/#556/#630/#639/#640/#641/#642/#643/#644/#645/#646/#300/#754) |
 | Mouse | mod `.hover()`/`.cursor_pointer()` APIs (compat report) | clickable chrome, X-style hover/halo/tooltip, host button hover/pressed/active by default, bracket-free plain clickable words (#301/#486/#571/#742) |
-| Graphics | GPUI `paint_path`, asset `image()` | kitty pixels (pane/mod/paint), inline SVG `<text>` system font + click regions, braille/glyph fallback (#456/#465/#567/#573), `flowchart()` terminal-cell boxes/edges (no graphics protocol, #690; drag/wheel pan, #774) |
+| Graphics | GPUI `paint_path`, asset `image()` | kitty pixels (pane/mod/paint), inline SVG `<text>` system font + click regions, braille/glyph fallback (#456/#465/#567/#573), `flowchart()` terminal-cell boxes/edges (no graphics protocol, #690; drag/wheel pan, #774), causal-graph generic flow JSON import incl. `end` nodes + empty-nodes manifest (#625/#773) |
 | Sharing | hc machines; invite RPC unverified/unsent in guide | `hc-share://`/`hc-share-local://` pane invite, needs fork hc; cross-machine spawn stays on that machine (#472/#483); layout tab sharing Viewer, dev builds (#735) |
 | Diagnostics | `herdr-app check` runs mod `init()` | `--debug`/`--check`/`--snapshot`/`--list-mods`, DBG overlay, `--report-issue`, `--skill` |
 | Pinned/dir/project mods | no equivalent in in-repo upstream docs (GUI UNVERIFIED) | pinned mods (up to 4, badge, hidden-running, #557); dir mods badge on cd-in (#576); project mods in `.herdr-mods/` with trust prompt, `"primary": true` chooses the badge (#582/#598) |
-| Headless protocol | no equivalent in in-repo upstream docs (GUI UNVERIFIED) | `--headless` protocol v1 for frontends: 0600 Unix socket, JSON-lines `hello`/`snapshot` (machines/spaces/panes) + `focus`/`ask`/`send`/`handover`/`space`/`open-terminal` commands + universal mods `mods[]` badge/state/commands + `mod` open/panel declarative tree with live data + background ticker + async host requests + read-only pty snapshots + backend-served panel.html escape hatch (#617/#620/#626/#673/#686/#770) |
+| Headless protocol | no equivalent in in-repo upstream docs (GUI UNVERIFIED) | `--headless` protocol v1 for frontends: 0600 Unix socket, JSON-lines `hello`/`snapshot` (machines/spaces/panes) + `focus`/`ask`/`send`/`handover`/`space`/`open-terminal` commands + universal mods `mods[]` badge/state/commands + `mod` open/panel declarative tree with live data + background ticker + async host requests + read-only pty snapshots + backend-served panel.html escape hatch + static universal verdict in picker/`--list-mods`/install review/`--check`/`mods[]` (no mod code runs, capped Compatible, reasons named) (#617/#620/#626/#673/#686/#770/#772) |
 | Gallery mods | herdr-app mods are the compat target; `convert-mod` audits porting | 39 bundled mods (38 runnable + converter fixture), each snapshotted in CI and labelled in `mods/README.md` for herdr-app support (yes = code-compatible, GUI unverified; no = rtui-only) |
 
 ## Headless protocol (refs #617/#620/#626)
@@ -313,7 +313,20 @@ the extension renders it in a sandboxed iframe and pushes
 snapshots in without rebuilding it on ticks; no declarative
 fallback = Partial (webview-only) label (refs #770;
 desktop VS Code GUI / Android WebView / herdr-app GUI
-UNVERIFIED). Unknown mod/command/button/input errors. The VS Code extension renders a
+UNVERIFIED). Every mod also carries a static universal
+verdict (refs #772): source scan only, no mod code runs,
+labelled static and capped at Compatible (never Full),
+reasons named — `uni:Compatible`/`uni:Partial`/`uni:—`
+in the TUI picker and `--list-mods`, verdict + reasons in
+the `--install-mod` review (before validation executes
+the candidate) and `--check`, `verdict
+{rtui,webview,universal,scope:"static",reasons}` in
+headless `mods[]`, and the VS Code Mods tree
+description/tooltip. panel.html without a declarative
+fallback caps webview/universal Partial; a broken
+manifest or missing entry is no verdict plus the error
+named; project mods verdict from the static read before
+trust, with trust shown first and still gating runs. Unknown mod/command/button/input errors. The VS Code extension renders a
 Mods view + panel webview; no mod logic lives in the client.
 Try `mods/example-panel`.
 Replies are `{"type":"ok","verb":...}` or a named

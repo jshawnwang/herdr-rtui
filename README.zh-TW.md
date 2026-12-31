@@ -139,7 +139,7 @@ issue URL，不必載入 mod），以及 39 個內建 mods（38 個可執行 + c
 小巧的 `example-button` / `example-toggle` /
 `example-progress` / `example-input` 開始），每個都在 CI 中 snapshot、在畫廊
 預覽，並在畫廊與 `mods/README.md` 標示 herdr-app 支援
-（yes = 程式碼相容、GUI 未驗證；partial = 只有 herdr-cm；no = rtui-only）。`causal-graph` mod 是 `causal-graph/v1` JSON 的唯讀因果 stepper，支援繪製的 flowchart panel（預設 terminal cells——不需 graphics protocol，SSH/Android/一般 terminal 都能跑；`cells|pixels` 切換 Rio/kitty 的 SVG pixels；兩種模式點 node 都選取對應 step；cells 模式可拖曳平移大型流程、wheel / Shift+wheel 捲動、雙擊空白處回到選取 node，step 清單上 wheel 只捲清單，refs #774）、generic flow/manifest JSON 匯入（decision = 菱形、monitor badge、inputs panel；試 `mods/causal-graph/example-flow.json`）、Mermaid flowchart 匯出（可複製文字）與從 workdir `.mmd` 檔案匯入子集（試試看：把
+（yes = 程式碼相容、GUI 未驗證；partial = 只有 herdr-cm；no = rtui-only）。`causal-graph` mod 是 `causal-graph/v1` JSON 的唯讀因果 stepper，支援繪製的 flowchart panel（預設 terminal cells——不需 graphics protocol，SSH/Android/一般 terminal 都能跑；cells 模式可拖曳平移大型流程、wheel / Shift+wheel 捲動、雙擊空白處回到選取 node，step 清單上 wheel 只捲清單，refs #774；`cells|pixels` 切換 Rio/kitty 的 SVG pixels；兩種模式點 node 都選取對應 step）、generic flow/manifest JSON 匯入（decision = 菱形、`kind: "end"` 終端方框、monitor badge、inputs panel、guide 文字；空 nodes manifest 可匯入，顯示 title/agent/guide/inputs 與誠實的 no-nodes 說明、無 graph，refs #773；試 `mods/causal-graph/example-flow.json` 與 `mods/causal-graph/example-flow-empty.json`）、Mermaid flowchart 匯出（可複製文字）與從 workdir `.mmd` 檔案匯入子集（試試看：把
 `mods/causal-graph/example.mmd` 複製成 terminal workdir 裡的
 `causal-graph.mmd`）。Mod 文字欄位是真的：
 `InputState`/`Input`（單行）與 `TextareaState`/`Textarea`
@@ -180,11 +180,11 @@ herdr-app 是我們的 upstream，相容是目標，所以共享的東西標示�
 | 輸入 | prefix + hotkeys、`layout.switch` | modal TYPE/COMMAND/HANDOVER、`?ask`/`@`、`/commands`、Smart Esc、Alt layers、每個 agent 自己的 `◆` 顏色 + `◎`/`◉` reach 指示 + `reach read/send` 動詞（#525/#526/#457/#592/#606）；repo 內的 upstream 文件沒有對應功能（GUI 未驗證） |
 | 版面 | layout presets + switch | tab = pin + flagged layout（#631）、space = machine + repo（worktree `↳` 分組）、partial/multi-stack layout-tree node + focused `prefix+c` + Stack all/Unstack 切換（#723）、space stack、bookmarks、分割跟著可見 pane 到它的分頁、點 active 分頁／Alt+編號還原其版面、離開釘選落在 pane 所屬分頁或 main、main anchor 不可移除／不可改名、mod 指定 close/select/pin 解析所屬分頁、layout tree + expanded panes + restore tree 依 layout/flagged 分頁保存（main 只在 session 內）＋重啟回到最後 active 分頁、關非 active tab 不移動位置、move/drag 不破壞 pin、space-stack 從 tab／Alt／prefix／menu／mod 路徑離開一致、branch 列即門（點按／`j`/`k`+Enter stack 該 worktree、`↳` 只摺疊）＋一般 idle pane 收合為 `◆`/`○`/`!` 摘要計數（單數不顯示數字、點計數原地展開、`sidebar_idle_panes: "show"` 還原每一列）（#768）、tab-bar `+N` overflow + ≡ 選單分頁列、分隔線滑鼠調整大小含 stack 旁、main／一般分頁自動清除可證明已死的 leaf + flagged／pin 分頁 slot 的 `?N unavailable · remove all`（#723/#497/#553/#556/#630/#639/#640/#641/#642/#643/#644/#645/#646/#300/#754） |
 | 滑鼠 | mod `.hover()`/`.cursor_pointer()` API（compat report） | 可點擊 chrome、X 風格 hover/halo/tooltip、host button 預設 hover/pressed/active、無括號 plain 可點擊文字（#301/#486/#571/#742） |
-| 圖形 | GPUI `paint_path`、asset `image()` | kitty pixels（pane/mod/paint）、inline SVG `<text>` 系統字型 + 點擊 regions、braille/glyph fallback（#456/#465/#567/#573）、`flowchart()` terminal-cell 方框/邊線（不需 graphics protocol，#690；拖曳/wheel 平移，#774） |
+| 圖形 | GPUI `paint_path`、asset `image()` | kitty pixels（pane/mod/paint）、inline SVG `<text>` 系統字型 + 點擊 regions、braille/glyph fallback（#456/#465/#567/#573）、`flowchart()` terminal-cell 方框/邊線（不需 graphics protocol，#690；拖曳/wheel 平移，#774）、causal-graph generic flow JSON 匯入含 `end` nodes 與空 nodes manifest（#625/#773） |
 | 分享 | hc machines；invite RPC 在指南中未驗證／未送出 | `hc-share://`/`hc-share-local://` pane invite，需要 fork hc；跨機器 spawn 留在該機器（#472/#483）；layout tab 分享 Viewer，dev build（#735） |
 | 診斷 | `herdr-app check` 會跑 mod `init()` | `--debug`/`--check`/`--snapshot`/`--list-mods`、DBG overlay、`--report-issue`、`--skill` |
 | Pinned/dir/project mods | repo 內的 upstream 文件沒有對應功能（GUI 未驗證） | pinned mods（最多 4 個、badge、隱藏時仍運行，#557）；dir mods 在 cd 進去時 badge（#576）；project mods 放在 `.herdr-mods/`、有 trust prompt、`"primary": true` 選 badge（#582/#598） |
-| Headless protocol | repo 內的 upstream 文件沒有對應功能（GUI 未驗證） | `--headless` protocol v1 給其他 frontend：0600 Unix socket、JSON-lines `hello`/`snapshot`（machines/spaces/panes）+ `focus`/`ask`/`send`/`handover`/`space`/`open-terminal` commands + universal mods `mods[]` badge/state/commands + `mod` open/panel declarative tree，含 live data + background ticker + async host requests + read-only pty snapshot + backend-served panel.html escape hatch（#617/#620/#626/#673/#686/#770） |
+| Headless protocol | repo 內的 upstream 文件沒有對應功能（GUI 未驗證） | `--headless` protocol v1 給其他 frontend：0600 Unix socket、JSON-lines `hello`/`snapshot`（machines/spaces/panes）+ `focus`/`ask`/`send`/`handover`/`space`/`open-terminal` commands + universal mods `mods[]` badge/state/commands + `mod` open/panel declarative tree，含 live data + background ticker + async host requests + read-only pty snapshot + backend-served panel.html escape hatch + static universal verdict（picker/`--list-mods`/install review/`--check`/`mods[]`；不執行 mod code、上限 Compatible、reasons 具名）（#617/#620/#626/#673/#686/#770/#772） |
 | Gallery mods | herdr-app mods 是相容目標；`convert-mod` 稽核移植 | 39 個內建 mods（38 個可跑 + converter fixture），每個都在 CI snapshot，並在 `mods/README.md` 標示 herdr-app 支援（yes = 程式碼相容、GUI 未驗證；no = rtui-only） |
 
 ## Headless protocol（refs #617/#620/#626）
@@ -283,7 +283,19 @@ html fallback 到 declarative tree 並具名拒絕原因），
 extension 在 sandboxed iframe 渲染並 push snapshot 進去、
 tick 不重建；沒有 declarative fallback = Partial
 (webview-only) label（refs #770；desktop VS Code GUI /
-Android WebView / herdr-app GUI UNVERIFIED）。未知
+Android WebView / herdr-app GUI UNVERIFIED）。每個 mod 也帶
+static universal verdict（refs #772）：只 scan source、
+不執行 mod code、labelled static、上限 Compatible
+（永遠不是 Full）、reasons 具名——TUI picker 與
+`--list-mods` 顯示 `uni:Compatible`/`uni:Partial`/`uni:—`，
+`--install-mod` review（validation 執行 candidate 之前）
+與 `--check` 顯示 verdict + reasons，headless `mods[]`
+帶 `verdict {rtui,webview,universal,scope:"static",reasons}`，
+VS Code Mods tree description/tooltip 也顯示。panel.html
+無 declarative fallback 時 webview/universal 上限
+Partial；manifest 壞掉或 entry 缺失 = 無 verdict + error
+具名；project mod 在 trust 之前以 static read 計算，
+trust 排前面且仍 gate 執行。未知
 mod/command/button/input 回 error。VS Code extension 以 Mods view + panel webview 呈現；
 client 裡沒有 mod 邏輯。試 `mods/example-panel`。回覆是 `{"type":"ok","verb":...}` 或指名的
 `{"type":"error",...}`；未知欄位會被忽略，未知 verb 回
