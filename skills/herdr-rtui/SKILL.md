@@ -158,13 +158,13 @@ Mods (host) (guide: Mod discovery; Mods)
 - Typed host APIs: `herdr.hc`, `herdr.worktree`, `herdr.exec`,
   `herdr.llmComplete`, `herdr.bundle`, overlay windows, canvas(),
   Input/Textarea, files/git read-only, changelog(), notify().
-- Gallery mods (39; `mods/README.md` is the index): `herdr`,
+- Gallery mods (40; `mods/README.md` is the index): `herdr`,
   `example`, `braille-clock`, `paint-clock`, `gameboy`,
   `example-canvas`, `example-paint`, `herdr-cm`, `example-agents`,
   `example-monitor`, `example-help`, `example-theme`,
   `example-layout`, `example-flowchart`, `example-counter`,
   `example-button`, `example-input`, `example-toggle`,
-  `example-badge`, `example-panel`, `example-progress`, `example-async`,
+  `example-badge`, `example-panel`, `example-plan`, `example-progress`, `example-async`,
   `example-imports`, `example-compat`, `example-stdlib`,
   `example-json`, `example-convert`, `legacy-hotkeys`,
   `layout-herdr`, `layout-terminals`, `layout-code`,
@@ -256,7 +256,7 @@ says otherwise — `docs/compat-test-report.md`, user guide):
 | Graphics | GPUI `paint_path`, asset `image()` | kitty pixels (pane/mod/paint), inline SVG `<text>` system font + click regions, braille/glyph fallback, `flowchart()` terminal-cell boxes/edges (no graphics protocol, #690; drag/wheel pan, #774), causal-graph generic flow JSON import incl. `end` nodes + empty-nodes manifest (#625/#773), steps chips/strip + producer-marked current step (#778) |
 | Sharing | hc machines; invite RPC unverified/unsent in guide | `hc-share://`/`hc-share-local://` pane invite, needs fork hc; cross-machine spawn stays on that machine; layout tab sharing Viewer, dev builds (#735): `--tab-share-daemon`, `--join-tab-file … --watch` |
 | Diagnostics | `herdr-app check` runs mod `init()` | `--debug`/`--check`/`--snapshot`/`--list-mods`, DBG overlay, `--report-issue`, `--skill` (this text) |
-| Headless protocol | no equivalent in in-repo upstream docs (GUI UNVERIFIED) | `--headless` protocol v1 (#617/#620/#626/#673): 0600 Unix socket, JSON-lines `hello`/`snapshot` (machines/spaces/panes/mods, agent reach when hc reports it, per-frontend focus/space, one-writer `handover`) + `focus`/`ask`/`send`/`handover`/`space`/`open-terminal`/`mod` commands + events; unknown verb errors, never demo data, Windows/remote UNVERIFIED; internal web dashboard (ours, #782): daemon brain + browser face 127.0.0.1:47890 + token, Needs-you/Now/Spaces/Reports/System, publish-card/report/html + declared approve/choose callback, `"web": false` opts out; space pages (ours, #784): local space working-dir `pages/` at `/localhost/<slug>/` (slug from label, collisions `-2`/`-3`), dashboard Static pages grouped by space with clickable rows, token + jail, no auto-create, `static_dir` unchanged; agent detail (ours, #786): Needs-you/Now rows link to `/localhost/agent/<slug>/` (slug = agent kind/label + pane address), status/space/machine/age/blocked reason, cards/reports matched by declared `pane`, pages link, handover, focus/ack + declared approve/choose only, unknown honest; per-space config (ours, #787 slice 1): `<space>/.herdr/config.json` safe keys only (`color`, `web.pages`, `web.pages_dir` inside space, `stack_default`, pinned installed mods) over `settings.json`, nearest ancestor stopping at `$HOME`, created only on first web save, dashboard Config Space tab (source badge + Reset per row, unknown keys preserved), unknown/powerful keys named-warning ignored (dashboard + `--check`), no env/command/code runs from it; Global tab slice 2, pinned TUI dock apply remainder |
+| Headless protocol | no equivalent in in-repo upstream docs (GUI UNVERIFIED) | `--headless` protocol v1 (#617/#620/#626/#673): 0600 Unix socket, JSON-lines `hello`/`snapshot` (machines/spaces/panes/mods, agent reach when hc reports it, per-frontend focus/space, one-writer `handover`) + `focus`/`ask`/`send`/`handover`/`space`/`open-terminal`/`mod` commands + events; unknown verb errors, never demo data, Windows/remote UNVERIFIED; internal web dashboard (ours, #782): daemon brain + browser face 127.0.0.1:47890 + token, Needs-you/Now/Spaces/Reports/System, publish-card/report/html + declared approve/choose callback, `"web": false` opts out; space pages (ours, #784): local space working-dir `pages/` at `/localhost/<slug>/` (slug from label, collisions `-2`/`-3`), dashboard Static pages grouped by space with clickable rows, token + jail, no auto-create, `static_dir` unchanged; agent detail (ours, #786): Needs-you/Now rows link to `/localhost/agent/<slug>/` (slug = agent kind/label + pane address), status/space/machine/age/blocked reason, cards/reports matched by declared `pane`, pages link, handover, focus/ack + declared approve/choose only, unknown honest; Plan page (ours, #794): mods publish plan items via `herdr.webPublish`/`webWaitAction`/`webAckAction` (or `publish-plan` CLI), brain renders `/plan` columns Needs you/Doing/Next/Blocked/Unsorted + space/provider filters, dashboard Needs-you + TUI strip count, declared open/refresh/approve/decline/choose one-click ack, replace-by-source, ttl stale named |
 
 ## Core facts
 
@@ -298,6 +298,7 @@ herdr-rtui --install-mod <path|name> [--force] [--dry-run]
 herdr-rtui --run-mod <path> -- <args> # headless mod CLI entry
 herdr-rtui --headless [--headless-socket <path>] # protocol server
 herdr-rtui publish-card [file|-] [--wait]  # dashboard card (refs #782)
+herdr-rtui publish-plan [file|-] [--ttl <s>]  # plan items -> /plan (refs #794)
 herdr-rtui publish-report <file> --id <id> --title <t>
 herdr-rtui publish-html <file> --id <id> --title <t>
 herdr-rtui wait-action <card-id>           # declared action + ack
@@ -467,7 +468,7 @@ export default v_flex([text(source()), table([["terminal","detail"],
   64 KiB read/diff caps. Compat `readTextFile(path)` resolves
   through the same guard; `watchFolder` unsupported. Viewer:
   `mods/files-diff/mod.js` (click select, `prefix+d` toggle).
-- Examples: `mods/README.md` indexes 39 mods (38 runnable + converter
+- Examples: `mods/README.md` indexes 40 mods (39 runnable + converter
   fixture), each labelled herdr-app yes* (gpui style,
   code-compatible, GUI unverified), partial (herdr-cm
   only: live/source imports + relative ./lib unverified
