@@ -2823,11 +2823,28 @@ pub(crate) fn run_tui(mut args: Args) -> Result<(), String> {
                         worktree_root(&args.cfg),
                         llm_config_path(),
                         hc_binary.clone(),
+                        web_link.as_ref().map(|_| {
+                            crate::host::WebJobContext {
+                                target: web_target.clone(),
+                                version: crate::VERSION.to_string(),
+                                source: format!(
+                                    "mod:{}",
+                                    mod_short_name(&watcher.path)
+                                ),
+                            }
+                        }),
                     ) {
                         rejected.push(done);
                     }
                 }
                 for (overlay_id, generation, req) in overlay_requests {
+                    let web_ctx = web_link.as_ref().map(|_| {
+                        crate::host::WebJobContext {
+                            target: web_target.clone(),
+                            version: crate::VERSION.to_string(),
+                            source: format!("mod:overlay-{overlay_id}"),
+                        }
+                    });
                     if let Err(done) = host_requests.submit(
                         RequestTarget::Overlay {
                             id: overlay_id,
@@ -2840,6 +2857,7 @@ pub(crate) fn run_tui(mut args: Args) -> Result<(), String> {
                         worktree_root(&args.cfg),
                         llm_config_path(),
                         hc_binary.clone(),
+                        web_ctx,
                     ) {
                         rejected.push(done);
                     }
@@ -3023,6 +3041,12 @@ pub(crate) fn run_tui(mut args: Args) -> Result<(), String> {
                                 .and_then(|v| v.as_str())
                                 .map(str::to_string);
                             frame_dirty = true;
+                        }
+                        crate::web::TuiEvent::PlanNeedsYou { count } => {
+                            if app.plan_needs_you != count {
+                                app.plan_needs_you = count;
+                                frame_dirty = true;
+                            }
                         }
                         crate::web::TuiEvent::Notice(msg) => {
                             if app.web_url.is_none() {

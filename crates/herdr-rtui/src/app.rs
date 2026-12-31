@@ -463,6 +463,9 @@ pub(crate) struct App {
     pub(crate) web_url: Option<String>,
     pub(crate) web_link: Option<String>,
     pub(crate) web_error: Option<String>,
+    /// Plan needs-you count from the daemon brain
+    /// (refs #794); 0 = no strip row.
+    pub(crate) plan_needs_you: usize,
     /// #163 flags: prefix one-shot pending, and locked
     /// (only Ctrl+g intercepted; every other key incl. the
     /// prefix is reserved for the program until raw attach).
@@ -712,6 +715,7 @@ impl Default for App {
             web_url: None,
             web_link: None,
             web_error: None,
+            plan_needs_you: 0,
             prefix_pending: false,
             prefix_since: None,
             zoom: None,
@@ -2724,23 +2728,8 @@ impl App {
     pub(crate) fn new_tab(&mut self, name: &str, snap: &hc::Snapshot) {
         exit_space_stack(self, snap);
         self.save_tab(snap);
-        // Per-space `stack_default` (refs #787): a new tab
-        // created while focused in a local space takes
-        // that space's `.herdr/config.json` override;
-        // restored/persisted tabs keep their saved flag
-        // and the global setting remains the fallback.
-        let stack_default = snap
-            .terminals
-            .get(self.selected)
-            .map(|t| terminal_space_id(snap, t))
-            .filter(|id| id.machine == "local")
-            .and_then(|id| id.dir)
-            .and_then(|dir| {
-                crate::space_config::stack_default_for_dir(&dir)
-            })
-            .unwrap_or(self.stack_default);
         let mut tab = TabState::new(name);
-        tab.stack = stack_default;
+        tab.stack = self.stack_default;
         self.tabs.push(tab);
         // A fresh tab starts with no drafts (#104); the previous tab's
         // drafts were stashed by `save_tab` above.
@@ -2750,7 +2739,7 @@ impl App {
         self.input.clear();
         self.input_cursor = 0;
         self.split = None;
-        self.stack = stack_default;
+        self.stack = self.stack_default;
         self.stack_restore = None;
         self.focus_pane = FocusPane::Pane;
         self.reorder_tabs();

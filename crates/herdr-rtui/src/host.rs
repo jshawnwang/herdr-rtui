@@ -525,6 +525,18 @@ pub(crate) struct HostRequestJob {
     /// True for `--check` jobs: upstream check loads the
     /// mod for real, `hc(args)` included.
     pub(crate) checking: bool,
+    /// Web publish bridge context (refs #794): daemon
+    /// target + version + brain-stamped source
+    /// (`mod:<name>`, host-derived, never mod-supplied).
+    /// None = web ops reject by name.
+    pub(crate) web: Option<WebJobContext>,
+}
+
+#[derive(Clone)]
+pub(crate) struct WebJobContext {
+    pub(crate) target: crate::web::DaemonTarget,
+    pub(crate) version: String,
+    pub(crate) source: String,
 }
 
 /// Worktree root for `herdr.worktree`: settings
@@ -633,6 +645,7 @@ impl HostRequestDispatcher {
         worktree_root: PathBuf,
         llm_config_path: PathBuf,
         hc_binary: Option<PathBuf>,
+        web: Option<WebJobContext>,
     ) -> Result<(), HostRequestDone> {
         if self.outstanding >= HOST_REQUEST_MAX_OUTSTANDING {
             return Err(HostRequestDone {
@@ -654,6 +667,7 @@ impl HostRequestDispatcher {
             llm_config_path,
             hc_binary,
             checking: false,
+            web,
         };
         let id = job.request.id;
         match self.job_tx.send(job) {
@@ -962,6 +976,77 @@ pub(crate) fn execute_host_request(job: &HostRequestJob) -> Result<String, Strin
         let result =
             ratatui_shell::bundle::execute(&job.request.params, &ctx)?;
         return Ok(result.to_string());
+    }
+    if matches!(
+        job.request.op.as_str(),
+        "webPublish" | "webWaitAction" | "webAckAction"
+    ) {
+        // Mod -> web bridge (refs #794): forward to the
+        // daemon brain over the owner-only headless
+        // socket; source is host-stamped from the mod
+        // identity. wait-action blocks this worker until
+        // a click / expiry / timeout (capped), the same
+        // contract as the publish-card CLI --wait.
+        if !job.live {
+            return Err(format!(
+                "herdr.{} is not available in demo (no live hc)",
+                job.request.op
+            ));
+        }
+        let web = job.web.as_ref().ok_or_else(|| {
+            format!(
+                "herdr.{}: no daemon brain context (web disabled?)",
+                job.request.op
+            )
+        })?;
+        crate::web::ensure_daemon(&web.target, &web.version)?;
+        let params: serde_json::Value =
+            serde_json::from_str(&job.request.params).map_err(|e| {
+                format!("herdr.{}: bad params: {e}", job.request.op)
+            })?;
+        let req = match job.request.op.as_str() {
+            "webPublish" => serde_json::json!({
+                "id": 1, "type": "publish-plan",
+                "items": params.get("items").cloned().unwrap_or_default(),
+                "ttl_secs": params.get("ttl_secs").cloned().unwrap_or_default(),
+                "note": params.get("note").cloned().unwrap_or_default(),
+            }),
+            "webWaitAction" => serde_json::json!({
+                "id": 1, "type": "wait-action",
+                "card": params.get("card").cloned().unwrap_or_default(),
+                "timeout_ms": params.get("timeout_ms")
+                    .and_then(|v| v.as_u64()).unwrap_or(120_000).min(600_000),
+            }),
+            _ => serde_json::json!({
+                "id": 1, "type": "ack-action",
+                "card": params.get("card").cloned().unwrap_or_default(),
+            }),
+        };
+        let wait_secs = if job.request.op == "webWaitAction" {
+            params
+                .get("timeout_ms")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(120_000)
+                .min(600_000)
+                / 1000
+                + 10
+        } else {
+            10
+        };
+        let reply = crate::web::daemon_request_timeout(
+            &web.target,
+            &web.source,
+            req,
+            wait_secs,
+        )?;
+        if reply.get("type").and_then(|v| v.as_str()) == Some("error") {
+            return Err(reply
+                .get("error")
+                .and_then(|v| v.as_str())
+                .unwrap_or("daemon error")
+                .to_string());
+        }
+        return cap_host_result(&job.request.op, &reply);
     }
     if job.request.op != "hc" {
         return Err(format!(

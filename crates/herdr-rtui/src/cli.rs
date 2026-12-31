@@ -87,6 +87,11 @@ USAGE:
                                     blocks for a declared
                                     approve/decline/choose
                                     action, then acks it
+  herdr-rtui publish-plan [file|-] [--ttl <s>]
+                                    publish plan items (JSON
+                                    {items:[...]} or bare
+                                    array) to the web Plan
+                                    page /plan (refs #794)
   herdr-rtui publish-report <file|-> [--id <id>] [--title <t>] [--pane <pane>]
                                     publish a markdown report
                                     (<=256KiB, sandboxed)
@@ -1138,6 +1143,7 @@ pub(crate) fn run_mod_cmd(args: &Args, path: &std::path::Path) -> Result<(), Str
                     llm_config_path: llm_config_path(),
                     hc_binary: None,
                     checking: false,
+                    web: None,
                 })
             } else {
                 Err(format!(
@@ -1483,6 +1489,7 @@ pub(crate) fn drain_check_hc(
                     llm_config_path: llm_config_path(),
                     hc_binary: hc_binary.clone(),
                     checking: true,
+                    web: None,
                 })
             } else {
                 Err(format!(
@@ -1530,14 +1537,6 @@ pub(crate) fn check(args: &Args) -> Result<(), String> {
     // project code runs here.
     if let Ok(cwd) = std::env::current_dir() {
         out.push_str(&args.cfg.project_mods_report(&cwd));
-        // Per-space config (refs #787): discovered file,
-        // safe keys set there, named warnings for ignored
-        // keys — same honesty as the dashboard.
-        let installed: Vec<String> =
-            args.cfg.mods.iter().map(|m| m.name.clone()).collect();
-        out.push_str(&crate::space_config::report_for_dir(
-            &cwd, &installed,
-        ));
     }
     let (hotkeys, notes) = args.cfg.resolve_mod_hotkeys(&watcher.hotkeys);
     out.push_str(&args.cfg.effective_key_table(&hotkeys, &notes));

@@ -762,6 +762,18 @@ pub(crate) fn strip_lines_mod(
     if let Some(text) = needs_you_strip_mod(snap, cfg, mod_bindings) {
         out.push((text, true));
     }
+    // Plan needs-you subset (refs #794): count only in
+    // the TUI, board detail on the web Plan page.
+    if app.plan_needs_you > 0 {
+        out.push((
+            format!(
+                "! plan: {} need{} you \u{2014} web dashboard \u{2192} plan",
+                app.plan_needs_you,
+                if app.plan_needs_you == 1 { "s" } else { "" }
+            ),
+            true,
+        ));
+    }
     if let Some(text) = next_action_line(snap, app, cfg) {
         out.push((text, false));
     }

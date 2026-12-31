@@ -5076,6 +5076,7 @@
             llm_config_path: PathBuf::new(),
             hc_binary: None,
             checking: false,
+            web: None,
         };
         assert!(execute_host_request(&job)
             .unwrap_err()
@@ -5095,6 +5096,7 @@
             llm_config_path: PathBuf::new(),
             hc_binary: None,
             checking: false,
+            web: None,
         };
         assert!(execute_host_request(&wt_job)
             .unwrap_err()
@@ -5240,6 +5242,7 @@
                 None,
                 PathBuf::new(),
                 PathBuf::new(),
+                None,
                 None,
             )
             .map_err(|_| "submit rejected")

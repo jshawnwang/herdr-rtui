@@ -9,18 +9,17 @@
 //! and the web layer never talks to hc directly.
 //! Std-only HTTP/WebSocket: no new dependency, idle is a
 //! blocking accept + condvar waits, never a poll loop.
+//! Plan page (refs #794): mods publish plan items
+//! (kind "plan-item" cards with a column) through the
+//! generic mod -> web bridge; the brain renders them
+//! grouped by column at `/plan`, tracker-agnostic.
 //! Space pages (refs #784): a local space's working-dir
 //! `pages/` serves at `/localhost/<slug>/`, read-only
-//! discovery, never auto-created. Per-space config
-//! (refs #787 slice 1): the Config section edits each
-//! space's `.herdr/config.json` safe keys (color,
-//! web.pages/pages_dir, stack_default, pinned installed
-//! mods); the daemon validates, writes the file and
-//! applies live — files stay the source of truth.
+//! discovery, never auto-created.
 //!
 //! Principle: Honesty (primary), Agent communication (secondary), UI (secondary).
 //! Class: just-us.
-//! Boundary: loopback + token only, never LAN/public in v1; declared actions only, no generic exec, space-config safe keys only (no env/command/code from .herdr/config.json), no terminal-in-browser.
+//! Boundary: loopback + token only, never LAN/public in v1; declared actions only, no generic exec, no config forms, no terminal-in-browser.
 //! Stock upstream: no equivalent in in-repo upstream docs (herdr-app GUI UNVERIFIED); `"web": false` opts out entirely.
 
 use serde_json::{json, Value};
@@ -131,35 +130,6 @@ fn constant_time_eq(a: &str, b: &str) -> bool {
     diff == 0
 }
 
-/// Global config defaults under per-space overrides
-/// (refs #787): settings.json values + their source
-/// (`settings.json` | `default`) for the Config editor
-/// badges, plus installed mod names pinned_mods may
-/// name. Wired by the daemon from its config; tests and
-/// a config-less daemon keep plain defaults.
-#[derive(Clone)]
-pub struct SpaceDefaults {
-    pub stack_default: bool,
-    pub stack_source: String,
-    pub space_colors: std::collections::BTreeMap<String, String>,
-    pub pinned_mods: Vec<String>,
-    pub pinned_source: String,
-    pub installed_mods: Vec<String>,
-}
-
-impl Default for SpaceDefaults {
-    fn default() -> Self {
-        SpaceDefaults {
-            stack_default: true,
-            stack_source: "default".into(),
-            space_colors: std::collections::BTreeMap::new(),
-            pinned_mods: Vec::new(),
-            pinned_source: "default".into(),
-            installed_mods: Vec::new(),
-        }
-    }
-}
-
 /// Shared dashboard brain state, owned by the headless
 /// daemon. The refresh loop feeds it the headless
 /// snapshot; web handlers and headless verbs read/write
@@ -207,22 +177,12 @@ struct Inner {
     /// "since the daemon first saw this status", never
     /// a guessed agent start time.
     pane_status_since: HashMap<String, (String, u64)>,
-    /// Global defaults under per-space config (#787).
-    space_defaults: SpaceDefaults,
-    /// Per-space config read cache (refs #787): space
-    /// dir -> (config path, mtime, len, parsed). An
-    /// external edit changes mtime/len and applies on
-    /// the next enrichment; idle stays stat-only.
-    space_config_cache: HashMap<
-        String,
-        (
-            PathBuf,
-            Option<std::time::SystemTime>,
-            u64,
-            crate::space_config::SpaceConfig,
-        ),
-    >,
     cards: Vec<Card>,
+    /// Plan publish sources (refs #794): source ->
+    /// {published_at, count, note}. Brain-stamped on
+    /// every batch publish; stale is derived from the
+    /// items' expiry, never guessed.
+    plan_sources: HashMap<String, Value>,
     reports: Vec<Report>,
     html_pages: Vec<HtmlPage>,
     next_seq: u64,
@@ -242,6 +202,14 @@ struct Card {
     /// Optional pane this card belongs to (refs #786
     /// agent detail matching); declared by publisher.
     pane: Option<String>,
+    /// "card" or "plan-item" (refs #794).
+    kind: String,
+    /// Plan column: needs-you|doing|next|blocked|unsorted.
+    column: Option<String>,
+    space: Option<String>,
+    provider: Option<String>,
+    url: Option<String>,
+    labels: Vec<String>,
     seq: u64,
     /// none|pending|delivered|acked|failed
     action_state: String,
@@ -342,9 +310,9 @@ fn validate_actions(raw: Option<&Value>) -> Result<Vec<Value>, String> {
     }
     let mut out = Vec::new();
     for row in rows {
-        // Accept "approve" shorthand or {kind,label,pane,options}.
-        let (kind, label, pane, options) = match row {
-            Value::String(kind) => (kind.clone(), None, None, None),
+        // Accept "approve" shorthand or {kind,label,pane,options,url}.
+        let (kind, label, pane, options, url) = match row {
+            Value::String(kind) => (kind.clone(), None, None, None, None),
             Value::Object(_) => (
                 row.get("kind")
                     .and_then(Value::as_str)
@@ -353,20 +321,30 @@ fn validate_actions(raw: Option<&Value>) -> Result<Vec<Value>, String> {
                 row.get("label").and_then(Value::as_str).map(str::to_string),
                 row.get("pane").and_then(Value::as_str).map(str::to_string),
                 row.get("options").cloned(),
+                row.get("url").and_then(Value::as_str).map(str::to_string),
             ),
             _ => return Err("card: action must be a string or object".into()),
         };
         if !matches!(
             kind.as_str(),
-            "focus" | "ack" | "approve" | "decline" | "choose"
+            "focus" | "ack" | "approve" | "decline" | "choose" | "open" | "refresh"
         ) {
             return Err(format!(
-                "card: action {kind} invalid (focus|ack|approve|decline|choose)"
+                "card: action {kind} invalid (focus|ack|approve|decline|choose|open|refresh)"
             ));
         }
         if kind == "focus" && pane.as_deref().unwrap_or("").is_empty() {
             return Err("card: focus action needs a pane".into());
         }
+        // open is a plain link the brain renders, never a
+        // callback: http/https only, no userinfo, capped.
+        let url = if kind == "open" {
+            let url = url.ok_or("card: open action needs a url")?;
+            valid_plan_url(&url)?;
+            Some(url)
+        } else {
+            None
+        };
         let options = if kind == "choose" {
             let opts = options
                 .as_ref()
@@ -394,9 +372,46 @@ fn validate_actions(raw: Option<&Value>) -> Result<Vec<Value>, String> {
                 .unwrap_or_else(|| kind.clone()),
             "pane": pane,
             "options": options,
+            "url": url,
         }));
     }
     Ok(out)
+}
+
+/// Plan item / open-action URL (refs #794): http or
+/// https, a real host, no userinfo, no whitespace or
+/// control chars, capped. Self-hosted trackers may be
+/// plain http on a private network; the link is only
+/// ever rendered for the token-holding local user.
+fn valid_plan_url(url: &str) -> Result<(), String> {
+    let rest = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))
+        .ok_or("plan: url must start http:// or https://")?;
+    if url.len() > 2048
+        || url.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return Err("plan: url over 2048 chars or has whitespace/control".into());
+    }
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty() || authority.contains('@') {
+        return Err("plan: url needs a host and no userinfo".into());
+    }
+    Ok(())
+}
+
+fn valid_short(raw: Option<&Value>, what: &str, cap: usize) -> Result<Option<String>, String> {
+    match raw {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => {
+            let text = v
+                .as_str()
+                .map(str::trim)
+                .filter(|t| !t.is_empty() && t.chars().count() <= cap)
+                .ok_or_else(|| format!("plan: {what} must be 1..{cap} chars"))?;
+            Ok(Some(text.to_string()))
+        }
+    }
 }
 
 fn card_value(card: &Card, now: u64) -> Value {
@@ -423,6 +438,12 @@ fn card_value(card: &Card, now: u64) -> Value {
         "action": card.action,
         "acked_by": card.acked_by,
         "pane": card.pane,
+        "kind": card.kind,
+        "column": card.column,
+        "space": card.space,
+        "provider": card.provider,
+        "url": card.url,
+        "labels": card.labels,
     })
 }
 
@@ -467,9 +488,8 @@ impl Brain {
                 core_acks: HashMap::new(),
                 static_pages_cache: None,
                 pane_status_since: HashMap::new(),
-                space_defaults: SpaceDefaults::default(),
-                space_config_cache: HashMap::new(),
                 cards: Vec::new(),
+                plan_sources: HashMap::new(),
                 reports: Vec::new(),
                 html_pages: Vec::new(),
                 next_seq: 0,
@@ -778,91 +798,6 @@ impl Brain {
         Ok(json!({"ok": true, "pane": pane, "acked": true}))
     }
 
-    /// Wire global config defaults under per-space
-    /// overrides (refs #787); called by the daemon once
-    /// at startup from its loaded config.
-    pub fn set_space_defaults(&self, defaults: SpaceDefaults) {
-        let mut inner = self.inner.lock().unwrap();
-        inner.space_defaults = defaults;
-        inner.space_config_cache.clear();
-        inner.static_pages_cache = None;
-        inner.serial += 1;
-    }
-
-    /// Web Config Space-tab write (refs #787 slice 1):
-    /// resolve the space from the current snapshot (never
-    /// a client-supplied path), validate + write its
-    /// `.herdr/config.json` safe key (`value: None` =
-    /// Reset), clear caches so it applies live, and
-    /// return the updated editor entry.
-    pub fn space_config_write(
-        &self,
-        space_id: &str,
-        key: &str,
-        value: Option<&Value>,
-    ) -> Result<Value, String> {
-        let (dir, installed) = {
-            let inner = self.inner.lock().unwrap();
-            let space = inner
-                .snapshot
-                .get("spaces")
-                .and_then(Value::as_array)
-                .and_then(|spaces| {
-                    spaces.iter().find(|sp| {
-                        sp.get("id").and_then(Value::as_str)
-                            == Some(space_id)
-                    })
-                })
-                .ok_or_else(|| {
-                    format!("space config: unknown space {space_id}")
-                })?;
-            if space.get("machine").and_then(Value::as_str)
-                != Some("local")
-            {
-                return Err(
-                    "space config: remote spaces have no local .herdr/config.json here"
-                        .into(),
-                );
-            }
-            let dir = space
-                .get("dir")
-                .and_then(Value::as_str)
-                .filter(|d| !d.is_empty())
-                .ok_or_else(|| {
-                    "space config: space has no working dir".to_string()
-                })?
-                .to_string();
-            (dir, inner.space_defaults.installed_mods.clone())
-        };
-        let path = crate::space_config::write_key(
-            Path::new(&dir),
-            key,
-            value,
-            &installed,
-        )?;
-        let entry = {
-            let mut inner = self.inner.lock().unwrap();
-            inner.space_config_cache.remove(&dir);
-            inner.static_pages_cache = None;
-            inner.serial += 1;
-            space_configs_locked(&mut inner)
-                .into_iter()
-                .find(|e| {
-                    e.get("id").and_then(Value::as_str) == Some(space_id)
-                })
-                .unwrap_or(Value::Null)
-        };
-        self.changed.notify_all();
-        self.broadcast(json!({
-            "type": "event", "event": "snapshot.invalidated",
-        }));
-        Ok(json!({
-            "ok": true,
-            "path": path.display().to_string(),
-            "space_config": entry,
-        }))
-    }
-
     /// Publish/update a declarative card (refs #782).
     /// Stable id updates in place (stable row order);
     /// source/time are brain-stamped, never publisher-
@@ -901,7 +836,7 @@ impl Brain {
         let has_callback = actions.iter().any(|a| {
             matches!(
                 a.get("kind").and_then(Value::as_str),
-                Some("approve" | "decline" | "choose")
+                Some("approve" | "decline" | "choose" | "refresh")
             )
         });
         let value = {
@@ -942,6 +877,12 @@ impl Brain {
                     updated_at: now,
                     expires_at,
                     pane,
+                    kind: "card".into(),
+                    column: None,
+                    space: None,
+                    provider: None,
+                    url: None,
+                    labels: Vec::new(),
                     seq,
                     action_state: if has_callback {
                         "pending"
@@ -957,6 +898,255 @@ impl Brain {
         };
         self.bump();
         Ok(json!({"ok": true, "card": value}))
+    }
+
+    /// Publish a batch of plan items (refs #794): the
+    /// generic mod -> web bridge. Replace-by-source:
+    /// items from this source that are absent from the
+    /// batch are removed (a closed issue leaves the
+    /// board), present ids update in place keeping
+    /// their stable order, new ids append. Validation
+    /// is all-or-nothing. Source/time brain-stamped;
+    /// column meaning is the publisher's, core stays
+    /// tracker-agnostic. A delivered-but-unacked action
+    /// survives republish (a polling mod must not erase
+    /// a click); an acked action resets for the next
+    /// cycle (e.g. refresh).
+    pub fn publish_plan_items(
+        &self,
+        req: &Value,
+        source: &str,
+    ) -> Result<Value, String> {
+        let items = req
+            .get("items")
+            .and_then(Value::as_array)
+            .ok_or("plan: items array required")?;
+        if items.len() > 200 {
+            return Err(format!(
+                "plan: {} items over 200/source cap",
+                items.len()
+            ));
+        }
+        let expires_at = ttl_expiry(req.get("ttl_secs"))?;
+        let note = valid_short(req.get("note"), "note", 200)?;
+        struct Parsed {
+            id: String,
+            title: String,
+            column: String,
+            space: Option<String>,
+            provider: Option<String>,
+            url: Option<String>,
+            labels: Vec<String>,
+            body: String,
+            actions: Vec<Value>,
+            pane: Option<String>,
+        }
+        let mut parsed: Vec<Parsed> = Vec::new();
+        for item in items {
+            let id = valid_id(item.get("id").and_then(Value::as_str), "plan")?;
+            if parsed.iter().any(|x: &Parsed| x.id == id) {
+                return Err(format!("plan: duplicate id {id} in batch"));
+            }
+            let title = item
+                .get("title")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|t| !t.is_empty() && t.chars().count() <= 240)
+                .ok_or("plan: title required, up to 240 chars")?
+                .to_string();
+            let column = item
+                .get("column")
+                .and_then(Value::as_str)
+                .unwrap_or("unsorted");
+            if !matches!(
+                column,
+                "needs-you" | "doing" | "next" | "blocked" | "unsorted"
+            ) {
+                return Err(format!(
+                    "plan: column {column} invalid (needs-you|doing|next|blocked|unsorted)"
+                ));
+            }
+            let url = valid_short(item.get("url"), "url", 2048)?;
+            if let Some(url) = &url {
+                valid_plan_url(url)?;
+            }
+            let labels = match item.get("labels") {
+                None | Some(Value::Null) => Vec::new(),
+                Some(v) => {
+                    let rows = v.as_array().ok_or("plan: labels must be an array")?;
+                    if rows.len() > 16 {
+                        return Err("plan: at most 16 labels".into());
+                    }
+                    let mut out = Vec::new();
+                    for row in rows {
+                        let label = row
+                            .as_str()
+                            .map(str::trim)
+                            .filter(|t| !t.is_empty() && t.chars().count() <= 64)
+                            .ok_or("plan: label must be 1..64 chars")?;
+                        out.push(label.to_string());
+                    }
+                    out
+                }
+            };
+            let body = item.get("body").and_then(Value::as_str).unwrap_or("");
+            if body.len() > 4 * 1024 {
+                return Err("plan: body over 4KiB cap".into());
+            }
+            parsed.push(Parsed {
+                id,
+                title,
+                column: column.to_string(),
+                space: valid_short(item.get("space"), "space", 128)?,
+                provider: valid_short(item.get("provider"), "provider", 64)?,
+                url,
+                labels,
+                body: body.to_string(),
+                actions: validate_actions(item.get("actions"))?,
+                pane: valid_pane_ref(item.get("pane"))?,
+            });
+        }
+        let now = now_unix_secs();
+        let (count, needs_you) = {
+            let mut inner = self.inner.lock().unwrap();
+            // Id collisions with other sources / plain
+            // cards are named, never silently taken over.
+            for item in &parsed {
+                if let Some(existing) =
+                    inner.cards.iter().find(|c| c.id == item.id)
+                {
+                    if existing.kind != "plan-item" || existing.source != source {
+                        return Err(format!(
+                            "plan: id {} already owned by {} ({})",
+                            item.id, existing.source, existing.kind
+                        ));
+                    }
+                }
+            }
+            let plan_total = inner
+                .cards
+                .iter()
+                .filter(|c| c.kind == "plan-item" && c.source != source)
+                .count()
+                + parsed.len();
+            if plan_total > 500 {
+                return Err("plan: 500 plan items/session cap reached".into());
+            }
+            // Remove this source's items absent from batch.
+            let keep: std::collections::HashSet<&str> =
+                parsed.iter().map(|x| x.id.as_str()).collect();
+            inner.cards.retain(|c| {
+                !(c.kind == "plan-item"
+                    && c.source == source
+                    && !keep.contains(c.id.as_str()))
+            });
+            for item in parsed {
+                let has_callback = item.actions.iter().any(|a| {
+                    matches!(
+                        a.get("kind").and_then(Value::as_str),
+                        Some("approve" | "decline" | "choose" | "refresh")
+                    )
+                });
+                if let Some(existing) =
+                    inner.cards.iter_mut().find(|c| c.id == item.id)
+                {
+                    existing.title = item.title;
+                    existing.status = if item.column == "needs-you" {
+                        "needs-you".into()
+                    } else if item.column == "doing" {
+                        "working".into()
+                    } else {
+                        "info".into()
+                    };
+                    existing.body = item.body;
+                    existing.actions = item.actions;
+                    existing.updated_at = now;
+                    existing.expires_at = expires_at;
+                    existing.pane = item.pane;
+                    existing.column = Some(item.column);
+                    existing.space = item.space;
+                    existing.provider = item.provider;
+                    existing.url = item.url;
+                    existing.labels = item.labels;
+                    if existing.action_state != "delivered" {
+                        existing.action_state =
+                            if has_callback { "pending" } else { "none" }.into();
+                        existing.action = None;
+                        existing.acked_by = None;
+                    }
+                } else {
+                    inner.next_seq += 1;
+                    let seq = inner.next_seq;
+                    inner.cards.push(Card {
+                        id: item.id,
+                        title: item.title,
+                        status: if item.column == "needs-you" {
+                            "needs-you".into()
+                        } else if item.column == "doing" {
+                            "working".into()
+                        } else {
+                            "info".into()
+                        },
+                        body: item.body,
+                        actions: item.actions,
+                        source: source.to_string(),
+                        published_at: now,
+                        updated_at: now,
+                        expires_at,
+                        pane: item.pane,
+                        kind: "plan-item".into(),
+                        column: Some(item.column),
+                        space: item.space,
+                        provider: item.provider,
+                        url: item.url,
+                        labels: item.labels,
+                        seq,
+                        action_state: if has_callback {
+                            "pending"
+                        } else {
+                            "none"
+                        }
+                        .into(),
+                        action: None,
+                        acked_by: None,
+                    });
+                }
+            }
+            let count = inner
+                .cards
+                .iter()
+                .filter(|c| c.kind == "plan-item" && c.source == source)
+                .count();
+            inner.plan_sources.insert(
+                source.to_string(),
+                json!({
+                    "source": source,
+                    "published_at": now,
+                    "expires_at": expires_at,
+                    "count": count,
+                    "note": note,
+                }),
+            );
+            let needs_you = inner
+                .cards
+                .iter()
+                .filter(|c| {
+                    c.kind == "plan-item"
+                        && c.column.as_deref() == Some("needs-you")
+                        && !c.expires_at.is_some_and(|e| now >= e)
+                })
+                .count();
+            (count, needs_you)
+        };
+        self.bump();
+        self.broadcast(json!({
+            "type": "event", "event": "plan.needs-you",
+            "count": needs_you, "source": source,
+        }));
+        Ok(json!({
+            "ok": true, "source": source, "count": count,
+            "needs_you": needs_you, "url": "/plan",
+        }))
     }
 
     pub fn publish_report(
@@ -1147,7 +1337,12 @@ impl Brain {
                     card.acked_by = Some(actor.to_string());
                     json!({"ok": true, "card": card_id, "acked": true})
                 }
-                "approve" | "decline" | "choose" => {
+                "open" => {
+                    return Err(format!(
+                        "card {card_id}: open is a link, not a callback"
+                    ))
+                }
+                "approve" | "decline" | "choose" | "refresh" => {
                     if kind == "choose" {
                         let option = option.ok_or("choose: option required")?;
                         let ok = declared
@@ -1225,7 +1420,7 @@ impl Brain {
             }
             if card.action_state == "none" {
                 return Err(format!(
-                    "card {card_id} declares no approve/decline/choose action"
+                    "card {card_id} declares no approve/decline/choose/refresh action"
                 ));
             }
             if card.expires_at.is_some_and(|e| now >= e) {
@@ -1333,162 +1528,6 @@ fn web_value_locked(inner: &Inner, include_link: bool) -> Value {
 }
 
 
-// --- Per-space config (refs #787 slice 1) ---
-
-/// Cached `.herdr/config.json` for one space dir:
-/// discovery stats ancestors, the parsed file is reused
-/// while path+mtime+len hold, so snapshot enrichment at
-/// idle never re-reads config files. An external edit
-/// (mtime/len change) applies on the next enrichment.
-fn space_config_cached(
-    inner: &mut Inner,
-    dir: &str,
-) -> crate::space_config::SpaceConfig {
-    let home = crate::config::user_home();
-    let Some((ancestor, path)) =
-        crate::space_config::find_config_path(Path::new(dir), &home)
-    else {
-        inner.space_config_cache.remove(dir);
-        return crate::space_config::SpaceConfig::default();
-    };
-    let meta = std::fs::metadata(&path).ok();
-    let mtime = meta.as_ref().and_then(|m| m.modified().ok());
-    let len = meta.as_ref().map(|m| m.len()).unwrap_or(0);
-    if let Some((cached_path, cached_mtime, cached_len, cfg)) =
-        inner.space_config_cache.get(dir)
-    {
-        if *cached_path == path
-            && *cached_mtime == mtime
-            && *cached_len == len
-        {
-            return cfg.clone();
-        }
-    }
-    let cfg = crate::space_config::load_config(
-        &ancestor,
-        &path,
-        &inner.space_defaults.installed_mods,
-    );
-    inner.space_config_cache.insert(
-        dir.to_string(),
-        (path, mtime, len, cfg.clone()),
-    );
-    cfg
-}
-
-/// One Config-editor entry per local space with a dir:
-/// effective value + source badge per safe key
-/// (`this space` | `settings.json` | `default`), the
-/// config path (would-be path + `exists: false` before
-/// first save), installed mods for the pinned picker,
-/// and every named warning.
-fn space_configs_locked(inner: &mut Inner) -> Vec<Value> {
-    let spaces: Vec<Value> = inner
-        .snapshot
-        .get("spaces")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    let mut out = Vec::new();
-    for space in &spaces {
-        if space.get("machine").and_then(Value::as_str) != Some("local") {
-            continue;
-        }
-        let Some(dir) = space
-            .get("dir")
-            .and_then(Value::as_str)
-            .filter(|d| !d.is_empty())
-        else {
-            continue;
-        };
-        let label = space
-            .get("label")
-            .and_then(Value::as_str)
-            .unwrap_or("space")
-            .to_string();
-        let cfg = space_config_cached(inner, dir);
-        let defaults = inner.space_defaults.clone();
-        let mut warnings = cfg.warnings.clone();
-        // A configured pages_dir that exists but is not a
-        // jailed folder inside the space (symlink escape
-        // / not a dir) is refused at serve time — named
-        // here too, never silent.
-        if let Some(rel) = &cfg.web_pages_dir {
-            let candidate = Path::new(dir).join(rel);
-            if std::fs::symlink_metadata(&candidate).is_ok()
-                && pages_root(dir, rel).is_none()
-            {
-                warnings.push(format!(
-                    "space config: web.pages_dir {rel:?} for {label} refused (symlink escape or not a folder inside the space); pages not served"
-                ));
-            }
-        }
-        let color = match &cfg.color {
-            Some(color) => json!({"value": color, "source": "this space"}),
-            None => match defaults
-                .space_colors
-                .get(&format!("local/{label}"))
-                .or_else(|| defaults.space_colors.get(&label))
-            {
-                Some(color) => {
-                    json!({"value": color, "source": "settings.json"})
-                }
-                None => json!({"value": null, "source": "default"}),
-            },
-        };
-        let row = |value: Value, source: &str| {
-            json!({"value": value, "source": source})
-        };
-        let values = json!({
-            "color": color,
-            "web.pages": match cfg.web_pages {
-                Some(b) => row(json!(b), "this space"),
-                None => row(json!(true), "default"),
-            },
-            "web.pages_dir": match &cfg.web_pages_dir {
-                Some(d) => row(json!(d), "this space"),
-                None => row(json!("pages"), "default"),
-            },
-            "stack_default": match cfg.stack_default {
-                Some(b) => row(json!(b), "this space"),
-                None => row(
-                    json!(defaults.stack_default),
-                    &defaults.stack_source,
-                ),
-            },
-            "pinned_mods": match &cfg.pinned_mods {
-                Some(names) => row(json!(names), "this space"),
-                None => row(
-                    json!(defaults.pinned_mods),
-                    &defaults.pinned_source,
-                ),
-            },
-        });
-        let (path, exists) = match &cfg.path {
-            Some(path) => (path.display().to_string(), true),
-            None => (
-                Path::new(dir)
-                    .join(".herdr")
-                    .join("config.json")
-                    .display()
-                    .to_string(),
-                false,
-            ),
-        };
-        out.push(json!({
-            "id": space.get("id").cloned().unwrap_or(Value::Null),
-            "label": label,
-            "dir": dir,
-            "path": path,
-            "exists": exists,
-            "values": values,
-            "warnings": warnings,
-            "installed_mods": defaults.installed_mods,
-        }));
-    }
-    out
-}
-
 // --- Space pages (refs #784) ---
 
 /// One local space whose working dir has a `pages/`
@@ -1541,37 +1580,30 @@ fn space_slug(label: &str, dir: &str) -> String {
     "space".to_string()
 }
 
-/// Canonical pages root for a space dir + relative
-/// folder (`pages` default, `web.pages_dir` override
-/// refs #787), or None. Read-only: never creates the
-/// folder. A symlinked folder (escape out of the
-/// working dir) is refused by strict canonical
-/// equality, as is a missing/non-dir folder. Remote
-/// spaces never reach here (caller filters local).
-fn pages_root(dir: &str, rel: &str) -> Option<PathBuf> {
-    let pages = Path::new(dir).join(rel);
+/// Canonical `pages/` root for a space dir, or None.
+/// Read-only: never creates the folder. A symlinked
+/// `pages/` (escape out of the working dir) is refused,
+/// as is a missing/non-dir pages. Remote spaces never
+/// reach here (caller filters machine == local).
+fn pages_root(dir: &str) -> Option<PathBuf> {
+    let pages = Path::new(dir).join("pages");
     let meta = std::fs::symlink_metadata(&pages).ok()?;
     if !meta.file_type().is_dir() {
         return None;
     }
     let root = pages.canonicalize().ok()?;
     let dir_canon = Path::new(dir).canonicalize().ok()?;
-    if root != dir_canon.join(rel) {
+    if root != dir_canon.join("pages") {
         return None;
     }
     Some(root)
 }
 
-/// Local spaces with a served pages folder, snapshot
-/// order (stable rows), collision-safe slugs. Per-space
-/// config applies (refs #787): `web.pages: false`
-/// removes the space, `web.pages_dir` renames the
-/// folder. Only spaces with pages are returned; a space
-/// without one is absent, never auto-created.
-fn space_pages(
-    snapshot: &Value,
-    configs: &HashMap<String, crate::space_config::SpaceConfig>,
-) -> Vec<SpacePages> {
+/// Local spaces with a `pages/` folder, snapshot order
+/// (stable rows), collision-safe slugs. Only spaces
+/// with pages are returned; a space without one is
+/// absent, never auto-created.
+fn space_pages(snapshot: &Value) -> Vec<SpacePages> {
     let mut out: Vec<SpacePages> = Vec::new();
     let mut used: std::collections::HashSet<String> =
         std::collections::HashSet::new();
@@ -1589,14 +1621,7 @@ fn space_pages(
         if dir.is_empty() {
             continue;
         }
-        let cfg = configs.get(dir);
-        if cfg.and_then(|c| c.web_pages) == Some(false) {
-            continue;
-        }
-        let rel = cfg
-            .and_then(|c| c.web_pages_dir.as_deref())
-            .unwrap_or("pages");
-        let Some(root) = pages_root(dir, rel) else {
+        let Some(root) = pages_root(dir) else {
             continue;
         };
         let label = space
@@ -1711,41 +1736,7 @@ fn list_space_pages(slug: &str, root: &Path) -> (Vec<Value>, bool) {
 /// enrichment never walk pages trees at idle. Slug +
 /// label + href only, no absolute path, no token.
 fn static_pages_cached(inner: &mut Inner) -> Vec<Value> {
-    // Per-space config (refs #787) decides pages on/off
-    // + folder; its parsed values join the cache key so
-    // an external edit or web save relists at once.
-    let mut configs: HashMap<String, crate::space_config::SpaceConfig> =
-        HashMap::new();
-    if let Some(spaces) =
-        inner.snapshot.get("spaces").and_then(Value::as_array).cloned()
-    {
-        for space in &spaces {
-            if space.get("machine").and_then(Value::as_str) == Some("local")
-            {
-                if let Some(dir) = space
-                    .get("dir")
-                    .and_then(Value::as_str)
-                    .filter(|d| !d.is_empty())
-                {
-                    let cfg = space_config_cached(inner, dir);
-                    configs.insert(dir.to_string(), cfg);
-                }
-            }
-        }
-    }
-    let config_key = configs
-        .iter()
-        .map(|(dir, cfg)| {
-            format!(
-                "{dir}|{:?}|{:?}",
-                cfg.web_pages, cfg.web_pages_dir
-            )
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-    let key = format!(
-        "{}\n{config_key}",
-        inner
+    let key = inner
         .snapshot
         .get("spaces")
         .and_then(Value::as_array)
@@ -1763,14 +1754,13 @@ fn static_pages_cached(inner: &mut Inner) -> Vec<Value> {
                 .collect::<Vec<_>>()
                 .join("\n")
         })
-        .unwrap_or_default()
-    );
+        .unwrap_or_default();
     if let Some((cached_key, at, values)) = &inner.static_pages_cache {
         if *cached_key == key && at.elapsed() < Duration::from_secs(5) {
             return values.clone();
         }
     }
-    let values: Vec<Value> = space_pages(&inner.snapshot, &configs)
+    let values: Vec<Value> = space_pages(&inner.snapshot)
         .iter()
         .map(|sp| {
             let (pages, truncated) = list_space_pages(&sp.slug, &sp.root);
@@ -1982,6 +1972,29 @@ fn enrich_locked(inner: &mut Inner) -> Value {
     out["cards"] = Value::Array(
         cards.iter().map(|c| card_value(c, now)).collect(),
     );
+    // Plan items (refs #794): same cards, plan view.
+    // Stale = batch ttl passed (publishing mod stopped
+    // or provider unreachable); named, never dropped.
+    out["plan_items"] = Value::Array(
+        cards
+            .iter()
+            .filter(|c| c.kind == "plan-item")
+            .map(|c| card_value(c, now))
+            .collect(),
+    );
+    let mut plan_sources: Vec<Value> =
+        inner.plan_sources.values().cloned().collect();
+    for src in plan_sources.iter_mut() {
+        let stale = src
+            .get("expires_at")
+            .and_then(Value::as_u64)
+            .is_some_and(|e| now >= e);
+        src["stale"] = json!(stale);
+    }
+    plan_sources.sort_by(|a, b| {
+        a.get("source").and_then(Value::as_str).cmp(&b.get("source").and_then(Value::as_str))
+    });
+    out["plan_sources"] = Value::Array(plan_sources);
     let mut reports: Vec<&Report> = inner.reports.iter().collect();
     reports.sort_by_key(|r| r.seq);
     out["reports"] = Value::Array(
@@ -2016,29 +2029,6 @@ fn enrich_locked(inner: &mut Inner) -> Value {
             })
             .collect(),
     );
-    let space_configs = space_configs_locked(inner);
-    // Effective per-space color (refs #787) rides on the
-    // space row itself so every face shows the same
-    // identity colour; null/absent = no override.
-    if let Some(spaces) = out.get_mut("spaces").and_then(Value::as_array_mut)
-    {
-        for space in spaces.iter_mut() {
-            let id = space.get("id").cloned().unwrap_or(Value::Null);
-            if let Some(entry) =
-                space_configs.iter().find(|e| e.get("id") == Some(&id))
-            {
-                if let Some(color) = entry
-                    .get("values")
-                    .and_then(|v| v.get("color"))
-                    .and_then(|c| c.get("value"))
-                    .and_then(Value::as_str)
-                {
-                    space["color"] = json!(color);
-                }
-            }
-        }
-    }
-    out["space_configs"] = Value::Array(space_configs);
     let static_pages = static_pages_cached(inner);
     out["agents"] = Value::Array(agent_values(inner, &static_pages));
     out["static_pages"] = Value::Array(static_pages);
@@ -2306,6 +2296,32 @@ fn handle_connection(brain: &Brain, mut stream: TcpStream, port: u16) {
                 );
             }
         }
+        ("GET", "/plan") => {
+            let session = brain.session();
+            if authed(brain, &req, port) {
+                respond(
+                    &mut stream,
+                    "200 OK",
+                    "text/html; charset=utf-8",
+                    plan_html(&session).as_bytes(),
+                    &[
+                        ("Content-Security-Policy", DASHBOARD_CSP.into()),
+                        ("Cache-Control", "no-store".into()),
+                    ],
+                );
+            } else {
+                respond(
+                    &mut stream,
+                    "200 OK",
+                    "text/html; charset=utf-8",
+                    login_html(&session).as_bytes(),
+                    &[
+                        ("Content-Security-Policy", DASHBOARD_CSP.into()),
+                        ("Cache-Control", "no-store".into()),
+                    ],
+                );
+            }
+        }
         ("POST", "/auth") => {
             let token = serde_json::from_slice::<Value>(&req.body)
                 .ok()
@@ -2375,39 +2391,6 @@ fn handle_connection(brain: &Brain, mut stream: TcpStream, port: u16) {
                     "web: action {other} not declared here (focus/ack or a card action)"
                 )),
                 None => Err("web: action required".into()),
-            };
-            match result {
-                Ok(value) => respond_json(&mut stream, "200 OK", &value),
-                Err(e) => respond_json(
-                    &mut stream,
-                    "400 Bad Request",
-                    &json!({"error": e}),
-                ),
-            }
-        }
-        ("POST", "/api/space-config") => {
-            if !authed(brain, &req, port) {
-                respond_json(
-                    &mut stream,
-                    "401 Unauthorized",
-                    &json!({"error": "web: token required"}),
-                );
-                return;
-            }
-            let body: Value =
-                serde_json::from_slice(&req.body).unwrap_or(Value::Null);
-            let result = match (
-                body.get("space").and_then(Value::as_str),
-                body.get("key").and_then(Value::as_str),
-            ) {
-                (Some(space), Some(key)) => {
-                    let value = body.get("value").filter(|v| !v.is_null());
-                    brain.space_config_write(space, key, value)
-                }
-                _ => Err(
-                    "space config: space + key required (value null = Reset)"
-                        .into(),
-                ),
             };
             match result {
                 Ok(value) => respond_json(&mut stream, "200 OK", &value),
@@ -2699,39 +2682,7 @@ fn serve_space_pages(brain: &Brain, stream: &mut TcpStream, raw_path: &str) {
     };
     let slug = percent_decode(slug_raw);
     let snapshot = brain.base_snapshot();
-    // Per-space config at request time (refs #787):
-    // web.pages off / pages_dir rename apply live, no
-    // cache between the file and the serve decision.
-    let installed = brain
-        .inner
-        .lock()
-        .unwrap()
-        .space_defaults
-        .installed_mods
-        .clone();
-    let mut configs: HashMap<String, crate::space_config::SpaceConfig> =
-        HashMap::new();
-    if let Some(spaces) = snapshot.get("spaces").and_then(Value::as_array) {
-        for space in spaces {
-            if space.get("machine").and_then(Value::as_str) == Some("local")
-            {
-                if let Some(dir) = space
-                    .get("dir")
-                    .and_then(Value::as_str)
-                    .filter(|d| !d.is_empty())
-                {
-                    configs.insert(
-                        dir.to_string(),
-                        crate::space_config::discover(
-                            Path::new(dir),
-                            &installed,
-                        ),
-                    );
-                }
-            }
-        }
-    }
-    let Some(space) = space_pages(&snapshot, &configs)
+    let Some(space) = space_pages(&snapshot)
         .into_iter()
         .find(|sp| sp.slug == slug)
     else {
@@ -2909,7 +2860,7 @@ const m = location.hash.match(/#t=([A-Za-z0-9_-]+)/);
 if (m) {{
   fetch('/auth', {{method:'POST', headers:{{'Content-Type':'application/json'}},
     body: JSON.stringify({{token: m[1]}})}})
-  .then(r => {{ if (r.ok) {{ history.replaceState(null,'','/');
+  .then(r => {{ if (r.ok) {{ history.replaceState(null,'',location.pathname);
       location.reload(); }}
     else document.getElementById('msg').textContent =
       'That link is no longer valid (rotated?). Copy a fresh link from the TUI menu.'; }})
@@ -3101,6 +3052,156 @@ setInterval(render, 30000);
     )
 }
 
+
+/// Plan page (refs #794): plan items published by mods,
+/// grouped by column in fixed order, filters by space
+/// and provider, stable seq order inside a column.
+/// Brain renders; mods declare actions only. Stale
+/// sources are named with age and a next action.
+fn plan_html(session: &str) -> String {
+    format!(
+        r#"<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>plan · {session}</title>
+<style>
+body{{font-family:ui-monospace,SFMono-Regular,monospace;background:#101216;color:#d8dee9;margin:0;padding:1rem}}
+h1{{font-size:1rem;margin:0 0 .25rem}} h2{{font-size:.85rem;text-transform:uppercase;letter-spacing:.08em;color:#8fa3bf;margin:1.2rem 0 .4rem}}
+.row{{display:flex;gap:.6rem;align-items:baseline;padding:.35rem .5rem;border:1px solid #262b36;border-radius:.4rem;margin:.25rem 0;background:#161a21;flex-wrap:wrap}}
+.dot{{width:.6rem;height:.6rem;border-radius:50%;background:#5b6577;flex:none;align-self:center}}
+.needs-you .dot{{background:#e8b13c}} .working .dot{{background:#57c785}}
+.error .dot{{background:#e05d5d}}
+.dim{{color:#8fa3bf}} .grow{{flex:1}} a{{color:#7aa2f7}} a:focus-visible,button:focus-visible,select:focus-visible{{outline:2px solid #7aa2f7;outline-offset:1px}}
+button,select{{background:#232936;color:#d8dee9;border:1px solid #39415a;border-radius:.35rem;padding:.2rem .6rem;cursor:pointer;font:inherit}}
+button:disabled{{opacity:.45;cursor:default}} .body{{white-space:pre-wrap;flex-basis:100%}}
+#stale{{color:#e8b13c}} .filters{{display:flex;gap:.6rem;flex-wrap:wrap;margin:.6rem 0}}
+</style></head><body>
+<p><a href="/">&larr; dashboard</a></p>
+<h1>plan · {session}</h1>
+<div class="dim" id="meta">connecting…</div><div id="stale"></div>
+<div class="filters">
+<label>space <select id="f-space"><option value="">all</option></select></label>
+<label>provider <select id="f-provider"><option value="">all</option></select></label>
+</div>
+<main id="app"></main>
+<script>
+"use strict";
+function el(tag, cls, text) {{ const e = document.createElement(tag);
+  if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }}
+function age(ts) {{ if (!ts) return '';
+  const s = Math.max(0, Math.floor(Date.now()/1000) - ts);
+  return s < 60 ? s + 's' : s < 3600 ? Math.floor(s/60) + 'm' : Math.floor(s/3600) + 'h'; }}
+let snap = null;
+async function postAction(body, btn) {{
+  if (btn) btn.disabled = true;
+  try {{
+    const r = await fetch('/api/action', {{method:'POST',
+      headers:{{'Content-Type':'application/json'}}, body: JSON.stringify(body)}});
+    const v = await r.json().catch(() => ({{}}));
+    if (!r.ok) alert(v.error || ('action failed: ' + r.status));
+    else if (v.note) document.getElementById('stale').textContent = v.note;
+  }} catch (e) {{ alert('action failed: ' + e); }}
+  if (btn) btn.disabled = false;
+}}
+function fillFilter(id, values) {{
+  const sel = document.getElementById(id);
+  const current = sel.value;
+  const want = ['', ...values];
+  const have = [...sel.options].map(o => o.value);
+  if (JSON.stringify(want) !== JSON.stringify(have)) {{
+    sel.textContent = '';
+    for (const v of want) {{ const o = el('option', null, v || 'all');
+      o.value = v; sel.appendChild(o); }}
+    sel.value = want.includes(current) ? current : '';
+  }}
+}}
+function planRow(c) {{
+  const r = el('div', 'row ' + (c.column === 'needs-you' ? 'needs-you' :
+    c.column === 'doing' ? 'working' : c.column === 'blocked' ? 'error' : ''));
+  r.appendChild(el('span','dot'));
+  if (c.url) {{ const a = el('a','grow', c.title); a.href = c.url;
+    a.target = '_blank'; a.rel = 'noopener noreferrer'; r.appendChild(a); }}
+  else r.appendChild(el('span','grow', c.title));
+  r.appendChild(el('span','dim',
+    [c.provider, c.space, (c.labels || []).join(' ')].filter(Boolean).join(' · ') +
+    ' · ' + c.source + ' · ' + age(c.updated_at) +
+    (c.stale ? ' · stale — publisher not running? open its mod dock' : '') +
+    (c.action_state && c.action_state !== 'none' ? ' · ' + c.action_state : '')));
+  if (c.body) r.appendChild(el('div','body', c.body));
+  for (const a of c.actions || []) {{
+    if (a.kind === 'open') {{ const link = el('a', null, a.label || 'open');
+      link.href = a.url; link.target = '_blank'; link.rel = 'noopener noreferrer';
+      r.appendChild(link); }}
+    else if (a.kind === 'choose') {{
+      for (const opt of a.options || []) {{
+        const b = el('button', null, opt);
+        b.onclick = () => postAction({{action:'card', card:c.id, kind:'choose', option:opt}}, b);
+        b.disabled = c.stale || !!c.action; r.appendChild(b);
+      }}
+    }} else {{
+      const b = el('button', null, a.label || a.kind);
+      b.onclick = () => postAction({{action:'card', card:c.id, kind:a.kind}}, b);
+      b.disabled = c.stale || (!!c.action && ['approve','decline','refresh'].includes(a.kind));
+      r.appendChild(b);
+    }}
+  }}
+  if (c.action) r.appendChild(el('span','dim',
+    'answered: ' + c.action.action + (c.action.option ? ' ' + c.action.option : '') +
+    ' by ' + c.action.actor));
+  return r;
+}}
+function render() {{
+  if (!snap) return;
+  const items = snap.plan_items || [];
+  document.getElementById('meta').textContent =
+    (snap.live ? 'live' : 'hc not connected') + ' · ' + items.length + ' plan items';
+  fillFilter('f-space', [...new Set(items.map(c => c.space).filter(Boolean))].sort());
+  fillFilter('f-provider', [...new Set(items.map(c => c.provider).filter(Boolean))].sort());
+  const fSpace = document.getElementById('f-space').value;
+  const fProvider = document.getElementById('f-provider').value;
+  const app = document.getElementById('app'); app.textContent = '';
+  for (const src of snap.plan_sources || []) {{
+    const r = el('div', 'row' + (src.stale ? ' error' : ''));
+    r.appendChild(el('span','dot'));
+    r.appendChild(el('span','grow', src.source + ' · ' + src.count + ' items'));
+    r.appendChild(el('span','dim', 'published ' + age(src.published_at) + ' ago' +
+      (src.note ? ' · ' + src.note : '') +
+      (src.stale ? ' · stale — publisher not running? open its mod dock' : '')));
+    app.appendChild(r);
+  }}
+  const columns = [['needs-you','Needs you'],['doing','Doing'],['next','Next'],
+    ['blocked','Blocked'],['unsorted','Unsorted']];
+  for (const [column, title] of columns) {{
+    const rows = items.filter(c => c.column === column &&
+      (!fSpace || c.space === fSpace) && (!fProvider || c.provider === fProvider));
+    const h = el('h2', null, title + ' (' + rows.length + ')');
+    app.appendChild(h);
+    if (!rows.length) app.appendChild(el('div','dim','none'));
+    for (const c of rows) app.appendChild(planRow(c));
+  }}
+  if (!items.length) app.appendChild(el('div','dim',
+    'no plan items published yet — open a publishing mod (its dock) or publish-plan from the CLI'));
+}}
+document.getElementById('f-space').onchange = render;
+document.getElementById('f-provider').onchange = render;
+function applySnapshot(next) {{ snap = next; render(); }}
+fetch('/api/snapshot').then(r => r.json()).then(applySnapshot).catch(() => {{}});
+let ws = null, retryMs = 500;
+function connect() {{
+  ws = new WebSocket('ws://' + location.host + '/ws');
+  ws.onmessage = (ev) => {{ try {{ applySnapshot(JSON.parse(ev.data));
+    document.getElementById('stale').textContent = ''; }} catch (e) {{}} }};
+  ws.onopen = () => {{ retryMs = 500; }};
+  ws.onclose = () => {{ document.getElementById('stale').textContent =
+      'live updates disconnected — retrying (data may be stale)';
+    setTimeout(connect, retryMs); retryMs = Math.min(retryMs * 2, 10000); }};
+}}
+connect();
+setInterval(render, 30000);
+</script></body></html>"#,
+        session = escape_html(session)
+    )
+}
+
 fn dashboard_html(session: &str) -> String {
     format!(
         r#"<!doctype html><html lang="en"><head><meta charset="utf-8">
@@ -3116,13 +3217,10 @@ h1{{font-size:1rem;margin:0 0 .25rem}} h2{{font-size:.85rem;text-transform:upper
 .dim{{color:#8fa3bf}} .grow{{flex:1}} a{{color:#7aa2f7}} a.row{{text-decoration:none;color:inherit;cursor:pointer}} a.row:hover{{border-color:#39415a}} a.row:focus-visible{{outline:2px solid #7aa2f7;outline-offset:1px}} a.page-link{{margin-left:1.4rem}} button{{background:#232936;color:#d8dee9;border:1px solid #39415a;border-radius:.35rem;padding:.2rem .6rem;cursor:pointer;font:inherit}}
 button:disabled{{opacity:.45;cursor:default}} .body{{white-space:pre-wrap;flex-basis:100%}}
 #stale{{color:#e8b13c}} iframe{{width:100%;height:24rem;border:1px solid #262b36;border-radius:.4rem;background:#fff}}
-.badge{{color:#8fa3bf;border:1px solid #39415a;border-radius:.6rem;padding:.05rem .45rem;font-size:.75rem}}
-input,select{{background:#232936;color:#d8dee9;border:1px solid #39415a;border-radius:.35rem;padding:.2rem .4rem;font:inherit}}
-input[type=color]{{padding:0;width:2.2rem;height:1.6rem}} label{{display:inline-flex;gap:.3rem;align-items:center;margin-right:.6rem}}
 </style></head><body>
-<h1>herdr-rtui · {session}</h1>
+<h1>herdr-rtui · {session} · <a href="/plan">plan</a></h1>
 <div class="dim" id="meta">connecting…</div><div id="stale"></div>
-<main id="app"></main><section id="config"></section>
+<main id="app"></main>
 <script>
 "use strict";
 const seenOrder = new Map(); let orderCounter = 0;
@@ -3186,8 +3284,11 @@ function render() {{
     else r.appendChild(actionButton('ack', {{action:'ack', pane:p.address}}));
     box.appendChild(r);
   }}
-  for (const c of cards.filter(c => c.status === 'needs-you')) {{
+  for (const c of cards.filter(c => c.status === 'needs-you' && c.kind !== 'plan-item')) {{
     any = true; box.appendChild(cardRow(c));
+  }}
+  for (const c of (snap.plan_items || []).filter(c => c.column === 'needs-you')) {{
+    any = true; box.appendChild(planRow(c));
   }}
   if (!any) empty(box, 'nothing needs you');
   // Now
@@ -3203,7 +3304,7 @@ function render() {{
   if (snap.handover) {{ any = true; const r = row('working');
     r.appendChild(el('span','grow','handover: ' + snap.handover.pane +
       ' held by ' + snap.handover.owner)); box.appendChild(r); }}
-  for (const c of cards.filter(c => c.status === 'working')) {{
+  for (const c of cards.filter(c => c.status === 'working' && c.kind !== 'plan-item')) {{
     any = true; box.appendChild(cardRow(c));
   }}
   if (!any) empty(box, 'nothing working');
@@ -3217,7 +3318,6 @@ function render() {{
   }}
   for (const s of stableSort(snap.spaces || [], s => 'space:' + s.id)) {{
     const r = row(s.status === 'blocked' ? 'blocked' : s.status === 'working' ? 'working' : '');
-    if (s.color) r.firstChild.style.background = s.color;
     r.appendChild(el('span','grow', s.label));
     r.appendChild(el('span','dim', s.machine + ' · ' + s.panes + ' panes' +
       (s.status ? ' · ' + s.status : '')));
@@ -3243,7 +3343,7 @@ function render() {{
       (page.stale ? ' · stale' : '')));
     box.appendChild(r);
   }}
-  for (const c of cards.filter(c => !['needs-you','working'].includes(c.status))) {{
+  for (const c of cards.filter(c => c.kind !== 'plan-item' && !['needs-you','working'].includes(c.status))) {{
     any = true; box.appendChild(cardRow(c));
   }}
   if (web.static_dir) {{ any = true; const r = row('');
@@ -3296,155 +3396,33 @@ function render() {{
     r.appendChild(el('span','dim', m.error || 'broken'));
     box.appendChild(r);
   }}
-  renderConfig();
 }}
-
-// Config (refs #787 slice 1): Space tab edits each
-// space's .herdr/config.json safe keys through the
-// daemon; Global tab is slice 2, labelled not faked.
-// Re-render guard: unchanged entries or focus inside
-// the editor keeps in-progress input across WebSocket
-// snapshot updates.
-let configSpaceId = null;
-let configGuard = '';
-async function postSpaceConfig(body, btn) {{
-  if (btn) btn.disabled = true;
-  try {{
-    const r = await fetch('/api/space-config', {{method:'POST',
-      headers:{{'Content-Type':'application/json'}}, body: JSON.stringify(body)}});
-    const v = await r.json().catch(() => ({{}}));
-    if (!r.ok) alert(v.error || ('space config save failed: ' + r.status));
-    else {{
-      configGuard = '';
-      const s = await fetch('/api/snapshot');
-      if (s.ok) applySnapshot(await s.json());
+function planRow(c) {{
+  const r = row(c.column === 'needs-you' ? 'needs-you' : c.column === 'doing' ? 'working' : '');
+  if (c.url) {{ const a = el('a','grow', c.title); a.href = c.url;
+    a.target = '_blank'; a.rel = 'noopener noreferrer'; r.appendChild(a); }}
+  else r.appendChild(el('span','grow', c.title));
+  r.appendChild(el('span','dim',
+    [c.provider, c.space, (c.labels || []).join(' ')].filter(Boolean).join(' · ') +
+    ' · ' + c.source + ' · ' + age(c.updated_at) + (c.stale ? ' · stale — publisher not running?' : '')));
+  for (const a of c.actions || []) {{
+    if (a.kind === 'open') {{ const link = el('a', null, a.label || 'open');
+      link.href = a.url; link.target = '_blank'; link.rel = 'noopener noreferrer';
+      r.appendChild(link); }}
+    else if (a.kind === 'choose') {{
+      for (const opt of a.options || []) {{
+        const b = actionButton(opt, {{action:'card', card:c.id, kind:'choose', option:opt}});
+        b.disabled = c.stale || !!c.action; r.appendChild(b);
+      }}
+    }} else {{
+      const b = actionButton(a.label || a.kind, {{action:'card', card:c.id, kind:a.kind}});
+      b.disabled = c.stale || (!!c.action && ['approve','decline','refresh'].includes(a.kind));
+      r.appendChild(b);
     }}
-  }} catch (e) {{ alert('space config save failed: ' + e); }}
-  if (btn) btn.disabled = false;
-}}
-function configRow(entry, key, label, control, readValue) {{
-  const info = entry.values[key] || {{value:null, source:'default'}};
-  const r = el('div','row');
-  r.appendChild(el('span','grow', label));
-  r.appendChild(control);
-  r.appendChild(el('span','badge', info.source));
-  const save = el('button', null, 'Save');
-  save.onclick = () => postSpaceConfig(
-    {{space: entry.id, key:key, value: readValue()}}, save);
-  r.appendChild(save);
-  const reset = el('button', null, 'Reset');
-  reset.disabled = info.source !== 'this space';
-  reset.title = 'Remove this key from .herdr/config.json (other keys kept)';
-  reset.onclick = () => postSpaceConfig(
-    {{space: entry.id, key:key, value:null}}, reset);
-  r.appendChild(reset);
+  }}
+  if (c.action_state && c.action_state !== 'none')
+    r.appendChild(el('span','dim', c.action_state));
   return r;
-}}
-function renderConfig() {{
-  const box = document.getElementById('config');
-  if (!box || !snap) return;
-  const entries = snap.space_configs || [];
-  const guard = JSON.stringify(entries);
-  if (guard === configGuard) return;
-  if (box.contains(document.activeElement)) return;
-  configGuard = guard;
-  box.textContent = '';
-  box.appendChild(el('h2', null, 'Config'));
-  const tabs = el('div','row');
-  const globalTab = el('button', null, 'Global (slice 2)');
-  globalTab.disabled = true;
-  globalTab.title = 'Global settings.json editor lands in slice 2 (#787)';
-  tabs.appendChild(globalTab);
-  const spaceTab = el('button', null, 'Space');
-  spaceTab.disabled = true;
-  tabs.appendChild(spaceTab);
-  tabs.appendChild(el('span','dim',
-    '.herdr/config.json safe keys; settings.json stays the global default'));
-  box.appendChild(tabs);
-  if (!entries.length) {{
-    box.appendChild(el('div','dim',
-      'no local spaces with a working dir yet'));
-    return;
-  }}
-  const entry = entries.find(e => e.id === configSpaceId) || entries[0];
-  configSpaceId = entry.id;
-  const pick = el('div','row');
-  pick.appendChild(el('span','grow','Space'));
-  const select = document.createElement('select');
-  for (const e of entries) {{
-    const opt = document.createElement('option');
-    opt.value = e.id; opt.textContent = e.label;
-    opt.selected = e.id === entry.id;
-    select.appendChild(opt);
-  }}
-  select.onchange = () => {{
-    configSpaceId = select.value; configGuard = ''; renderConfig();
-  }};
-  pick.appendChild(select);
-  box.appendChild(pick);
-  box.appendChild(el('div','dim', entry.path + (entry.exists ? '' :
-    ' — not created yet, created on first save')));
-  for (const w of entry.warnings || []) {{
-    const r = row('error');
-    r.appendChild(el('span','grow', w));
-    box.appendChild(r);
-  }}
-  const values = entry.values;
-  // color: picker + hex text, kept in sync
-  const colorWrap = el('span');
-  const colorPick = document.createElement('input');
-  colorPick.type = 'color';
-  colorPick.value = values.color.value || '#888888';
-  const colorText = document.createElement('input');
-  colorText.type = 'text'; colorText.size = 8;
-  colorText.placeholder = '#rrggbb';
-  colorText.value = values.color.value || '';
-  colorPick.oninput = () => {{ colorText.value = colorPick.value; }};
-  colorText.onchange = () => {{
-    if (/^#[0-9a-fA-F]{{6}}$/.test(colorText.value))
-      colorPick.value = colorText.value;
-  }};
-  colorWrap.appendChild(colorPick);
-  colorWrap.appendChild(colorText);
-  box.appendChild(configRow(entry, 'color', 'color', colorWrap,
-    () => colorText.value.trim()));
-  const boolControl = (key) => {{
-    const input = document.createElement('input');
-    input.type = 'checkbox';
-    input.checked = !!values[key].value;
-    return input;
-  }};
-  const pagesBox = boolControl('web.pages');
-  box.appendChild(configRow(entry, 'web.pages', 'web.pages', pagesBox,
-    () => pagesBox.checked));
-  const dirInput = document.createElement('input');
-  dirInput.type = 'text'; dirInput.size = 16;
-  dirInput.value = values['web.pages_dir'].value || 'pages';
-  box.appendChild(configRow(entry, 'web.pages_dir', 'web.pages_dir',
-    dirInput, () => dirInput.value.trim()));
-  const stackBox = boolControl('stack_default');
-  box.appendChild(configRow(entry, 'stack_default', 'stack_default',
-    stackBox, () => stackBox.checked));
-  const pinnedWrap = el('span');
-  const pinnedBoxes = [];
-  if (!(entry.installed_mods || []).length) {{
-    pinnedWrap.appendChild(el('span','dim','no installed mods'));
-  }}
-  for (const name of entry.installed_mods || []) {{
-    const label = document.createElement('label');
-    const input = document.createElement('input');
-    input.type = 'checkbox'; input.value = name;
-    input.checked = (values.pinned_mods.value || []).includes(name);
-    label.appendChild(input);
-    label.appendChild(document.createTextNode(name));
-    pinnedWrap.appendChild(label);
-    pinnedBoxes.push(input);
-  }}
-  pinnedWrap.appendChild(el('span','dim',
-    ' (stored + validated; TUI dock apply later)'));
-  box.appendChild(configRow(entry, 'pinned_mods', 'pinned_mods',
-    pinnedWrap,
-    () => pinnedBoxes.filter(b => b.checked).map(b => b.value)));
 }}
 function cardRow(c) {{
   const r = row(c.status);
@@ -3704,11 +3682,20 @@ impl DaemonTarget {
 
 /// One request/response over the owner-only headless
 /// socket (hello first so the brain can stamp source).
-#[cfg(unix)]
 pub fn daemon_request(
     target: &DaemonTarget,
     frontend: &str,
     request: Value,
+) -> Result<Value, String> {
+    daemon_request_timeout(target, frontend, request, 10)
+}
+
+#[cfg(unix)]
+pub fn daemon_request_timeout(
+    target: &DaemonTarget,
+    frontend: &str,
+    request: Value,
+    timeout_secs: u64,
 ) -> Result<Value, String> {
     use std::io::{BufRead as _, BufReader};
     use std::os::unix::net::UnixStream;
@@ -3716,7 +3703,7 @@ pub fn daemon_request(
     let mut stream = UnixStream::connect(&path).map_err(|e| {
         format!("daemon: connect {}: {e}", path.display())
     })?;
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(timeout_secs.max(1))));
     let hello = json!({
         "id": 0, "type": "hello", "version": crate::headless::PROTOCOL_VERSION,
         "frontend": frontend,
@@ -3753,10 +3740,11 @@ pub fn daemon_request(
 }
 
 #[cfg(not(unix))]
-pub fn daemon_request(
+pub fn daemon_request_timeout(
     _target: &DaemonTarget,
     _frontend: &str,
     _request: Value,
+    _timeout_secs: u64,
 ) -> Result<Value, String> {
     Err("daemon: Unix-socket transport only; Windows named pipe is later (UNVERIFIED)".into())
 }
@@ -3852,6 +3840,9 @@ pub fn ensure_daemon(
 /// Events from the daemon to a registered TUI.
 pub enum TuiEvent {
     Focus { pane: String },
+    /// Plan needs-you count (refs #794): TUI shows the
+    /// subset count in the strip; board lives on web.
+    PlanNeedsYou { count: usize },
     Notice(String),
     /// Fresh daemon-info (web url/link/error for the menu).
     Info(Value),
@@ -3953,6 +3944,15 @@ pub fn spawn_tui_link(
                                     },
                                 );
                             }
+                        }
+                        Some("plan.needs-you") => {
+                            let count = value
+                                .get("count")
+                                .and_then(Value::as_u64)
+                                .unwrap_or(0) as usize;
+                            let _ = reader_event_tx.send(
+                                TuiEvent::PlanNeedsYou { count },
+                            );
                         }
                         Some("report.published") => {
                             let title = value
@@ -4200,6 +4200,23 @@ pub fn cli_command(raw: &[String], version: &str) -> Result<String, String> {
             }
             Ok(serde_json::to_string_pretty(&action).unwrap())
         }
+        "publish-plan" => {
+            ensure_daemon(&target, version)?;
+            let text = read_input(positional.first())?;
+            let mut req: Value = serde_json::from_str(&text)
+                .map_err(|e| format!("publish-plan: JSON: {e}"))?;
+            // Accept a bare items array too.
+            if req.is_array() {
+                req = json!({"items": req});
+            }
+            if let Some(ttl) = ttl_secs {
+                req["ttl_secs"] = json!(ttl);
+            }
+            req["id"] = json!(1);
+            req["type"] = json!("publish-plan");
+            let reply = request(req)?;
+            Ok(serde_json::to_string_pretty(&reply).unwrap())
+        }
         "publish-report" | "publish-html" => {
             ensure_daemon(&target, version)?;
             let text = read_input(positional.first())?;
@@ -4265,6 +4282,7 @@ pub fn cli_command(raw: &[String], version: &str) -> Result<String, String> {
 
 pub const CLI_VERBS: &[&str] = &[
     "publish-card",
+    "publish-plan",
     "publish-report",
     "publish-html",
     "wait-action",
@@ -4965,147 +4983,119 @@ mod tests {
         assert!(dash.contains("link.href = a.href"));
         assert!(dash.contains("r.appendChild(agentLink(p))"));
     }
+
     #[test]
-    fn space_config_editor_pages_apply_and_warnings_787() {
-        let base = std::env::temp_dir().join(format!(
-            "herdr-rtui-web-test-{}-space-config",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&base);
-        let a = base.join("alpha");
-        let b = base.join("beta");
-        for dir in [&a, &b] {
-            std::fs::create_dir_all(dir.join("pages")).unwrap();
-            std::fs::write(dir.join("pages/index.html"), "pages")
-                .unwrap();
+    fn plan_items_publish_replace_stale_and_action_round_trip() {
+        let brain = test_brain("plan");
+        let reply = brain
+            .publish_plan_items(
+                &json!({"ttl_secs": 3600, "items": [
+                    {"id": "gh-1", "title": "Fix restart", "column": "needs-you",
+                     "space": "proj", "provider": "github",
+                     "url": "https://example.com/issues/1",
+                     "labels": ["ready-to-review"],
+                     "actions": [{"kind": "open", "label": "open",
+                                  "url": "https://example.com/issues/1"},
+                                 {"kind": "refresh", "label": "refresh"}]},
+                    {"id": "gh-2", "title": "Later", "column": "next",
+                     "space": "proj", "provider": "github"},
+                ]}),
+                "mod:forge",
+            )
+            .unwrap();
+        assert_eq!(reply["count"], 2);
+        assert_eq!(reply["needs_you"], 1);
+        let snap = brain.snapshot_value();
+        assert_eq!(snap["plan_items"].as_array().unwrap().len(), 2);
+        assert_eq!(snap["plan_items"][0]["source"], "mod:forge");
+        assert_eq!(snap["plan_items"][0]["column"], "needs-you");
+        assert_eq!(snap["plan_items"][0]["stale"], false);
+        assert_eq!(snap["plan_sources"][0]["source"], "mod:forge");
+        assert_eq!(snap["plan_sources"][0]["stale"], false);
+        // Click refresh: one click wins, wait + ack round-trip.
+        let clicked = brain
+            .click_card_action("gh-1", "refresh", None, "web:test")
+            .unwrap();
+        assert_eq!(clicked["state"], "delivered");
+        let err = brain
+            .click_card_action("gh-1", "refresh", None, "web:test")
+            .unwrap_err();
+        assert!(err.contains("already answered"), "{err}");
+        // Republish while delivered preserves the click;
+        // absent item gh-2 is removed (replace-by-source).
+        brain
+            .publish_plan_items(
+                &json!({"ttl_secs": 3600, "items": [
+                    {"id": "gh-1", "title": "Fix restart v2",
+                     "column": "needs-you",
+                     "actions": [{"kind": "refresh"}]},
+                ]}),
+                "mod:forge",
+            )
+            .unwrap();
+        let snap = brain.snapshot_value();
+        assert_eq!(snap["plan_items"].as_array().unwrap().len(), 1);
+        assert_eq!(snap["plan_items"][0]["title"], "Fix restart v2");
+        assert_eq!(snap["plan_items"][0]["action_state"], "delivered");
+        let action = brain
+            .wait_action("gh-1", Duration::from_millis(10))
+            .unwrap();
+        assert_eq!(action["action"], "refresh");
+        brain.ack_action("gh-1").unwrap();
+        // After ack, republish resets for the next cycle.
+        brain
+            .publish_plan_items(
+                &json!({"ttl_secs": 1, "items": [
+                    {"id": "gh-1", "title": "Fix restart v2",
+                     "column": "needs-you",
+                     "actions": [{"kind": "refresh"}]},
+                ]}),
+                "mod:forge",
+            )
+            .unwrap();
+        assert_eq!(
+            brain.snapshot_value()["plan_items"][0]["action_state"],
+            "pending"
+        );
+        // Expired batch: stale named, click named failed.
+        {
+            let mut inner = brain.inner.lock().unwrap();
+            for card in inner.cards.iter_mut() {
+                card.expires_at = Some(now_unix_secs().saturating_sub(1));
+            }
         }
-        std::fs::create_dir_all(b.join("site")).unwrap();
-        std::fs::write(b.join("site/index.html"), "renamed").unwrap();
-        let brain = test_brain("space-config-brain");
-        brain.set_space_defaults(SpaceDefaults {
-            stack_default: false,
-            stack_source: "settings.json".into(),
-            space_colors: [("beta".to_string(), "#123456".to_string())]
-                .into_iter()
-                .collect(),
-            pinned_mods: vec!["clock".into()],
-            pinned_source: "settings.json".into(),
-            installed_mods: vec!["clock".into(), "files".into()],
-        });
-        let space = |id: &str, label: &str, dir: &PathBuf| {
-            json!({"id": id, "label": label, "machine": "local",
-                   "dir": dir.display().to_string(), "panes": 1,
-                   "status": null})
-        };
-        brain.set_snapshot(json!({
-            "type": "snapshot", "live": true, "source": "hc",
-            "machines": [], "panes": [], "mods": [], "handover": null,
-            "spaces": [space("s1", "alpha", &a), space("s2", "beta", &b)],
-        }));
-        // No file yet: defaults + settings.json badges, no
-        // .herdr created by reading.
         let snap = brain.snapshot_value();
-        let entries = snap["space_configs"].as_array().unwrap();
-        assert_eq!(entries.len(), 2, "{entries:?}");
-        assert_eq!(entries[0]["exists"], false);
-        assert_eq!(entries[0]["values"]["web.pages"]["source"], "default");
-        assert_eq!(
-            entries[0]["values"]["stack_default"]["source"],
-            "settings.json"
-        );
-        assert_eq!(entries[1]["values"]["color"]["value"], "#123456");
-        assert_eq!(snap["spaces"][1]["color"], "#123456");
-        assert!(!a.join(".herdr").exists());
-        assert_eq!(snap["static_pages"].as_array().unwrap().len(), 2);
-
-        // Save color + pages off for alpha: file created on
-        // first save, applies live, unknown keys preserved.
-        brain
-            .space_config_write("s1", "color", Some(&json!("#39c5cf")))
-            .unwrap();
-        assert!(a.join(".herdr/config.json").exists());
-        let raw = std::fs::read_to_string(a.join(".herdr/config.json"))
-            .unwrap();
-        std::fs::write(
-            a.join(".herdr/config.json"),
-            raw.replace(
-                "\"color\": \"#39c5cf\"",
-                "\"color\": \"#39c5cf\", \"env\": {\"X\": \"1\"}",
-            ),
-        )
-        .unwrap();
-        brain
-            .space_config_write("s1", "web.pages", Some(&json!(false)))
-            .unwrap();
-        let snap = brain.snapshot_value();
-        assert_eq!(snap["spaces"][0]["color"], "#39c5cf");
-        let pages = snap["static_pages"].as_array().unwrap();
-        assert_eq!(pages.len(), 1, "{pages:?}");
-        assert_eq!(pages[0]["slug"], "beta");
-        let entry = &snap["space_configs"][0];
-        assert_eq!(entry["values"]["color"]["source"], "this space");
-        assert!(
-            entry["warnings"][0]
-                .as_str()
-                .unwrap()
-                .contains("\"env\""),
-            "{entry:?}"
-        );
-        // Unknown key survived the daemon write.
-        let raw: Value = serde_json::from_str(
-            &std::fs::read_to_string(a.join(".herdr/config.json"))
-                .unwrap(),
-        )
-        .unwrap();
-        assert_eq!(raw["env"]["X"], "1");
-
-        // pages_dir rename for beta serves site/ instead.
-        brain
-            .space_config_write(
-                "s2",
-                "web.pages_dir",
-                Some(&json!("site")),
-            )
-            .unwrap();
-        let snap = brain.snapshot_value();
-        let pages = snap["static_pages"].as_array().unwrap();
-        assert_eq!(pages.len(), 1, "{pages:?}");
-        assert_eq!(pages[0]["pages"][0]["name"], "index.html");
-
-        // Escape + unknown pinned + unknown space refused.
+        assert_eq!(snap["plan_items"][0]["stale"], true);
+        let err = brain
+            .click_card_action("gh-1", "refresh", None, "web:test")
+            .unwrap_err();
+        assert!(err.contains("expired"), "{err}");
+        // Validation: bad column / url / duplicate / takeover.
         assert!(brain
-            .space_config_write(
-                "s2",
-                "web.pages_dir",
-                Some(&json!("../outside")),
+            .publish_plan_items(
+                &json!({"items": [{"id": "x", "title": "t", "column": "bogus"}]}),
+                "mod:forge",
             )
             .is_err());
         assert!(brain
-            .space_config_write(
-                "s2",
-                "pinned_mods",
-                Some(&json!(["nope"])),
+            .publish_plan_items(
+                &json!({"items": [{"id": "x", "title": "t",
+                                   "url": "javascript:alert(1)"}]}),
+                "mod:forge",
             )
             .is_err());
         assert!(brain
-            .space_config_write("nope", "color", Some(&json!("#39c5cf")))
-            .is_err());
-
-        // Reset removes only that key; pages serve again.
-        brain.space_config_write("s1", "web.pages", None).unwrap();
-        let snap = brain.snapshot_value();
-        assert_eq!(snap["static_pages"].as_array().unwrap().len(), 2);
-        assert_eq!(
-            snap["space_configs"][0]["values"]["color"]["value"],
-            "#39c5cf"
-        );
-
-        // Dashboard carries the Config editor (Space tab
-        // functional, Global labelled slice 2).
-        let dash = dashboard_html("test");
-        assert!(dash.contains("Global (slice 2)"));
-        assert!(dash.contains("/api/space-config"));
-        assert!(dash.contains("renderConfig"));
+            .publish_plan_items(
+                &json!({"items": [{"id": "gh-1", "title": "t"}]}),
+                "mod:other",
+            )
+            .unwrap_err()
+            .contains("already owned"));
+        // Plan page renders columns + filters, dashboard links it.
+        let page = plan_html("test");
+        assert!(page.contains("Needs you"));
+        assert!(page.contains("f-provider"));
+        assert!(page.contains("stale — publisher not running?"));
+        assert!(dashboard_html("test").contains("href=\"/plan\""));
     }
-
 }
