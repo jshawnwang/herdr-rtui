@@ -5229,7 +5229,7 @@ h1{{font-size:1rem;margin:0 0 .25rem}} h2{{font-size:.85rem;text-transform:upper
 .dot{{width:.6rem;height:.6rem;border-radius:50%;background:#5b6577;flex:none;align-self:center}}
 .blocked .dot,.needs-you .dot{{background:#e8b13c}} .working .dot{{background:#57c785}}
 .error .dot{{background:#e05d5d}} .done .dot{{background:#4c8dff}}
-.dim{{color:#8fa3bf}} .grow{{flex:1}} a{{color:#7aa2f7}} a.row{{text-decoration:none;color:inherit;cursor:pointer}} a.row:hover{{border-color:#39415a}} a.row:focus-visible{{outline:2px solid #7aa2f7;outline-offset:1px}} a.page-link{{margin-left:1.4rem}} button{{background:#232936;color:#d8dee9;border:1px solid #39415a;border-radius:.35rem;padding:.2rem .6rem;cursor:pointer;font:inherit}}
+.dim{{color:#8fa3bf}} .grow{{flex:1}} a{{color:#7aa2f7}} a.row{{text-decoration:none;color:inherit;cursor:pointer}} a.row:hover{{border-color:#39415a}} a.row:focus-visible{{outline:2px solid #7aa2f7;outline-offset:1px}} a.page-link{{margin-left:1.4rem}} button.tab-active{{background:#7aa2f7;color:#0b0e14;border-color:#7aa2f7;font-weight:700}} button.tab-inactive{{opacity:.55}} button{{background:#232936;color:#d8dee9;border:1px solid #39415a;border-radius:.35rem;padding:.2rem .6rem;cursor:pointer;font:inherit}}
 button:disabled{{opacity:.45;cursor:default}} .body{{flex-basis:100%}} .body code{{background:#161a21;padding:.05rem .3rem;border-radius:.25rem}}
 #stale{{color:#e8b13c}} iframe{{width:100%;height:24rem;border:1px solid #262b36;border-radius:.4rem;background:#fff}}
 .badge{{color:#8fa3bf;border:1px solid #39415a;border-radius:.6rem;padding:.05rem .45rem;font-size:.75rem}}
@@ -5612,15 +5612,17 @@ function renderConfig() {{
   box.textContent = '';
   box.appendChild(el('h2', null, 'Config'));
   const tabs = el('div','row');
-  const globalTab = el('button', null, 'Global');
-  globalTab.disabled = configTab === 'global';
+  const globalTab = el('button',
+    configTab === 'global' ? 'tab-active' : 'tab-inactive', 'Global');
+  globalTab.setAttribute('aria-pressed', configTab === 'global');
   globalTab.onclick = () => {{
     configTab = 'global'; configGuard = '';
     globalTab.blur(); renderConfig();
   }};
   tabs.appendChild(globalTab);
-  const spaceTab = el('button', null, 'Space');
-  spaceTab.disabled = configTab === 'space';
+  const spaceTab = el('button',
+    configTab === 'space' ? 'tab-active' : 'tab-inactive', 'Space');
+  spaceTab.setAttribute('aria-pressed', configTab === 'space');
   spaceTab.onclick = () => {{
     configTab = 'space'; configGuard = '';
     spaceTab.blur(); renderConfig();
