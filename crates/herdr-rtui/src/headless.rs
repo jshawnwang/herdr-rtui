@@ -1725,6 +1725,7 @@ pub fn panel_rows(
                         "decision": n.decision,
                         "monitor": n.monitor,
                         "selected": n.selected,
+                        "current": n.current,
                         "action": n.action.as_deref()
                             .filter(|a| panel_id_ok(a)),
                     })).collect();
