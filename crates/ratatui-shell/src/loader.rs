@@ -1732,7 +1732,7 @@ globalThis.herdr = (() => {
       nodeKinds: 15,
       exports: { same: 4, approximated: 86,
                  unsupported: 73, untested: 117 },
-      rtuiOnly: 32, verdict: "computed-by-verify",
+      rtuiOnly: 33, verdict: "computed-by-verify",
     }),
     hotkey: (key, action) => {
       globalThis.__rtui_hotkey_regs.push([String(key), String(action)]);
@@ -7782,7 +7782,7 @@ export default class M extends View {
         .unwrap();
         assert_eq!(
             n.text.as_deref(),
-            Some("rtui v1 rows=9 kinds=15 rtuiOnly=32 computed-by-verify")
+            Some("rtui v1 rows=9 kinds=15 rtuiOnly=33 computed-by-verify")
         );
     }
 
