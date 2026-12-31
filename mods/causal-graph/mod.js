@@ -6,7 +6,10 @@
 // Input: `causal-graph.json` in the selected terminal's
 // workdir (guarded readFile(), read-only, 64 KiB cap; a
 // generic flow/manifest JSON imports directly too, refs
-// #625, see flow.js), else `causal-flow.json`, else
+// #625/#773, see flow.js: kind "end" terminal node, and
+// an empty-nodes manifest shows title/agent/guide/inputs
+// with an honest no-nodes note instead of a graph), else
+// `causal-flow.json`, else
 // `causal-graph.mmd` (Mermaid subset, see mermaid.js), or any
 // other workdir *.json/*.mmd picked by click, or props().path
 // when opened as an overlay. With no file it shows the
@@ -116,7 +119,11 @@ function validate(g) {
   if (g.schema !== "causal-graph/v1")
     return "schema is " + JSON.stringify(g.schema || null) +
       ", want \"causal-graph/v1\"";
-  if (!Array.isArray(g.steps) || !g.steps.length) return "steps[] missing or empty";
+  if (!Array.isArray(g.steps)) return "steps[] missing";
+  // Empty steps only for an empty-nodes flow manifest
+  // (refs #773); causal-graph/v1 still needs real steps.
+  if (!g.steps.length && g.no_nodes !== true)
+    return "steps[] missing or empty";
   if (!Array.isArray(g.nodes)) return "nodes[] missing";
   return "";
 }
@@ -314,11 +321,21 @@ export default function render() {
         { weight: 1, active: i === selected });
     });
   if (!rows.length)
-    rows.push(text("(no " + filter + " steps — Esc clears filter)",
+    rows.push(text(graph.no_nodes
+      ? "(no nodes in this flow manifest — no graph to draw)"
+      : "(no " + filter + " steps — Esc clears filter)",
       { fg: t.muted }));
 
   let panelLines;
-  if (panel === "graph") {
+  if (panel === "graph" && graph.no_nodes) {
+    panelLines = [
+      paragraph("No nodes in this flow manifest — no graph to draw.",
+        { fg: t.muted }),
+      paragraph("Title, agent, guide and inputs still import; " +
+        "add flow.nodes to draw a flowchart.", { fg: t.muted }),
+    ];
+    if (meta.guide) panelLines.push(paragraph(meta.guide));
+  } else if (panel === "graph") {
     const modeRow = h_flex([
       button("cells", "causal_cells",
         { weight: 0, active: graphMode === "cells" }),
@@ -395,7 +412,14 @@ export default function render() {
       ...lines.slice(mermaidScroll).map((l) => paragraph(l)),
     ];
   } else if (!step) {
-    panelLines = [paragraph("No step selected.", { fg: t.muted })];
+    panelLines = [paragraph(graph.no_nodes
+      ? "No nodes in this flow manifest — no graph to draw."
+      : "No step selected.", { fg: t.muted })];
+    if (meta.guide) panelLines.push(paragraph(meta.guide));
+    if (graph.no_nodes && (graph.inputs || []).length)
+      panelLines.push(paragraph(
+        "Declared inputs are in the inputs panel (Enter cycles panels).",
+        { fg: t.muted }));
   } else if (panel === "evidence") {
     const byId = Object.fromEntries(
       (graph.evidence || []).map((e) => [e.id, e]));
@@ -428,6 +452,8 @@ export default function render() {
         { fg: color[stepStatus(step)] }),
     ];
     if (node.detail) panelLines.push(paragraph(node.detail, { fg: t.muted }));
+    if (meta.guide)
+      panelLines.push(paragraph("guide: " + meta.guide, { fg: t.muted }));
   }
 
   const title = "causal-graph · " + (meta.title || "untitled") +
