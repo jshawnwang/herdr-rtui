@@ -11,11 +11,16 @@
 //! blocking accept + condvar waits, never a poll loop.
 //! Space pages (refs #784): a local space's working-dir
 //! `pages/` serves at `/localhost/<slug>/`, read-only
-//! discovery, never auto-created.
+//! discovery, never auto-created. Per-space config
+//! (refs #787 slice 1): the Config section edits each
+//! space's `.herdr/config.json` safe keys (color,
+//! web.pages/pages_dir, stack_default, pinned installed
+//! mods); the daemon validates, writes the file and
+//! applies live — files stay the source of truth.
 //!
 //! Principle: Honesty (primary), Agent communication (secondary), UI (secondary).
 //! Class: just-us.
-//! Boundary: loopback + token only, never LAN/public in v1; declared actions only, no generic exec, no config forms, no terminal-in-browser.
+//! Boundary: loopback + token only, never LAN/public in v1; declared actions only, no generic exec, space-config safe keys only (no env/command/code from .herdr/config.json), no terminal-in-browser.
 //! Stock upstream: no equivalent in in-repo upstream docs (herdr-app GUI UNVERIFIED); `"web": false` opts out entirely.
 
 use serde_json::{json, Value};
@@ -126,6 +131,35 @@ fn constant_time_eq(a: &str, b: &str) -> bool {
     diff == 0
 }
 
+/// Global config defaults under per-space overrides
+/// (refs #787): settings.json values + their source
+/// (`settings.json` | `default`) for the Config editor
+/// badges, plus installed mod names pinned_mods may
+/// name. Wired by the daemon from its config; tests and
+/// a config-less daemon keep plain defaults.
+#[derive(Clone)]
+pub struct SpaceDefaults {
+    pub stack_default: bool,
+    pub stack_source: String,
+    pub space_colors: std::collections::BTreeMap<String, String>,
+    pub pinned_mods: Vec<String>,
+    pub pinned_source: String,
+    pub installed_mods: Vec<String>,
+}
+
+impl Default for SpaceDefaults {
+    fn default() -> Self {
+        SpaceDefaults {
+            stack_default: true,
+            stack_source: "default".into(),
+            space_colors: std::collections::BTreeMap::new(),
+            pinned_mods: Vec::new(),
+            pinned_source: "default".into(),
+            installed_mods: Vec::new(),
+        }
+    }
+}
+
 /// Shared dashboard brain state, owned by the headless
 /// daemon. The refresh loop feeds it the headless
 /// snapshot; web handlers and headless verbs read/write
@@ -173,6 +207,21 @@ struct Inner {
     /// "since the daemon first saw this status", never
     /// a guessed agent start time.
     pane_status_since: HashMap<String, (String, u64)>,
+    /// Global defaults under per-space config (#787).
+    space_defaults: SpaceDefaults,
+    /// Per-space config read cache (refs #787): space
+    /// dir -> (config path, mtime, len, parsed). An
+    /// external edit changes mtime/len and applies on
+    /// the next enrichment; idle stays stat-only.
+    space_config_cache: HashMap<
+        String,
+        (
+            PathBuf,
+            Option<std::time::SystemTime>,
+            u64,
+            crate::space_config::SpaceConfig,
+        ),
+    >,
     cards: Vec<Card>,
     reports: Vec<Report>,
     html_pages: Vec<HtmlPage>,
@@ -418,6 +467,8 @@ impl Brain {
                 core_acks: HashMap::new(),
                 static_pages_cache: None,
                 pane_status_since: HashMap::new(),
+                space_defaults: SpaceDefaults::default(),
+                space_config_cache: HashMap::new(),
                 cards: Vec::new(),
                 reports: Vec::new(),
                 html_pages: Vec::new(),
@@ -725,6 +776,91 @@ impl Brain {
             "type": "event", "event": "snapshot.invalidated",
         }));
         Ok(json!({"ok": true, "pane": pane, "acked": true}))
+    }
+
+    /// Wire global config defaults under per-space
+    /// overrides (refs #787); called by the daemon once
+    /// at startup from its loaded config.
+    pub fn set_space_defaults(&self, defaults: SpaceDefaults) {
+        let mut inner = self.inner.lock().unwrap();
+        inner.space_defaults = defaults;
+        inner.space_config_cache.clear();
+        inner.static_pages_cache = None;
+        inner.serial += 1;
+    }
+
+    /// Web Config Space-tab write (refs #787 slice 1):
+    /// resolve the space from the current snapshot (never
+    /// a client-supplied path), validate + write its
+    /// `.herdr/config.json` safe key (`value: None` =
+    /// Reset), clear caches so it applies live, and
+    /// return the updated editor entry.
+    pub fn space_config_write(
+        &self,
+        space_id: &str,
+        key: &str,
+        value: Option<&Value>,
+    ) -> Result<Value, String> {
+        let (dir, installed) = {
+            let inner = self.inner.lock().unwrap();
+            let space = inner
+                .snapshot
+                .get("spaces")
+                .and_then(Value::as_array)
+                .and_then(|spaces| {
+                    spaces.iter().find(|sp| {
+                        sp.get("id").and_then(Value::as_str)
+                            == Some(space_id)
+                    })
+                })
+                .ok_or_else(|| {
+                    format!("space config: unknown space {space_id}")
+                })?;
+            if space.get("machine").and_then(Value::as_str)
+                != Some("local")
+            {
+                return Err(
+                    "space config: remote spaces have no local .herdr/config.json here"
+                        .into(),
+                );
+            }
+            let dir = space
+                .get("dir")
+                .and_then(Value::as_str)
+                .filter(|d| !d.is_empty())
+                .ok_or_else(|| {
+                    "space config: space has no working dir".to_string()
+                })?
+                .to_string();
+            (dir, inner.space_defaults.installed_mods.clone())
+        };
+        let path = crate::space_config::write_key(
+            Path::new(&dir),
+            key,
+            value,
+            &installed,
+        )?;
+        let entry = {
+            let mut inner = self.inner.lock().unwrap();
+            inner.space_config_cache.remove(&dir);
+            inner.static_pages_cache = None;
+            inner.serial += 1;
+            space_configs_locked(&mut inner)
+                .into_iter()
+                .find(|e| {
+                    e.get("id").and_then(Value::as_str) == Some(space_id)
+                })
+                .unwrap_or(Value::Null)
+        };
+        self.changed.notify_all();
+        self.broadcast(json!({
+            "type": "event", "event": "snapshot.invalidated",
+        }));
+        Ok(json!({
+            "ok": true,
+            "path": path.display().to_string(),
+            "space_config": entry,
+        }))
     }
 
     /// Publish/update a declarative card (refs #782).
@@ -1197,6 +1333,162 @@ fn web_value_locked(inner: &Inner, include_link: bool) -> Value {
 }
 
 
+// --- Per-space config (refs #787 slice 1) ---
+
+/// Cached `.herdr/config.json` for one space dir:
+/// discovery stats ancestors, the parsed file is reused
+/// while path+mtime+len hold, so snapshot enrichment at
+/// idle never re-reads config files. An external edit
+/// (mtime/len change) applies on the next enrichment.
+fn space_config_cached(
+    inner: &mut Inner,
+    dir: &str,
+) -> crate::space_config::SpaceConfig {
+    let home = crate::config::user_home();
+    let Some((ancestor, path)) =
+        crate::space_config::find_config_path(Path::new(dir), &home)
+    else {
+        inner.space_config_cache.remove(dir);
+        return crate::space_config::SpaceConfig::default();
+    };
+    let meta = std::fs::metadata(&path).ok();
+    let mtime = meta.as_ref().and_then(|m| m.modified().ok());
+    let len = meta.as_ref().map(|m| m.len()).unwrap_or(0);
+    if let Some((cached_path, cached_mtime, cached_len, cfg)) =
+        inner.space_config_cache.get(dir)
+    {
+        if *cached_path == path
+            && *cached_mtime == mtime
+            && *cached_len == len
+        {
+            return cfg.clone();
+        }
+    }
+    let cfg = crate::space_config::load_config(
+        &ancestor,
+        &path,
+        &inner.space_defaults.installed_mods,
+    );
+    inner.space_config_cache.insert(
+        dir.to_string(),
+        (path, mtime, len, cfg.clone()),
+    );
+    cfg
+}
+
+/// One Config-editor entry per local space with a dir:
+/// effective value + source badge per safe key
+/// (`this space` | `settings.json` | `default`), the
+/// config path (would-be path + `exists: false` before
+/// first save), installed mods for the pinned picker,
+/// and every named warning.
+fn space_configs_locked(inner: &mut Inner) -> Vec<Value> {
+    let spaces: Vec<Value> = inner
+        .snapshot
+        .get("spaces")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let mut out = Vec::new();
+    for space in &spaces {
+        if space.get("machine").and_then(Value::as_str) != Some("local") {
+            continue;
+        }
+        let Some(dir) = space
+            .get("dir")
+            .and_then(Value::as_str)
+            .filter(|d| !d.is_empty())
+        else {
+            continue;
+        };
+        let label = space
+            .get("label")
+            .and_then(Value::as_str)
+            .unwrap_or("space")
+            .to_string();
+        let cfg = space_config_cached(inner, dir);
+        let defaults = inner.space_defaults.clone();
+        let mut warnings = cfg.warnings.clone();
+        // A configured pages_dir that exists but is not a
+        // jailed folder inside the space (symlink escape
+        // / not a dir) is refused at serve time — named
+        // here too, never silent.
+        if let Some(rel) = &cfg.web_pages_dir {
+            let candidate = Path::new(dir).join(rel);
+            if std::fs::symlink_metadata(&candidate).is_ok()
+                && pages_root(dir, rel).is_none()
+            {
+                warnings.push(format!(
+                    "space config: web.pages_dir {rel:?} for {label} refused (symlink escape or not a folder inside the space); pages not served"
+                ));
+            }
+        }
+        let color = match &cfg.color {
+            Some(color) => json!({"value": color, "source": "this space"}),
+            None => match defaults
+                .space_colors
+                .get(&format!("local/{label}"))
+                .or_else(|| defaults.space_colors.get(&label))
+            {
+                Some(color) => {
+                    json!({"value": color, "source": "settings.json"})
+                }
+                None => json!({"value": null, "source": "default"}),
+            },
+        };
+        let row = |value: Value, source: &str| {
+            json!({"value": value, "source": source})
+        };
+        let values = json!({
+            "color": color,
+            "web.pages": match cfg.web_pages {
+                Some(b) => row(json!(b), "this space"),
+                None => row(json!(true), "default"),
+            },
+            "web.pages_dir": match &cfg.web_pages_dir {
+                Some(d) => row(json!(d), "this space"),
+                None => row(json!("pages"), "default"),
+            },
+            "stack_default": match cfg.stack_default {
+                Some(b) => row(json!(b), "this space"),
+                None => row(
+                    json!(defaults.stack_default),
+                    &defaults.stack_source,
+                ),
+            },
+            "pinned_mods": match &cfg.pinned_mods {
+                Some(names) => row(json!(names), "this space"),
+                None => row(
+                    json!(defaults.pinned_mods),
+                    &defaults.pinned_source,
+                ),
+            },
+        });
+        let (path, exists) = match &cfg.path {
+            Some(path) => (path.display().to_string(), true),
+            None => (
+                Path::new(dir)
+                    .join(".herdr")
+                    .join("config.json")
+                    .display()
+                    .to_string(),
+                false,
+            ),
+        };
+        out.push(json!({
+            "id": space.get("id").cloned().unwrap_or(Value::Null),
+            "label": label,
+            "dir": dir,
+            "path": path,
+            "exists": exists,
+            "values": values,
+            "warnings": warnings,
+            "installed_mods": defaults.installed_mods,
+        }));
+    }
+    out
+}
+
 // --- Space pages (refs #784) ---
 
 /// One local space whose working dir has a `pages/`
@@ -1249,30 +1541,37 @@ fn space_slug(label: &str, dir: &str) -> String {
     "space".to_string()
 }
 
-/// Canonical `pages/` root for a space dir, or None.
-/// Read-only: never creates the folder. A symlinked
-/// `pages/` (escape out of the working dir) is refused,
-/// as is a missing/non-dir pages. Remote spaces never
-/// reach here (caller filters machine == local).
-fn pages_root(dir: &str) -> Option<PathBuf> {
-    let pages = Path::new(dir).join("pages");
+/// Canonical pages root for a space dir + relative
+/// folder (`pages` default, `web.pages_dir` override
+/// refs #787), or None. Read-only: never creates the
+/// folder. A symlinked folder (escape out of the
+/// working dir) is refused by strict canonical
+/// equality, as is a missing/non-dir folder. Remote
+/// spaces never reach here (caller filters local).
+fn pages_root(dir: &str, rel: &str) -> Option<PathBuf> {
+    let pages = Path::new(dir).join(rel);
     let meta = std::fs::symlink_metadata(&pages).ok()?;
     if !meta.file_type().is_dir() {
         return None;
     }
     let root = pages.canonicalize().ok()?;
     let dir_canon = Path::new(dir).canonicalize().ok()?;
-    if root != dir_canon.join("pages") {
+    if root != dir_canon.join(rel) {
         return None;
     }
     Some(root)
 }
 
-/// Local spaces with a `pages/` folder, snapshot order
-/// (stable rows), collision-safe slugs. Only spaces
-/// with pages are returned; a space without one is
-/// absent, never auto-created.
-fn space_pages(snapshot: &Value) -> Vec<SpacePages> {
+/// Local spaces with a served pages folder, snapshot
+/// order (stable rows), collision-safe slugs. Per-space
+/// config applies (refs #787): `web.pages: false`
+/// removes the space, `web.pages_dir` renames the
+/// folder. Only spaces with pages are returned; a space
+/// without one is absent, never auto-created.
+fn space_pages(
+    snapshot: &Value,
+    configs: &HashMap<String, crate::space_config::SpaceConfig>,
+) -> Vec<SpacePages> {
     let mut out: Vec<SpacePages> = Vec::new();
     let mut used: std::collections::HashSet<String> =
         std::collections::HashSet::new();
@@ -1290,7 +1589,14 @@ fn space_pages(snapshot: &Value) -> Vec<SpacePages> {
         if dir.is_empty() {
             continue;
         }
-        let Some(root) = pages_root(dir) else {
+        let cfg = configs.get(dir);
+        if cfg.and_then(|c| c.web_pages) == Some(false) {
+            continue;
+        }
+        let rel = cfg
+            .and_then(|c| c.web_pages_dir.as_deref())
+            .unwrap_or("pages");
+        let Some(root) = pages_root(dir, rel) else {
             continue;
         };
         let label = space
@@ -1405,7 +1711,41 @@ fn list_space_pages(slug: &str, root: &Path) -> (Vec<Value>, bool) {
 /// enrichment never walk pages trees at idle. Slug +
 /// label + href only, no absolute path, no token.
 fn static_pages_cached(inner: &mut Inner) -> Vec<Value> {
-    let key = inner
+    // Per-space config (refs #787) decides pages on/off
+    // + folder; its parsed values join the cache key so
+    // an external edit or web save relists at once.
+    let mut configs: HashMap<String, crate::space_config::SpaceConfig> =
+        HashMap::new();
+    if let Some(spaces) =
+        inner.snapshot.get("spaces").and_then(Value::as_array).cloned()
+    {
+        for space in &spaces {
+            if space.get("machine").and_then(Value::as_str) == Some("local")
+            {
+                if let Some(dir) = space
+                    .get("dir")
+                    .and_then(Value::as_str)
+                    .filter(|d| !d.is_empty())
+                {
+                    let cfg = space_config_cached(inner, dir);
+                    configs.insert(dir.to_string(), cfg);
+                }
+            }
+        }
+    }
+    let config_key = configs
+        .iter()
+        .map(|(dir, cfg)| {
+            format!(
+                "{dir}|{:?}|{:?}",
+                cfg.web_pages, cfg.web_pages_dir
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let key = format!(
+        "{}\n{config_key}",
+        inner
         .snapshot
         .get("spaces")
         .and_then(Value::as_array)
@@ -1423,13 +1763,14 @@ fn static_pages_cached(inner: &mut Inner) -> Vec<Value> {
                 .collect::<Vec<_>>()
                 .join("\n")
         })
-        .unwrap_or_default();
+        .unwrap_or_default()
+    );
     if let Some((cached_key, at, values)) = &inner.static_pages_cache {
         if *cached_key == key && at.elapsed() < Duration::from_secs(5) {
             return values.clone();
         }
     }
-    let values: Vec<Value> = space_pages(&inner.snapshot)
+    let values: Vec<Value> = space_pages(&inner.snapshot, &configs)
         .iter()
         .map(|sp| {
             let (pages, truncated) = list_space_pages(&sp.slug, &sp.root);
@@ -1675,6 +2016,29 @@ fn enrich_locked(inner: &mut Inner) -> Value {
             })
             .collect(),
     );
+    let space_configs = space_configs_locked(inner);
+    // Effective per-space color (refs #787) rides on the
+    // space row itself so every face shows the same
+    // identity colour; null/absent = no override.
+    if let Some(spaces) = out.get_mut("spaces").and_then(Value::as_array_mut)
+    {
+        for space in spaces.iter_mut() {
+            let id = space.get("id").cloned().unwrap_or(Value::Null);
+            if let Some(entry) =
+                space_configs.iter().find(|e| e.get("id") == Some(&id))
+            {
+                if let Some(color) = entry
+                    .get("values")
+                    .and_then(|v| v.get("color"))
+                    .and_then(|c| c.get("value"))
+                    .and_then(Value::as_str)
+                {
+                    space["color"] = json!(color);
+                }
+            }
+        }
+    }
+    out["space_configs"] = Value::Array(space_configs);
     let static_pages = static_pages_cached(inner);
     out["agents"] = Value::Array(agent_values(inner, &static_pages));
     out["static_pages"] = Value::Array(static_pages);
@@ -2021,6 +2385,39 @@ fn handle_connection(brain: &Brain, mut stream: TcpStream, port: u16) {
                 ),
             }
         }
+        ("POST", "/api/space-config") => {
+            if !authed(brain, &req, port) {
+                respond_json(
+                    &mut stream,
+                    "401 Unauthorized",
+                    &json!({"error": "web: token required"}),
+                );
+                return;
+            }
+            let body: Value =
+                serde_json::from_slice(&req.body).unwrap_or(Value::Null);
+            let result = match (
+                body.get("space").and_then(Value::as_str),
+                body.get("key").and_then(Value::as_str),
+            ) {
+                (Some(space), Some(key)) => {
+                    let value = body.get("value").filter(|v| !v.is_null());
+                    brain.space_config_write(space, key, value)
+                }
+                _ => Err(
+                    "space config: space + key required (value null = Reset)"
+                        .into(),
+                ),
+            };
+            match result {
+                Ok(value) => respond_json(&mut stream, "200 OK", &value),
+                Err(e) => respond_json(
+                    &mut stream,
+                    "400 Bad Request",
+                    &json!({"error": e}),
+                ),
+            }
+        }
         ("GET", "/ws") => {
             if !authed(brain, &req, port) {
                 respond_json(
@@ -2302,7 +2699,39 @@ fn serve_space_pages(brain: &Brain, stream: &mut TcpStream, raw_path: &str) {
     };
     let slug = percent_decode(slug_raw);
     let snapshot = brain.base_snapshot();
-    let Some(space) = space_pages(&snapshot)
+    // Per-space config at request time (refs #787):
+    // web.pages off / pages_dir rename apply live, no
+    // cache between the file and the serve decision.
+    let installed = brain
+        .inner
+        .lock()
+        .unwrap()
+        .space_defaults
+        .installed_mods
+        .clone();
+    let mut configs: HashMap<String, crate::space_config::SpaceConfig> =
+        HashMap::new();
+    if let Some(spaces) = snapshot.get("spaces").and_then(Value::as_array) {
+        for space in spaces {
+            if space.get("machine").and_then(Value::as_str) == Some("local")
+            {
+                if let Some(dir) = space
+                    .get("dir")
+                    .and_then(Value::as_str)
+                    .filter(|d| !d.is_empty())
+                {
+                    configs.insert(
+                        dir.to_string(),
+                        crate::space_config::discover(
+                            Path::new(dir),
+                            &installed,
+                        ),
+                    );
+                }
+            }
+        }
+    }
+    let Some(space) = space_pages(&snapshot, &configs)
         .into_iter()
         .find(|sp| sp.slug == slug)
     else {
@@ -2687,10 +3116,13 @@ h1{{font-size:1rem;margin:0 0 .25rem}} h2{{font-size:.85rem;text-transform:upper
 .dim{{color:#8fa3bf}} .grow{{flex:1}} a{{color:#7aa2f7}} a.row{{text-decoration:none;color:inherit;cursor:pointer}} a.row:hover{{border-color:#39415a}} a.row:focus-visible{{outline:2px solid #7aa2f7;outline-offset:1px}} a.page-link{{margin-left:1.4rem}} button{{background:#232936;color:#d8dee9;border:1px solid #39415a;border-radius:.35rem;padding:.2rem .6rem;cursor:pointer;font:inherit}}
 button:disabled{{opacity:.45;cursor:default}} .body{{white-space:pre-wrap;flex-basis:100%}}
 #stale{{color:#e8b13c}} iframe{{width:100%;height:24rem;border:1px solid #262b36;border-radius:.4rem;background:#fff}}
+.badge{{color:#8fa3bf;border:1px solid #39415a;border-radius:.6rem;padding:.05rem .45rem;font-size:.75rem}}
+input,select{{background:#232936;color:#d8dee9;border:1px solid #39415a;border-radius:.35rem;padding:.2rem .4rem;font:inherit}}
+input[type=color]{{padding:0;width:2.2rem;height:1.6rem}} label{{display:inline-flex;gap:.3rem;align-items:center;margin-right:.6rem}}
 </style></head><body>
 <h1>herdr-rtui · {session}</h1>
 <div class="dim" id="meta">connecting…</div><div id="stale"></div>
-<main id="app"></main>
+<main id="app"></main><section id="config"></section>
 <script>
 "use strict";
 const seenOrder = new Map(); let orderCounter = 0;
@@ -2785,6 +3217,7 @@ function render() {{
   }}
   for (const s of stableSort(snap.spaces || [], s => 'space:' + s.id)) {{
     const r = row(s.status === 'blocked' ? 'blocked' : s.status === 'working' ? 'working' : '');
+    if (s.color) r.firstChild.style.background = s.color;
     r.appendChild(el('span','grow', s.label));
     r.appendChild(el('span','dim', s.machine + ' · ' + s.panes + ' panes' +
       (s.status ? ' · ' + s.status : '')));
@@ -2863,6 +3296,153 @@ function render() {{
     r.appendChild(el('span','dim', m.error || 'broken'));
     box.appendChild(r);
   }}
+  renderConfig();
+}}
+
+// Config (refs #787 slice 1): Space tab edits each
+// space's .herdr/config.json safe keys through the
+// daemon; Global tab is slice 2, labelled not faked.
+// Re-render guard: unchanged entries or focus inside
+// the editor keeps in-progress input across WebSocket
+// snapshot updates.
+let configSpaceId = null;
+let configGuard = '';
+async function postSpaceConfig(body, btn) {{
+  if (btn) btn.disabled = true;
+  try {{
+    const r = await fetch('/api/space-config', {{method:'POST',
+      headers:{{'Content-Type':'application/json'}}, body: JSON.stringify(body)}});
+    const v = await r.json().catch(() => ({{}}));
+    if (!r.ok) alert(v.error || ('space config save failed: ' + r.status));
+    else {{
+      configGuard = '';
+      const s = await fetch('/api/snapshot');
+      if (s.ok) applySnapshot(await s.json());
+    }}
+  }} catch (e) {{ alert('space config save failed: ' + e); }}
+  if (btn) btn.disabled = false;
+}}
+function configRow(entry, key, label, control, readValue) {{
+  const info = entry.values[key] || {{value:null, source:'default'}};
+  const r = el('div','row');
+  r.appendChild(el('span','grow', label));
+  r.appendChild(control);
+  r.appendChild(el('span','badge', info.source));
+  const save = el('button', null, 'Save');
+  save.onclick = () => postSpaceConfig(
+    {{space: entry.id, key:key, value: readValue()}}, save);
+  r.appendChild(save);
+  const reset = el('button', null, 'Reset');
+  reset.disabled = info.source !== 'this space';
+  reset.title = 'Remove this key from .herdr/config.json (other keys kept)';
+  reset.onclick = () => postSpaceConfig(
+    {{space: entry.id, key:key, value:null}}, reset);
+  r.appendChild(reset);
+  return r;
+}}
+function renderConfig() {{
+  const box = document.getElementById('config');
+  if (!box || !snap) return;
+  const entries = snap.space_configs || [];
+  const guard = JSON.stringify(entries);
+  if (guard === configGuard) return;
+  if (box.contains(document.activeElement)) return;
+  configGuard = guard;
+  box.textContent = '';
+  box.appendChild(el('h2', null, 'Config'));
+  const tabs = el('div','row');
+  const globalTab = el('button', null, 'Global (slice 2)');
+  globalTab.disabled = true;
+  globalTab.title = 'Global settings.json editor lands in slice 2 (#787)';
+  tabs.appendChild(globalTab);
+  const spaceTab = el('button', null, 'Space');
+  spaceTab.disabled = true;
+  tabs.appendChild(spaceTab);
+  tabs.appendChild(el('span','dim',
+    '.herdr/config.json safe keys; settings.json stays the global default'));
+  box.appendChild(tabs);
+  if (!entries.length) {{
+    box.appendChild(el('div','dim',
+      'no local spaces with a working dir yet'));
+    return;
+  }}
+  const entry = entries.find(e => e.id === configSpaceId) || entries[0];
+  configSpaceId = entry.id;
+  const pick = el('div','row');
+  pick.appendChild(el('span','grow','Space'));
+  const select = document.createElement('select');
+  for (const e of entries) {{
+    const opt = document.createElement('option');
+    opt.value = e.id; opt.textContent = e.label;
+    opt.selected = e.id === entry.id;
+    select.appendChild(opt);
+  }}
+  select.onchange = () => {{
+    configSpaceId = select.value; configGuard = ''; renderConfig();
+  }};
+  pick.appendChild(select);
+  box.appendChild(pick);
+  box.appendChild(el('div','dim', entry.path + (entry.exists ? '' :
+    ' — not created yet, created on first save')));
+  for (const w of entry.warnings || []) {{
+    const r = row('error');
+    r.appendChild(el('span','grow', w));
+    box.appendChild(r);
+  }}
+  const values = entry.values;
+  // color: picker + hex text, kept in sync
+  const colorWrap = el('span');
+  const colorPick = document.createElement('input');
+  colorPick.type = 'color';
+  colorPick.value = values.color.value || '#888888';
+  const colorText = document.createElement('input');
+  colorText.type = 'text'; colorText.size = 8;
+  colorText.placeholder = '#rrggbb';
+  colorText.value = values.color.value || '';
+  colorPick.oninput = () => {{ colorText.value = colorPick.value; }};
+  colorText.onchange = () => {{
+    if (/^#[0-9a-fA-F]{{6}}$/.test(colorText.value))
+      colorPick.value = colorText.value;
+  }};
+  colorWrap.appendChild(colorPick);
+  colorWrap.appendChild(colorText);
+  box.appendChild(configRow(entry, 'color', 'color', colorWrap,
+    () => colorText.value.trim()));
+  const boolControl = (key) => {{
+    const input = document.createElement('input');
+    input.type = 'checkbox';
+    input.checked = !!values[key].value;
+    return input;
+  }};
+  const pagesBox = boolControl('web.pages');
+  box.appendChild(configRow(entry, 'web.pages', 'web.pages', pagesBox,
+    () => pagesBox.checked));
+  const dirInput = document.createElement('input');
+  dirInput.type = 'text'; dirInput.size = 16;
+  dirInput.value = values['web.pages_dir'].value || 'pages';
+  box.appendChild(configRow(entry, 'web.pages_dir', 'web.pages_dir',
+    dirInput, () => dirInput.value.trim()));
+  const stackBox = boolControl('stack_default');
+  box.appendChild(configRow(entry, 'stack_default', 'stack_default',
+    stackBox, () => stackBox.checked));
+  const pinnedWrap = el('span');
+  const pinnedBoxes = [];
+  if (!(entry.installed_mods || []).length) {{
+    pinnedWrap.appendChild(el('span','dim','no installed mods'));
+  }}
+  for (const name of entry.installed_mods || []) {{
+    const label = document.createElement('label');
+    const input = document.createElement('input');
+    input.type = 'checkbox'; input.value = name;
+    input.checked = (values.pinned_mods.value || []).includes(name);
+    label.appendChild(input);
+    label.appendChild(document.createTextNode(name));
+    pinnedWrap.appendChild(label);
+    pinnedBoxes.push(input);
+  }}
+  box.appendChild(configRow(entry, 'pinned_mods', 'pinned_mods',
+    pinnedWrap,
+    () => pinnedBoxes.filter(b => b.checked).map(b => b.value)));
 }}
 function cardRow(c) {{
   const r = row(c.status);
@@ -4383,4 +4963,147 @@ mod tests {
         assert!(dash.contains("link.href = a.href"));
         assert!(dash.contains("r.appendChild(agentLink(p))"));
     }
+    #[test]
+    fn space_config_editor_pages_apply_and_warnings_787() {
+        let base = std::env::temp_dir().join(format!(
+            "herdr-rtui-web-test-{}-space-config",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        let a = base.join("alpha");
+        let b = base.join("beta");
+        for dir in [&a, &b] {
+            std::fs::create_dir_all(dir.join("pages")).unwrap();
+            std::fs::write(dir.join("pages/index.html"), "pages")
+                .unwrap();
+        }
+        std::fs::create_dir_all(b.join("site")).unwrap();
+        std::fs::write(b.join("site/index.html"), "renamed").unwrap();
+        let brain = test_brain("space-config-brain");
+        brain.set_space_defaults(SpaceDefaults {
+            stack_default: false,
+            stack_source: "settings.json".into(),
+            space_colors: [("beta".to_string(), "#123456".to_string())]
+                .into_iter()
+                .collect(),
+            pinned_mods: vec!["clock".into()],
+            pinned_source: "settings.json".into(),
+            installed_mods: vec!["clock".into(), "files".into()],
+        });
+        let space = |id: &str, label: &str, dir: &PathBuf| {
+            json!({"id": id, "label": label, "machine": "local",
+                   "dir": dir.display().to_string(), "panes": 1,
+                   "status": null})
+        };
+        brain.set_snapshot(json!({
+            "type": "snapshot", "live": true, "source": "hc",
+            "machines": [], "panes": [], "mods": [], "handover": null,
+            "spaces": [space("s1", "alpha", &a), space("s2", "beta", &b)],
+        }));
+        // No file yet: defaults + settings.json badges, no
+        // .herdr created by reading.
+        let snap = brain.snapshot_value();
+        let entries = snap["space_configs"].as_array().unwrap();
+        assert_eq!(entries.len(), 2, "{entries:?}");
+        assert_eq!(entries[0]["exists"], false);
+        assert_eq!(entries[0]["values"]["web.pages"]["source"], "default");
+        assert_eq!(
+            entries[0]["values"]["stack_default"]["source"],
+            "settings.json"
+        );
+        assert_eq!(entries[1]["values"]["color"]["value"], "#123456");
+        assert_eq!(snap["spaces"][1]["color"], "#123456");
+        assert!(!a.join(".herdr").exists());
+        assert_eq!(snap["static_pages"].as_array().unwrap().len(), 2);
+
+        // Save color + pages off for alpha: file created on
+        // first save, applies live, unknown keys preserved.
+        brain
+            .space_config_write("s1", "color", Some(&json!("#39c5cf")))
+            .unwrap();
+        assert!(a.join(".herdr/config.json").exists());
+        let raw = std::fs::read_to_string(a.join(".herdr/config.json"))
+            .unwrap();
+        std::fs::write(
+            a.join(".herdr/config.json"),
+            raw.replace(
+                "\"color\": \"#39c5cf\"",
+                "\"color\": \"#39c5cf\", \"env\": {\"X\": \"1\"}",
+            ),
+        )
+        .unwrap();
+        brain
+            .space_config_write("s1", "web.pages", Some(&json!(false)))
+            .unwrap();
+        let snap = brain.snapshot_value();
+        assert_eq!(snap["spaces"][0]["color"], "#39c5cf");
+        let pages = snap["static_pages"].as_array().unwrap();
+        assert_eq!(pages.len(), 1, "{pages:?}");
+        assert_eq!(pages[0]["slug"], "beta");
+        let entry = &snap["space_configs"][0];
+        assert_eq!(entry["values"]["color"]["source"], "this space");
+        assert!(
+            entry["warnings"][0]
+                .as_str()
+                .unwrap()
+                .contains("\"env\""),
+            "{entry:?}"
+        );
+        // Unknown key survived the daemon write.
+        let raw: Value = serde_json::from_str(
+            &std::fs::read_to_string(a.join(".herdr/config.json"))
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(raw["env"]["X"], "1");
+
+        // pages_dir rename for beta serves site/ instead.
+        brain
+            .space_config_write(
+                "s2",
+                "web.pages_dir",
+                Some(&json!("site")),
+            )
+            .unwrap();
+        let snap = brain.snapshot_value();
+        let pages = snap["static_pages"].as_array().unwrap();
+        assert_eq!(pages.len(), 1, "{pages:?}");
+        assert_eq!(pages[0]["pages"][0]["name"], "index.html");
+
+        // Escape + unknown pinned + unknown space refused.
+        assert!(brain
+            .space_config_write(
+                "s2",
+                "web.pages_dir",
+                Some(&json!("../outside")),
+            )
+            .is_err());
+        assert!(brain
+            .space_config_write(
+                "s2",
+                "pinned_mods",
+                Some(&json!(["nope"])),
+            )
+            .is_err());
+        assert!(brain
+            .space_config_write("nope", "color", Some(&json!("#39c5cf")))
+            .is_err());
+
+        // Reset removes only that key; pages serve again.
+        brain.space_config_write("s1", "web.pages", None).unwrap();
+        let snap = brain.snapshot_value();
+        assert_eq!(snap["static_pages"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            snap["space_configs"][0]["values"]["color"]["value"],
+            "#39c5cf"
+        );
+
+        // Dashboard carries the Config editor (Space tab
+        // functional, Global labelled slice 2).
+        let dash = dashboard_html("test");
+        assert!(dash.contains("Global (slice 2)"));
+        assert!(dash.contains("/api/space-config"));
+        assert!(dash.contains("renderConfig"));
+    }
+
 }

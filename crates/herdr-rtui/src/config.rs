@@ -6428,7 +6428,7 @@ impl Config {
     /// Source of one effective setting for `/config`:
     /// `CLI` when a flag won, `settings` when the settings
     /// file (or a settings layer) set it, else `default`.
-    fn config_source(&self, key: &str) -> &'static str {
+    pub(crate) fn config_source(&self, key: &str) -> &'static str {
         let cli = self.report.applied.iter().any(|a| {
             a.starts_with(&format!("{key}=")) && a.ends_with("(cli)")
         });

@@ -192,6 +192,9 @@ mod sharing;
 mod tab_share;
 mod sidebar;
 mod space;
+// Per-space config .herdr/config.json, safe keys only
+// (refs #787).
+mod space_config;
 mod status;
 // Static universal verdict engine + generated registry
 // tables (refs #772).

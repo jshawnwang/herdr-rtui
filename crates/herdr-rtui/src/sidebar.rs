@@ -1271,6 +1271,17 @@ pub(crate) fn space_color_hex_id(id: &SpaceId, cfg: &config::Config) -> Option<S
     if !cfg.space_color {
         return None;
     }
+    // Per-space `.herdr/config.json` color (refs #787)
+    // wins over settings `space_colors`; the global
+    // `space_color: false` switch above still hides all
+    // identity colours. TTL-cached read, never per frame.
+    if id.machine == "local" {
+        if let Some(dir) = &id.dir {
+            if let Some(hex) = crate::space_config::color_for_dir(dir) {
+                return Some(hex);
+            }
+        }
+    }
     if let Some(hex) = cfg
         .space_colors
         .get(&id.key())
