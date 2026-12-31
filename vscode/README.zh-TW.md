@@ -80,14 +80,14 @@ assets 一起發布、版本一致（同一個 GitHub release 上的
    之前，側邊欄會誠實顯示（`live:false`）。
 
 2. 從與 rtui binary 相同的 release/dev assets 下載
-   `herdr-rtui-0.2.14.vsix`，然後安裝：
+   `herdr-rtui-0.2.15.vsix`，然後安裝：
 
    ```sh
-   code --install-extension herdr-rtui-0.2.14.vsix
+   code --install-extension herdr-rtui-0.2.15.vsix
    ```
 
    Extension 版本與 herdr-rtui release line 一致
-   （0.2.14 對應 rtui 0.2.14 dev/stable），不使用自己的編號。
+   （0.2.15 對應 rtui 0.2.15 dev/stable），不使用自己的編號。
 
    在瀏覽器版的 VS Code 家族編輯器（例如 Cloud Shell Editor）
    中，使用它提供的「Install from VSIX」上傳功能（如果有）——
@@ -110,7 +110,7 @@ assets 一起發布、版本一致（同一個 GitHub release 上的
 ```sh
 cd vscode
 node --test 'test/*.test.js'   # client 單元測試，fake socket server
-python3 ../scripts/package-vsix.py --expect-version 0.2.14 # 打包 .vsix（僅 stdlib）
+python3 ../scripts/package-vsix.py --expect-version 0.2.15 # 打包 .vsix（僅 stdlib）
 ```
 
 client 部分（`extension.js` 裡的 `HeadlessClient`）可以在沒有

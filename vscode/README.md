@@ -85,15 +85,15 @@ covered by its `SHA256SUMS.txt`).
    It never auto-launches herdr-core and never serves demo data;
    until hc appears the sidebar says so honestly (`live:false`).
 
-2. Download `herdr-rtui-0.2.14.vsix` from the same release/dev
+2. Download `herdr-rtui-0.2.15.vsix` from the same release/dev
    assets as your rtui binary, then install it:
 
    ```sh
-   code --install-extension herdr-rtui-0.2.14.vsix
+   code --install-extension herdr-rtui-0.2.15.vsix
    ```
 
    The extension version matches the herdr-rtui release line
-   (0.2.14 pairs with rtui 0.2.14 dev/stable), not its own
+   (0.2.15 pairs with rtui 0.2.15 dev/stable), not its own
    numbering.
 
    In a browser-hosted VS Code-family editor (for example Cloud
@@ -117,7 +117,7 @@ covered by its `SHA256SUMS.txt`).
 ```sh
 cd vscode
 node --test 'test/*.test.js'   # client unit tests, fake socket server
-python3 ../scripts/package-vsix.py --expect-version 0.2.14 # build the .vsix (stdlib only)
+python3 ../scripts/package-vsix.py --expect-version 0.2.15 # build the .vsix (stdlib only)
 ```
 
 The client half (`HeadlessClient` in `extension.js`) loads under

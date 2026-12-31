@@ -21,7 +21,7 @@
 
   ```sh
   wget https://github.com/jshawnwang/herdr-rtui/releases/download/dev/herdr-rtui-dev-x86_64-unknown-linux-musl.tar.gz
-  wget https://github.com/jshawnwang/herdr-rtui/releases/download/dev/herdr-rtui-0.2.14.vsix
+  wget https://github.com/jshawnwang/herdr-rtui/releases/download/dev/herdr-rtui-0.2.16.vsix
   wget https://github.com/jshawnwang/herdr-rtui/releases/download/dev/SHA256SUMS.txt
   sha256sum -c SHA256SUMS.txt
   tar xzf herdr-rtui-dev-x86_64-unknown-linux-musl.tar.gz
@@ -52,9 +52,12 @@
   `full=true` + tag (the next patch the dev builds were
   prereleases of, e.g. `v0.2.10`), verify assets, then manual
   `npm-publish` run. npm never auto-publishes on release.
-  After it ships, sync `Cargo.toml` / npm / status lines to
-  that release so dev stamps roll to the following patch;
-  bumping them before the tag would make dev skip a patch.
+  Sync `Cargo.toml` / npm / status lines to the release in the
+  prep PR and tag the prep merge commit right after it lands
+  (refs #797): dev stamps then roll to the following patch
+  with no patch skipped. Do not let other merges land between
+  prep merge and tag, or dev would run ahead of the formal
+  release.
 
 ## Original v0.1.0 gate (historical)
 
