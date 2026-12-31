@@ -296,6 +296,9 @@ fn main() {
                     .to_string_lossy()
                     .into_owned(),
                 username: config::username(),
+                exe_dir: config::exe_dir()
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
                 prefix: prefix_spec(&args.cfg.prefix),
                 prefix_label: prefix_label(&args.cfg.prefix),
                 help_sections: help_sections(

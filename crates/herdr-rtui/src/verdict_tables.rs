@@ -102,6 +102,7 @@ pub(crate) const API_CLASSES: &[(&str, &str)] = &[
     ("theme", "approximated"),
     ("themes", "approximated"),
     ("updates", "unsupported"),
+    ("exeDir", "rtui-only"),
     ("username", "rtui-only"),
     ("watchFolder", "unsupported"),
     ("window", "approximated"),
