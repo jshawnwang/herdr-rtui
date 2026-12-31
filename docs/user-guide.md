@@ -87,7 +87,7 @@ in sync when a feature ships or changes (refs #595).
 | Sharing | hc machines; invite RPC unverified/unsent in guide | `hc-share://`/`hc-share-local://` pane invite, needs fork hc; cross-machine spawn stays on that machine (#472/#483) — [Sharing a pane](#sharing-a-pane-refs-472); layout tab sharing Viewer, dev builds (#735) — [Sharing a tab/layout](#sharing-a-tablayout-refs-735) |
 | Diagnostics | `herdr-app check` runs mod `init()` | `--debug`/`--check`/`--snapshot`/`--list-mods`, DBG overlay, `--report-issue`, `--skill` — [Diagnostics](#diagnostics) |
 | Pinned/dir/project mods | no equivalent in in-repo upstream docs (GUI UNVERIFIED) | pinned mods (up to 4, badge, hidden-running, #557); dir mods badge on cd-in (#576); project mods in `.herdr-mods/` with trust prompt, `"primary": true` chooses the badge (#582/#598) — [Mod discovery](#mod-discovery) |
-| Headless protocol | no equivalent in in-repo upstream docs (GUI UNVERIFIED) | `--headless` protocol v1 for frontends: 0600 Unix socket, JSON-lines `hello`/`snapshot` + `focus`/`ask`/`send`/`handover`/`space`/`open-terminal` commands + universal mods `mods[]`/`mod` open/panel declarative tree with live data + background ticker + read-only pty snapshots + backend-served panel.html escape hatch + static universal verdict in picker/`--list-mods`/install review/`--check`/`mods[]` (no mod code runs, capped Compatible, reasons named) (#617/#620/#626/#673/#686/#770/#772); internal web dashboard (ours, #782): daemon brain + browser face on 127.0.0.1:47890 + token, publish-card/report/html, declared approve/choose; space pages (ours, #784): local space working-dir `pages/` at `/localhost/<slug>/`; agent detail (ours, #786): Needs-you/Now rows link to `/localhost/agent/<slug>/`; per-space config (ours, #787 slice 1): `<space>/.herdr/config.json` safe keys (`color`, `web.pages`, `web.pages_dir`, `stack_default`, pinned installed mods) over `settings.json`, web Config Space tab editor, pinned-mods TUI dock apply a named remainder (stored + validated only); agent available + ask (ours, #789): CLI register/heartbeat presence for non-pane agents + ask the space master agent from its page — [Web dashboard](#web-dashboard-refs-782) — [Headless protocol](#headless-protocol-refs-617); — [Web dashboard](#web-dashboard-refs-782) — [Headless protocol](#headless-protocol-refs-617); markdown pages (ours, #790): every `pages/*.md` renders as a readable page (`?raw=1` exact file, dashboard Static pages lists `.md` too), GitHub-like hand-rolled subset (tables/task lists/anchors/TOC, no new dependency), local-first links/images (external images click-to-open, never auto-loaded), root `README.md` index fallback serving referenced files only (no dotfiles/`.git`), `pages/*.md` raw HTML is explicit publish like `pages/*.html` while root README/reports get a safe subset + strict CSP, card bodies inline markdown only — [Web dashboard](#web-dashboard-refs-782) — [Headless protocol](#headless-protocol-refs-617) |
+| Headless protocol | no equivalent in in-repo upstream docs (GUI UNVERIFIED) | `--headless` protocol v1 for frontends: 0600 Unix socket, JSON-lines `hello`/`snapshot` + `focus`/`ask`/`send`/`handover`/`space`/`open-terminal` commands + universal mods `mods[]`/`mod` open/panel declarative tree with live data + background ticker + read-only pty snapshots + backend-served panel.html escape hatch + static universal verdict in picker/`--list-mods`/install review/`--check`/`mods[]` (no mod code runs, capped Compatible, reasons named) (#617/#620/#626/#673/#686/#770/#772); internal web dashboard (ours, #782): daemon brain + browser face on 127.0.0.1:47890 + token, publish-card/report/html, declared approve/choose; space pages (ours, #784): local space working-dir `pages/` at `/localhost/<slug>/`; agent detail (ours, #786): Needs-you/Now rows link to `/localhost/agent/<slug>/`; per-space config (ours, #787): `<space>/.herdr/config.json` safe keys (`color`, `web.pages`, `web.pages_dir`, `stack_default`, pinned installed mods) over `settings.json`, web Config Space tab editor + Global tab editing `settings.json` (prefix press-to-capture, theme, `/config` scalars; unknown keys preserved, live in connected TUIs), pinned-mods TUI dock apply a named remainder (stored + validated only); agent available + ask (ours, #789): CLI register/heartbeat presence for non-pane agents + ask the space master agent from its page — [Web dashboard](#web-dashboard-refs-782) — [Headless protocol](#headless-protocol-refs-617); — [Web dashboard](#web-dashboard-refs-782) — [Headless protocol](#headless-protocol-refs-617); markdown pages (ours, #790): every `pages/*.md` renders as a readable page (`?raw=1` exact file, dashboard Static pages lists `.md` too), GitHub-like hand-rolled subset (tables/task lists/anchors/TOC, no new dependency), local-first links/images (external images click-to-open, never auto-loaded), root `README.md` index fallback serving referenced files only (no dotfiles/`.git`), `pages/*.md` raw HTML is explicit publish like `pages/*.html` while root README/reports get a safe subset + strict CSP, card bodies inline markdown only — [Web dashboard](#web-dashboard-refs-782) — [Headless protocol](#headless-protocol-refs-617) |
 | Gallery mods | herdr-app mods are the compat target; `convert-mod` audits porting | 39 bundled mods (38 runnable + converter fixture), each snapshotted in CI and labelled in `mods/README.md` for herdr-app support (yes = code-compatible, GUI unverified; no = rtui-only) — [Mods](#mods), [convert-mod](#convert-mod-auditing-a-herdr-app-mod) |
 
 ## Install
@@ -636,7 +636,10 @@ same settings write-back (unknown keys preserved, missing file
 created) and applying live through the `prefix+Shift+r` reload
 path. `start_mode` saves labelled restart-to-apply. Complex keys
 (colors, pinned_mods, dir_mods, space_colors, agent_colors,
-hotkeys, knownAgents, prefix) are read-only `edit settings.json`.
+hotkeys, knownAgents) are read-only `edit settings.json`;
+`prefix` is set in the web Config Global tab
+(press-to-capture) or directly `/config prefix ctrl+a`
+(plain keys and `ctrl+g` refused by name).
 `--no-config` is read-only with the reason; an invalid/non-object
 settings.json is shown and never clobbered. Direct form:
 `/config theme paper` sets + saves + applies live
@@ -2495,7 +2498,7 @@ spaces are absent (never faked), and configured
 Renaming the folder or disabling per space is per-space
 config (next paragraph); extra folders stay unbuilt.
 
-Per-space config (refs #787 slice 1): each space may
+Per-space config (refs #787): each space may
 carry `<space>/.herdr/config.json` (like
 `.vscode/settings.json`). Global `settings.json` is the
 default layer; the space file overrides it for that
@@ -2536,12 +2539,33 @@ Env, commands, paths outside the space and unknown
 keys are ignored with a named warning in the dashboard
 and `--check` — never silently applied, and no
 env/command/code ever runs from this file in v1. The
-dashboard **Config** section is the default editor
-(Space tab functional; Global tab writing
-`settings.json` is slice 2, labelled in the UI); the
-daemon validates, applies live and writes the file.
+dashboard **Config** section is the default editor;
+the daemon validates, applies live and writes the file.
 `/config` in the TUI stays the global fallback over the
 same schema; files stay the source of truth.
+
+Global config (refs #787 slice 2): the Config
+**Global** tab edits global `settings.json` — the
+daemon-resolved path is shown, never client-supplied.
+**Prefix** is press-to-capture: click **Press to
+capture**, press the new chord (Esc cancels), or type
+a chord and Save; the same validator as the settings
+loader applies, so a plain key (it would steal typing)
+and `ctrl+g` (the essential lock toggle) are refused
+by name and never saved. **Theme** is a picker over
+the presets plus `themes/<name>.json`; the other rows
+are the same scalar toggles `/config` exposes. Every
+row shows its source (`settings.json` / `default` /
+`CLI` — a CLI flag still wins this run) and a Reset
+that removes only that key. Unknown keys in
+`settings.json` are preserved on every write, an
+invalid existing file is refused and never clobbered,
+and writes are atomic. Saves apply live in connected
+TUIs (same reload as `prefix+Shift+r`); rows labelled
+*restart to apply* (e.g. `start_mode`) say so instead
+of faking it. Complex keys (`colors`, `hotkeys`,
+`pinned_mods`, …) stay in `settings.json` by hand;
+the keys editor is a later slice.
 
 Markdown pages (refs #790): every `.md` file in
 `pages/` renders as a readable page, and the
