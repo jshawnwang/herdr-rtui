@@ -87,10 +87,10 @@ USAGE:
                                     blocks for a declared
                                     approve/decline/choose
                                     action, then acks it
-  herdr-rtui publish-report <file|-> [--id <id>] [--title <t>]
+  herdr-rtui publish-report <file|-> [--id <id>] [--title <t>] [--pane <pane>]
                                     publish a markdown report
                                     (<=256KiB, sandboxed)
-  herdr-rtui publish-html <file> [--id <id>] [--title <t>]
+  herdr-rtui publish-html <file> [--id <id>] [--title <t>] [--pane <pane>]
                                     publish single-file HTML
                                     (<=1MiB, sandboxed opaque
                                     origin, no external fetch)

@@ -168,6 +168,11 @@ struct Inner {
     /// every 5 s so snapshot enrichment stays cheap.
     /// Direct `/localhost/<slug>/` serving is uncached.
     static_pages_cache: Option<(String, std::time::Instant, Vec<Value>)>,
+    /// Brain-observed pane status age (refs #786):
+    /// address -> (status, since unix secs). Age is
+    /// "since the daemon first saw this status", never
+    /// a guessed agent start time.
+    pane_status_since: HashMap<String, (String, u64)>,
     cards: Vec<Card>,
     reports: Vec<Report>,
     html_pages: Vec<HtmlPage>,
@@ -185,6 +190,9 @@ struct Card {
     published_at: u64,
     updated_at: u64,
     expires_at: Option<u64>,
+    /// Optional pane this card belongs to (refs #786
+    /// agent detail matching); declared by publisher.
+    pane: Option<String>,
     seq: u64,
     /// none|pending|delivered|acked|failed
     action_state: String,
@@ -200,6 +208,7 @@ struct Report {
     source: String,
     published_at: u64,
     expires_at: Option<u64>,
+    pane: Option<String>,
     seq: u64,
 }
 
@@ -211,6 +220,7 @@ struct HtmlPage {
     source: String,
     published_at: u64,
     expires_at: Option<u64>,
+    pane: Option<String>,
     seq: u64,
 }
 
@@ -246,6 +256,27 @@ fn ttl_expiry(raw: Option<&Value>) -> Result<Option<u64>, String> {
                 .filter(|t| (1..=30 * 24 * 3600).contains(t))
                 .ok_or("ttl_secs must be 1..2592000")?;
             Ok(Some(now_unix_secs() + ttl))
+        }
+    }
+}
+
+/// Optional declared pane ref on a card/report/page
+/// (refs #786): matching key for the agent detail page,
+/// never proof the pane exists (unknown stays honest).
+fn valid_pane_ref(raw: Option<&Value>) -> Result<Option<String>, String> {
+    match raw {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => {
+            let pane = v.as_str().map(str::trim).filter(|p| {
+                !p.is_empty()
+                    && p.len() <= 64
+                    && p.chars().all(|c| {
+                        c.is_ascii_alphanumeric()
+                            || matches!(c, '.' | '_' | '-' | ':' | '/')
+                    })
+            });
+            pane.map(|p| Some(p.to_string()))
+                .ok_or_else(|| "pane must be 1..64 chars [A-Za-z0-9._:/-]".into())
         }
     }
 }
@@ -342,6 +373,7 @@ fn card_value(card: &Card, now: u64) -> Value {
         },
         "action": card.action,
         "acked_by": card.acked_by,
+        "pane": card.pane,
     })
 }
 
@@ -385,6 +417,7 @@ impl Brain {
                 frontends: HashMap::new(),
                 core_acks: HashMap::new(),
                 static_pages_cache: None,
+                pane_status_since: HashMap::new(),
                 cards: Vec::new(),
                 reports: Vec::new(),
                 html_pages: Vec::new(),
@@ -454,6 +487,35 @@ impl Brain {
                 })
                 .unwrap_or_default();
             inner.core_acks.retain(|pane, _| blocked.contains(pane));
+            // Status age (refs #786): stamp when the
+            // daemon first sees a pane in a status;
+            // drop panes that left the snapshot.
+            let now = now_unix_secs();
+            let mut seen: std::collections::HashSet<String> =
+                std::collections::HashSet::new();
+            if let Some(panes) = base.get("panes").and_then(Value::as_array) {
+                for pane in panes {
+                    let Some(addr) =
+                        pane.get("address").and_then(Value::as_str)
+                    else {
+                        continue;
+                    };
+                    let status = pane
+                        .get("status")
+                        .and_then(Value::as_str)
+                        .unwrap_or("unknown")
+                        .to_string();
+                    seen.insert(addr.to_string());
+                    match inner.pane_status_since.get(addr) {
+                        Some((prev, _)) if *prev == status => {}
+                        _ => {
+                            inner.pane_status_since
+                                .insert(addr.to_string(), (status, now));
+                        }
+                    }
+                }
+            }
+            inner.pane_status_since.retain(|addr, _| seen.contains(addr));
             inner.snapshot = base;
             let enriched = enrich_locked(&mut inner);
             let serialized = enriched.to_string();
@@ -697,6 +759,7 @@ impl Brain {
             ));
         }
         let actions = validate_actions(card.get("actions"))?;
+        let pane = valid_pane_ref(card.get("pane"))?;
         let expires_at = ttl_expiry(card.get("ttl_secs"))?;
         let now = now_unix_secs();
         let has_callback = actions.iter().any(|a| {
@@ -717,6 +780,7 @@ impl Brain {
                 existing.source = source.to_string();
                 existing.updated_at = now;
                 existing.expires_at = expires_at;
+                existing.pane = pane;
                 existing.action_state =
                     if has_callback { "pending" } else { "none" }.into();
                 existing.action = None;
@@ -741,6 +805,7 @@ impl Brain {
                     published_at: now,
                     updated_at: now,
                     expires_at,
+                    pane,
                     seq,
                     action_state: if has_callback {
                         "pending"
@@ -777,6 +842,7 @@ impl Brain {
             ));
         }
         let expires_at = ttl_expiry(report.get("ttl_secs"))?;
+        let pane = valid_pane_ref(report.get("pane"))?;
         let now = now_unix_secs();
         {
             let mut inner = self.inner.lock().unwrap();
@@ -788,6 +854,7 @@ impl Brain {
                 existing.source = source.to_string();
                 existing.published_at = now;
                 existing.expires_at = expires_at;
+                existing.pane = pane;
             } else {
                 if inner.reports.len() >= 100 {
                     return Err("report: 100 reports/session cap reached".into());
@@ -801,6 +868,7 @@ impl Brain {
                     source: source.to_string(),
                     published_at: now,
                     expires_at,
+                    pane,
                     seq,
                 });
             }
@@ -832,6 +900,7 @@ impl Brain {
             ));
         }
         let expires_at = ttl_expiry(page.get("ttl_secs"))?;
+        let pane = valid_pane_ref(page.get("pane"))?;
         let now = now_unix_secs();
         {
             let mut inner = self.inner.lock().unwrap();
@@ -843,6 +912,7 @@ impl Brain {
                 existing.source = source.to_string();
                 existing.published_at = now;
                 existing.expires_at = expires_at;
+                existing.pane = pane;
             } else {
                 if inner.html_pages.len() >= 50 {
                     return Err("html: 50 pages/session cap reached".into());
@@ -856,6 +926,7 @@ impl Brain {
                     source: source.to_string(),
                     published_at: now,
                     expires_at,
+                    pane,
                     seq,
                 });
             }
@@ -1135,6 +1206,7 @@ struct SpacePages {
     slug: String,
     label: String,
     root: PathBuf,
+    space_id: String,
 }
 
 /// Slug for `/localhost/<slug>/`: last label segment
@@ -1234,7 +1306,12 @@ fn space_pages(snapshot: &Value) -> Vec<SpacePages> {
             n += 1;
         }
         used.insert(slug.clone());
-        out.push(SpacePages { slug, label, root });
+        let space_id = space
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        out.push(SpacePages { slug, label, root, space_id });
     }
     out
 }
@@ -1358,6 +1435,7 @@ fn static_pages_cached(inner: &mut Inner) -> Vec<Value> {
             let (pages, truncated) = list_space_pages(&sp.slug, &sp.root);
             json!({
                 "slug": sp.slug,
+                "space_id": sp.space_id,
                 "label": sp.label,
                 "machine": "localhost",
                 "href": format!("/localhost/{}/", sp.slug),
@@ -1369,6 +1447,186 @@ fn static_pages_cached(inner: &mut Inner) -> Vec<Value> {
     inner.static_pages_cache =
         Some((key, std::time::Instant::now(), values.clone()));
     values
+}
+
+
+/// Slug piece for the agent detail URL (refs #786):
+/// lowercased, non `[a-z0-9]` runs collapse to `-`,
+/// capped, `fallback` when nothing ASCII survives.
+fn slug_piece(raw: &str, fallback: &str) -> String {
+    let mut slug = String::new();
+    for ch in raw.chars() {
+        if ch.is_ascii_alphanumeric() {
+            slug.push(ch.to_ascii_lowercase());
+        } else if !slug.is_empty() && !slug.ends_with('-') {
+            slug.push('-');
+        }
+        if slug.len() >= 40 {
+            break;
+        }
+    }
+    let slug = slug.trim_matches('-').to_string();
+    if slug.is_empty() {
+        fallback.to_string()
+    } else {
+        slug
+    }
+}
+
+/// Does a card belong to this pane? Declared `pane`
+/// field, or a declared focus/ack action naming it.
+/// Source text is never guessed into a match.
+fn card_matches_pane(card: &Card, address: &str) -> bool {
+    card.pane.as_deref() == Some(address)
+        || card.actions.iter().any(|a| {
+            a.get("pane").and_then(Value::as_str) == Some(address)
+        })
+}
+
+/// Agent-center rows (refs #786): one per pane in
+/// snapshot order, slug = label + pane address
+/// (stable while the pane lives, collisions `-2`/`-3`),
+/// href `/localhost/agent/<slug>/`. Status/space/
+/// machine/handover come from the headless snapshot;
+/// age is brain-observed status age; blocked reason
+/// is the matching needs-you card title or honestly
+/// null; pages link only when the space has `pages/`.
+fn agent_values(inner: &Inner, static_pages: &[Value]) -> Vec<Value> {
+    let now = now_unix_secs();
+    let spaces: HashMap<String, (String, String)> = inner
+        .snapshot
+        .get("spaces")
+        .and_then(Value::as_array)
+        .map(|rows| {
+            rows.iter()
+                .filter_map(|sp| {
+                    Some((
+                        sp.get("id").and_then(Value::as_str)?.to_string(),
+                        (
+                            sp.get("label")
+                                .and_then(Value::as_str)
+                                .unwrap_or("space")
+                                .to_string(),
+                            sp.get("machine")
+                                .and_then(Value::as_str)
+                                .unwrap_or("unknown")
+                                .to_string(),
+                        ),
+                    ))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let handover = inner.snapshot.get("handover").cloned().unwrap_or(Value::Null);
+    let mut used: std::collections::HashSet<String> =
+        std::collections::HashSet::new();
+    let mut out = Vec::new();
+    let Some(panes) = inner.snapshot.get("panes").and_then(Value::as_array)
+    else {
+        return out;
+    };
+    for pane in panes {
+        let Some(address) = pane.get("address").and_then(Value::as_str)
+        else {
+            continue;
+        };
+        let label = pane
+            .get("label")
+            .and_then(Value::as_str)
+            .unwrap_or(address)
+            .to_string();
+        let kind = pane
+            .get("agent")
+            .and_then(|a| a.get("kind"))
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        let base = format!(
+            "{}-{}",
+            slug_piece(kind.as_deref().unwrap_or(&label), "agent"),
+            slug_piece(address, "pane")
+        );
+        let mut slug = base.clone();
+        let mut n = 2;
+        while used.contains(&slug) {
+            slug = format!("{base}-{n}");
+            n += 1;
+        }
+        used.insert(slug.clone());
+        let status = pane
+            .get("status")
+            .and_then(Value::as_str)
+            .unwrap_or("unknown")
+            .to_string();
+        let space_id = pane
+            .get("space")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let (space_label, space_machine) = spaces
+            .get(&space_id)
+            .cloned()
+            .unwrap_or_else(|| ("unknown".into(), "unknown".into()));
+        let machine = pane
+            .get("machine")
+            .and_then(Value::as_str)
+            .unwrap_or(&space_machine)
+            .to_string();
+        let status_since = inner
+            .pane_status_since
+            .get(address)
+            .filter(|(prev, _)| *prev == status)
+            .map(|(_, since)| *since);
+        let blocked_reason = if status == "blocked" {
+            inner
+                .cards
+                .iter()
+                .filter(|c| {
+                    c.status == "needs-you" && card_matches_pane(c, address)
+                })
+                .max_by_key(|c| c.seq)
+                .map(|c| c.title.clone())
+        } else {
+            None
+        };
+        let pages_href = static_pages
+            .iter()
+            .find(|sp| {
+                sp.get("space_id").and_then(Value::as_str)
+                    == Some(space_id.as_str())
+            })
+            .and_then(|sp| sp.get("href").and_then(Value::as_str))
+            .map(str::to_string);
+        let held = handover.get("pane").and_then(Value::as_str)
+            == Some(address);
+        out.push(json!({
+            "slug": slug,
+            "href": format!("/localhost/agent/{slug}/"),
+            "address": address,
+            "label": label,
+            "status": status,
+            "agent_kind": kind,
+            "reach": pane.get("agent")
+                .and_then(|a| a.get("reach")).cloned().unwrap_or(Value::Null),
+            "machine": machine,
+            "space": space_id,
+            "space_label": space_label,
+            "status_since": status_since,
+            "age_secs": status_since.map(|since| now.saturating_sub(since)),
+            "blocked_reason": blocked_reason,
+            "pages_href": pages_href,
+            "handover": if held { handover.clone() } else { Value::Null },
+            "cards": inner.cards.iter()
+                .filter(|c| card_matches_pane(c, address))
+                .map(|c| c.id.clone()).collect::<Vec<_>>(),
+            "reports": inner.reports.iter()
+                .filter(|r| r.pane.as_deref() == Some(address))
+                .map(|r| r.id.clone()).collect::<Vec<_>>(),
+            "html_pages": inner.html_pages.iter()
+                .filter(|r| r.pane.as_deref() == Some(address))
+                .map(|r| r.id.clone()).collect::<Vec<_>>(),
+        }));
+    }
+    out
 }
 
 fn enrich_locked(inner: &mut Inner) -> Value {
@@ -1394,6 +1652,7 @@ fn enrich_locked(inner: &mut Inner) -> Value {
                     "published_at": r.published_at,
                     "expires_at": r.expires_at,
                     "stale": r.expires_at.is_some_and(|e| now >= e),
+                    "pane": r.pane,
                     "seq": r.seq,
                 })
             })
@@ -1410,12 +1669,15 @@ fn enrich_locked(inner: &mut Inner) -> Value {
                     "published_at": r.published_at,
                     "expires_at": r.expires_at,
                     "stale": r.expires_at.is_some_and(|e| now >= e),
+                    "pane": r.pane,
                     "seq": r.seq,
                 })
             })
             .collect(),
     );
-    out["static_pages"] = Value::Array(static_pages_cached(inner));
+    let static_pages = static_pages_cached(inner);
+    out["agents"] = Value::Array(agent_values(inner, &static_pages));
+    out["static_pages"] = Value::Array(static_pages);
     let mut frontends: Vec<(u64, Value)> =
         inner.frontends.iter().map(|(k, v)| (*k, v.clone())).collect();
     frontends.sort_by_key(|(k, _)| *k);
@@ -1828,6 +2090,17 @@ fn handle_connection(brain: &Brain, mut stream: TcpStream, port: u16) {
             serve_static(brain, &mut stream, path);
         }
         ("GET", path)
+            if path == "/localhost/agent"
+                || path.starts_with("/localhost/agent/") =>
+        {
+            if !authed(brain, &req, port) {
+                respond_json(&mut stream, "401 Unauthorized",
+                    &json!({"error": "web: token required"}));
+                return;
+            }
+            serve_agent_detail(brain, &mut stream, path);
+        }
+        ("GET", path)
             if path == "/localhost" || path.starts_with("/localhost/") =>
         {
             if !authed(brain, &req, port) {
@@ -2054,6 +2327,64 @@ fn serve_space_pages(brain: &Brain, stream: &mut TcpStream, raw_path: &str) {
     }
 }
 
+
+/// Serve the agent detail page (refs #786) at
+/// `/localhost/agent/<slug>/`: token required by
+/// caller, unknown slug is a named 404, bare slug
+/// redirects to the trailing-slash form. The page is
+/// a live face over the same snapshot/WebSocket —
+/// no second brain, no send/terminal/exec.
+fn serve_agent_detail(brain: &Brain, stream: &mut TcpStream, raw_path: &str) {
+    let rest = raw_path
+        .strip_prefix("/localhost/agent")
+        .unwrap_or("")
+        .trim_start_matches('/');
+    let (slug_raw, trailing) = match rest.split_once('/') {
+        Some((slug, _)) => (slug, true),
+        None => (rest, false),
+    };
+    let slug = percent_decode(slug_raw);
+    let snapshot = brain.snapshot_value();
+    let known = snapshot
+        .get("agents")
+        .and_then(Value::as_array)
+        .is_some_and(|agents| {
+            agents.iter().any(|a| {
+                a.get("slug").and_then(Value::as_str) == Some(slug.as_str())
+            })
+        });
+    if !known {
+        respond_json(
+            stream,
+            "404 Not Found",
+            &json!({"error": format!(
+                "web: no such agent {slug:?} (open from dashboard Needs you / Now; the pane may have closed)"
+            )}),
+        );
+        return;
+    }
+    if !trailing {
+        respond(
+            stream,
+            "301 Moved Permanently",
+            "text/plain; charset=utf-8",
+            b"",
+            &[("Location", format!("/localhost/agent/{slug}/"))],
+        );
+        return;
+    }
+    respond(
+        stream,
+        "200 OK",
+        "text/html; charset=utf-8",
+        agent_detail_html(&brain.session(), &slug).as_bytes(),
+        &[
+            ("Content-Security-Policy", DASHBOARD_CSP.into()),
+            ("Cache-Control", "no-store".into()),
+        ],
+    );
+}
+
 /// Minimal safe markdown -> HTML for reports: everything
 /// escaped first, then headings/lists/code/paragraphs.
 /// No scripts, no external fetch (CSP also enforces).
@@ -2160,6 +2491,187 @@ if (m) {{
     )
 }
 
+/// Agent detail page (refs #786): one agent, live over
+/// the same snapshot/WebSocket. Declared actions only
+/// (focus/ack + card approve/decline/choose); unknown
+/// fields are labelled unknown, never guessed. No
+/// send-text, no terminal, no exec.
+fn agent_detail_html(session: &str, slug: &str) -> String {
+    format!(
+        r#"<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>agent · {slug} · {session}</title>
+<style>
+body{{font-family:ui-monospace,SFMono-Regular,monospace;background:#101216;color:#d8dee9;margin:0;padding:1rem}}
+h1{{font-size:1rem;margin:0 0 .25rem}} h2{{font-size:.85rem;text-transform:uppercase;letter-spacing:.08em;color:#8fa3bf;margin:1.2rem 0 .4rem}}
+.row{{display:flex;gap:.6rem;align-items:baseline;padding:.35rem .5rem;border:1px solid #262b36;border-radius:.4rem;margin:.25rem 0;background:#161a21;flex-wrap:wrap}}
+.dot{{width:.6rem;height:.6rem;border-radius:50%;background:#5b6577;flex:none;align-self:center}}
+.blocked .dot,.needs-you .dot{{background:#e8b13c}} .working .dot{{background:#57c785}}
+.error .dot{{background:#e05d5d}} .done .dot{{background:#4c8dff}}
+.dim{{color:#8fa3bf}} .grow{{flex:1}} a{{color:#7aa2f7}} a:focus-visible,button:focus-visible{{outline:2px solid #7aa2f7;outline-offset:1px}}
+button{{background:#232936;color:#d8dee9;border:1px solid #39415a;border-radius:.35rem;padding:.2rem .6rem;cursor:pointer;font:inherit}}
+button:disabled{{opacity:.45;cursor:default}} .body{{white-space:pre-wrap;flex-basis:100%}}
+#stale{{color:#e8b13c}}
+</style></head><body>
+<p><a href="/">&larr; dashboard</a></p>
+<h1 id="title">agent · {slug}</h1>
+<div class="dim" id="meta">connecting…</div><div id="stale"></div>
+<main id="app"></main>
+<script>
+"use strict";
+const slug = decodeURIComponent(location.pathname.split('/')[3] || '');
+function el(tag, cls, text) {{ const e = document.createElement(tag);
+  if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }}
+function row(cls) {{ const r = el('div', 'row ' + cls);
+  r.appendChild(el('span','dot')); return r; }}
+function ageSecs(s) {{ if (s == null) return 'unknown';
+  return s < 60 ? s + 's' : s < 3600 ? Math.floor(s/60) + 'm' : Math.floor(s/3600) + 'h'; }}
+function age(ts) {{ if (!ts) return '';
+  return ageSecs(Math.max(0, Math.floor(Date.now()/1000) - ts)); }}
+let snap = null;
+async function postAction(body, btn) {{
+  if (btn) btn.disabled = true;
+  try {{
+    const r = await fetch('/api/action', {{method:'POST',
+      headers:{{'Content-Type':'application/json'}}, body: JSON.stringify(body)}});
+    const v = await r.json().catch(() => ({{}}));
+    if (!r.ok) alert(v.error || ('action failed: ' + r.status));
+    else if (v.note) document.getElementById('stale').textContent = v.note;
+  }} catch (e) {{ alert('action failed: ' + e); }}
+  if (btn) btn.disabled = false;
+}}
+function actionButton(label, body) {{
+  const b = el('button', null, label);
+  b.onclick = () => postAction(body, b);
+  return b;
+}}
+function cardRow(c) {{
+  const r = row(c.status);
+  r.appendChild(el('span','grow', c.title));
+  r.appendChild(el('span','dim', c.source + ' · ' + age(c.updated_at) +
+    (c.stale ? ' · stale' : '') +
+    (c.action_state && c.action_state !== 'none' ? ' · ' + c.action_state : '')));
+  if (c.body) r.appendChild(el('div','body', c.body));
+  const answered = !!c.action;
+  for (const a of c.actions || []) {{
+    if (a.kind === 'choose') {{
+      for (const opt of a.options || []) {{
+        const b = actionButton(opt, {{action:'card', card:c.id, kind:'choose', option:opt}});
+        b.disabled = c.stale || answered;
+        r.appendChild(b);
+      }}
+    }} else {{
+      const b = actionButton(a.label || a.kind,
+        {{action:'card', card:c.id, kind:a.kind}});
+      b.disabled = c.stale ||
+        (answered && ['approve','decline'].includes(a.kind));
+      r.appendChild(b);
+    }}
+  }}
+  if (c.action) r.appendChild(el('span','dim',
+    'answered: ' + c.action.action +
+    (c.action.option ? ' ' + c.action.option : '') +
+    ' by ' + c.action.actor));
+  if (c.acked_by) r.appendChild(el('span','dim','acked by ' + c.acked_by));
+  return r;
+}}
+function render() {{
+  if (!snap) return;
+  const app = document.getElementById('app'); app.textContent = '';
+  const a = (snap.agents || []).find(x => x.slug === slug);
+  document.getElementById('meta').textContent =
+    (snap.live ? 'live' : 'hc not connected') + ' · ' + (snap.source || '');
+  if (!a) {{
+    app.appendChild(el('div','dim',
+      'agent unknown — pane closed or hc disconnected; nothing guessed'));
+    return;
+  }}
+  document.getElementById('title').textContent =
+    (a.agent_kind || a.label) + ' · ' + a.address;
+  const section = (title) => {{ const h = el('h2', null, title);
+    app.appendChild(h); const box = el('div'); app.appendChild(box); return box; }};
+  let box = section('Agent');
+  const r = row(a.status === 'blocked' ? 'blocked' :
+    a.status === 'working' ? 'working' : '');
+  r.appendChild(el('span','grow', a.label + ' · ' + a.address));
+  r.appendChild(el('span','dim',
+    (a.agent_kind || 'agent kind unknown') + ' · ' + a.status +
+    ' for ' + ageSecs(a.age_secs) +
+    (a.reach ? ' · ' + a.reach : '')));
+  r.appendChild(actionButton('focus', {{action:'focus', pane:a.address}}));
+  if (a.status === 'blocked') {{
+    const acked = snap.core_acks && snap.core_acks[a.address];
+    if (acked) r.appendChild(el('span','dim','acked by ' + acked.by));
+    else r.appendChild(actionButton('ack', {{action:'ack', pane:a.address}}));
+  }}
+  box.appendChild(r);
+  const where = row('');
+  where.appendChild(el('span','grow',
+    a.space_label + ' · ' + a.machine));
+  where.appendChild(el('span','dim', 'space · machine'));
+  if (a.pages_href) {{
+    const link = el('a', null, 'pages'); link.href = a.pages_href;
+    where.appendChild(link);
+  }}
+  box.appendChild(where);
+  if (a.status === 'blocked') {{
+    const why = row('blocked');
+    why.appendChild(el('span','grow',
+      a.blocked_reason || 'blocked reason unknown — focus/ack only, no guessed keys'));
+    box.appendChild(why);
+  }}
+  if (a.handover) {{
+    const h = row('working');
+    h.appendChild(el('span','grow', 'handover held by ' + a.handover.owner +
+      (a.handover.since ? ' · ' + age(a.handover.since) : '')));
+    box.appendChild(h);
+  }}
+  box = section('Cards');
+  const cards = (snap.cards || []).filter(c => (a.cards || []).includes(c.id));
+  if (!cards.length) box.appendChild(el('div','dim','no cards declared for this pane'));
+  for (const c of cards) box.appendChild(cardRow(c));
+  box = section('Reports');
+  let any = false;
+  for (const rep of (snap.reports || []).filter(x => (a.reports || []).includes(x.id))) {{
+    any = true; const rr = row('done');
+    const link = el('a','grow', rep.title);
+    link.href = '/report/' + encodeURIComponent(rep.id);
+    rr.appendChild(link);
+    rr.appendChild(el('span','dim', rep.source + ' · ' + age(rep.published_at) +
+      (rep.stale ? ' · stale' : '')));
+    box.appendChild(rr);
+  }}
+  for (const page of (snap.html_pages || []).filter(x => (a.html_pages || []).includes(x.id))) {{
+    any = true; const rr = row('done');
+    const link = el('a','grow', page.title);
+    link.href = '/html/' + encodeURIComponent(page.id);
+    rr.appendChild(link);
+    rr.appendChild(el('span','dim', page.source + ' · ' + age(page.published_at) +
+      (page.stale ? ' · stale' : '')));
+    box.appendChild(rr);
+  }}
+  if (!any) box.appendChild(el('div','dim','no reports declared for this pane'));
+}}
+function applySnapshot(next) {{ snap = next; render(); }}
+fetch('/api/snapshot').then(r => r.json()).then(applySnapshot).catch(() => {{}});
+let ws = null, retryMs = 500;
+function connect() {{
+  ws = new WebSocket('ws://' + location.host + '/ws');
+  ws.onmessage = (ev) => {{ try {{ applySnapshot(JSON.parse(ev.data));
+    document.getElementById('stale').textContent = ''; }} catch (e) {{}} }};
+  ws.onopen = () => {{ retryMs = 500; }};
+  ws.onclose = () => {{ document.getElementById('stale').textContent =
+      'live updates disconnected — retrying (data may be stale)';
+    setTimeout(connect, retryMs); retryMs = Math.min(retryMs * 2, 10000); }};
+}}
+connect();
+setInterval(render, 30000);
+</script></body></html>"#,
+        session = escape_html(session),
+        slug = escape_html(slug)
+    )
+}
+
 fn dashboard_html(session: &str) -> String {
     format!(
         r#"<!doctype html><html lang="en"><head><meta charset="utf-8">
@@ -2205,6 +2717,13 @@ async function postAction(body, btn) {{
   }} catch (e) {{ alert('action failed: ' + e); }}
   if (btn) btn.disabled = false;
 }}
+function agentLink(p) {{
+  const a = (snap.agents || []).find(x => x.address === p.address);
+  if (!a) return el('span','grow', p.label + ' · ' + p.address);
+  const link = el('a','grow agent-link', p.label + ' · ' + p.address);
+  link.href = a.href;
+  return link;
+}}
 function actionButton(label, body) {{
   const b = el('button', null, label);
   b.onclick = () => postAction(body, b);
@@ -2227,7 +2746,7 @@ function render() {{
   let box = section('Needs you'); let any = false;
   for (const p of stableSort(panes.filter(p => p.status === 'blocked'), p => 'pane:' + p.address)) {{
     any = true; const r = row('blocked');
-    r.appendChild(el('span','grow', p.label + ' · ' + p.address));
+    r.appendChild(agentLink(p));
     r.appendChild(el('span','dim', (p.agent && p.agent.kind) || 'blocked'));
     r.appendChild(actionButton('focus', {{action:'focus', pane:p.address}}));
     const acked = snap.core_acks && snap.core_acks[p.address];
@@ -2243,7 +2762,7 @@ function render() {{
   box = section('Now'); any = false;
   for (const p of stableSort(panes.filter(p => p.status === 'working'), p => 'pane:' + p.address)) {{
     any = true; const r = row('working');
-    r.appendChild(el('span','grow', p.label + ' · ' + p.address));
+    r.appendChild(agentLink(p));
     r.appendChild(el('span','dim', ((p.agent && p.agent.kind) || 'working') +
       (p.agent && p.agent.reach ? ' · ' + p.agent.reach : '')));
     r.appendChild(actionButton('focus', {{action:'focus', pane:p.address}}));
@@ -2347,7 +2866,10 @@ function render() {{
 }}
 function cardRow(c) {{
   const r = row(c.status);
-  r.appendChild(el('span','grow', c.title));
+  const agent = c.pane && (snap.agents || []).find(x => x.address === c.pane);
+  if (agent) {{ const link = el('a','grow agent-link', c.title);
+    link.href = agent.href; r.appendChild(link); }}
+  else r.appendChild(el('span','grow', c.title));
   r.appendChild(el('span','dim', c.source + ' · ' + age(c.updated_at) +
     (c.stale ? ' · stale' : '') +
     (c.action_state && c.action_state !== 'none' ? ' · ' + c.action_state : '')));
@@ -2974,6 +3496,7 @@ pub fn cli_command(raw: &[String], version: &str) -> Result<String, String> {
     let mut id_arg: Option<String> = None;
     let mut title_arg: Option<String> = None;
     let mut ttl_secs: Option<u64> = None;
+    let mut pane_arg: Option<String> = None;
     let mut positional: Vec<String> = Vec::new();
     let mut it = raw[1..].iter();
     while let Some(arg) = it.next() {
@@ -3014,6 +3537,10 @@ pub fn cli_command(raw: &[String], version: &str) -> Result<String, String> {
                         .parse()
                         .map_err(|_| "--ttl must be seconds")?,
                 )
+            }
+            "--pane" => {
+                pane_arg =
+                    Some(it.next().ok_or("--pane needs a value")?.clone())
             }
             "--timeout" => {
                 timeout_secs = it
@@ -3110,7 +3637,7 @@ pub fn cli_command(raw: &[String], version: &str) -> Result<String, String> {
                     "id": 1, "type": "publish-report",
                     "report": {
                         "id": id, "title": title,
-                        "markdown": text, "ttl_secs": ttl_secs,
+                        "markdown": text, "ttl_secs": ttl_secs, "pane": pane_arg,
                     },
                 })
             } else {
@@ -3118,7 +3645,7 @@ pub fn cli_command(raw: &[String], version: &str) -> Result<String, String> {
                     "id": 1, "type": "publish-html",
                     "page": {
                         "id": id, "title": title,
-                        "html": text, "ttl_secs": ttl_secs,
+                        "html": text, "ttl_secs": ttl_secs, "pane": pane_arg,
                     },
                 })
             };
@@ -3747,4 +4274,113 @@ mod tests {
         assert!(dash.contains("el('a', 'row')"));
     }
 
+    #[test]
+    fn agent_detail_slug_matching_and_route() {
+        let brain = test_brain("agent-detail");
+        let dir = std::env::temp_dir().join(format!(
+            "herdr-rtui-web-test-{}-agent-pages",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("pages")).unwrap();
+        std::fs::write(dir.join("pages/index.html"), "pages").unwrap();
+        brain.set_snapshot(json!({
+            "type": "snapshot", "live": true, "source": "hc",
+            "machines": [],
+            "spaces": [{
+                "id": "local/dir:/proj", "label": "proj",
+                "machine": "local", "dir": dir.to_string_lossy(),
+                "status": "blocked", "panes": 2,
+            }],
+            "panes": [
+                {"address": "t1", "label": "claude",
+                 "status": "blocked", "machine": "local",
+                 "space": "local/dir:/proj",
+                 "agent": {"kind": "claude", "reach": null}},
+                {"address": "t2", "label": "claude",
+                 "status": "working", "machine": "local",
+                 "space": "local/dir:/proj",
+                 "agent": {"kind": "claude", "reach": "reading"}},
+                {"address": "t3", "label": "shell",
+                 "status": null, "machine": "local",
+                 "space": "local/dir:/proj", "agent": null},
+            ],
+            "mods": [],
+            "handover": {"pane": "t2", "owner": "codex", "since": 1},
+        }));
+        brain.publish_card(&json!({"card": {
+            "id": "ask", "title": "Ship it?", "status": "needs-you",
+            "pane": "t1", "actions": ["approve", "decline"],
+        }}), "agent:test").unwrap();
+        brain.publish_card(&json!({"card": {
+            "id": "other", "title": "Unmatched", "status": "needs-you",
+            "actions": ["approve"],
+        }}), "agent:test").unwrap();
+        brain.publish_report(&json!({"report": {
+            "id": "rep", "title": "Result", "markdown": "done",
+            "pane": "t1",
+        }}), "agent:test").unwrap();
+        // Bad pane ref is a named error, never stored.
+        assert!(brain.publish_card(&json!({"card": {
+            "id": "bad", "title": "Bad", "pane": "t 1",
+        }}), "agent:test").is_err());
+
+        let snap = brain.snapshot_value();
+        let agents = snap["agents"].as_array().unwrap();
+        assert_eq!(agents.len(), 3);
+        assert_eq!(agents[0]["slug"], "claude-t1");
+        assert_eq!(agents[0]["href"], "/localhost/agent/claude-t1/");
+        assert_eq!(agents[1]["slug"], "claude-t2");
+        assert_eq!(agents[2]["status"], "unknown");
+        assert_eq!(agents[0]["blocked_reason"], "Ship it?");
+        assert_eq!(agents[0]["cards"], json!(["ask"]));
+        assert_eq!(agents[0]["reports"], json!(["rep"]));
+        assert_eq!(agents[0]["pages_href"], "/localhost/proj/");
+        assert!(agents[0]["age_secs"].as_u64().is_some());
+        assert_eq!(agents[1]["handover"]["owner"], "codex");
+        assert!(agents[0]["handover"].is_null());
+        assert_eq!(snap["cards"][0]["pane"], "t1");
+        assert_eq!(snap["reports"][0]["pane"], "t1");
+
+        let token = brain.inner.lock().unwrap().token.clone();
+        let get = |path: &str, cookie: bool| -> String {
+            let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let mut client =
+                TcpStream::connect(("127.0.0.1", port)).unwrap();
+            let (server, _) = listener.accept().unwrap();
+            let mut req = format!(
+                "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n"
+            );
+            if cookie {
+                req.push_str(&format!(
+                    "Cookie: rtui_web_{port}={token}\r\n"
+                ));
+            }
+            req.push_str("\r\n");
+            client.write_all(req.as_bytes()).unwrap();
+            handle_connection(&brain, server, port);
+            let mut out = String::new();
+            client.read_to_string(&mut out).unwrap();
+            out
+        };
+        assert!(get("/localhost/agent/claude-t1/", false).contains("401"));
+        let detail = get("/localhost/agent/claude-t1/", true);
+        assert!(detail.contains("200 OK"), "{detail}");
+        assert!(detail.contains("claude-t1"));
+        assert!(detail.contains("blocked reason unknown"));
+        assert!(detail.contains("no cards declared for this pane"));
+        let redirect = get("/localhost/agent/claude-t1", true);
+        assert!(redirect.contains("301"), "{redirect}");
+        assert!(redirect
+            .contains("Location: /localhost/agent/claude-t1/"));
+        let unknown = get("/localhost/agent/nope/", true);
+        assert!(unknown.contains("404"), "{unknown}");
+        assert!(unknown.contains("no such agent"));
+        // Dashboard Needs-you/Now rows link to the detail.
+        let dash = dashboard_html("test");
+        assert!(dash.contains("agent-link"));
+        assert!(dash.contains("link.href = a.href"));
+        assert!(dash.contains("r.appendChild(agentLink(p))"));
+    }
 }

@@ -87,7 +87,7 @@ in sync when a feature ships or changes (refs #595).
 | Sharing | hc machines; invite RPC unverified/unsent in guide | `hc-share://`/`hc-share-local://` pane invite, needs fork hc; cross-machine spawn stays on that machine (#472/#483) — [Sharing a pane](#sharing-a-pane-refs-472); layout tab sharing Viewer, dev builds (#735) — [Sharing a tab/layout](#sharing-a-tablayout-refs-735) |
 | Diagnostics | `herdr-app check` runs mod `init()` | `--debug`/`--check`/`--snapshot`/`--list-mods`, DBG overlay, `--report-issue`, `--skill` — [Diagnostics](#diagnostics) |
 | Pinned/dir/project mods | no equivalent in in-repo upstream docs (GUI UNVERIFIED) | pinned mods (up to 4, badge, hidden-running, #557); dir mods badge on cd-in (#576); project mods in `.herdr-mods/` with trust prompt, `"primary": true` chooses the badge (#582/#598) — [Mod discovery](#mod-discovery) |
-| Headless protocol | no equivalent in in-repo upstream docs (GUI UNVERIFIED) | `--headless` protocol v1 for frontends: 0600 Unix socket, JSON-lines `hello`/`snapshot` + `focus`/`ask`/`send`/`handover`/`space`/`open-terminal` commands + universal mods `mods[]`/`mod` open/panel declarative tree with live data + background ticker + read-only pty snapshots + backend-served panel.html escape hatch + static universal verdict in picker/`--list-mods`/install review/`--check`/`mods[]` (no mod code runs, capped Compatible, reasons named) (#617/#620/#626/#673/#686/#770/#772); internal web dashboard (ours, #782): daemon brain + browser face on 127.0.0.1:47890 + token, publish-card/report/html, declared approve/choose; space pages (ours, #784): local space working-dir `pages/` at `/localhost/<slug>/` — [Web dashboard](#web-dashboard-refs-782) — [Headless protocol](#headless-protocol-refs-617) |
+| Headless protocol | no equivalent in in-repo upstream docs (GUI UNVERIFIED) | `--headless` protocol v1 for frontends: 0600 Unix socket, JSON-lines `hello`/`snapshot` + `focus`/`ask`/`send`/`handover`/`space`/`open-terminal` commands + universal mods `mods[]`/`mod` open/panel declarative tree with live data + background ticker + read-only pty snapshots + backend-served panel.html escape hatch + static universal verdict in picker/`--list-mods`/install review/`--check`/`mods[]` (no mod code runs, capped Compatible, reasons named) (#617/#620/#626/#673/#686/#770/#772); internal web dashboard (ours, #782): daemon brain + browser face on 127.0.0.1:47890 + token, publish-card/report/html, declared approve/choose; space pages (ours, #784): local space working-dir `pages/` at `/localhost/<slug>/`; agent detail (ours, #786): Needs-you/Now rows link to `/localhost/agent/<slug>/` — [Web dashboard](#web-dashboard-refs-782) — [Headless protocol](#headless-protocol-refs-617) |
 | Gallery mods | herdr-app mods are the compat target; `convert-mod` audits porting | 39 bundled mods (38 runnable + converter fixture), each snapshotted in CI and labelled in `mods/README.md` for herdr-app support (yes = code-compatible, GUI unverified; no = rtui-only) — [Mods](#mods), [convert-mod](#convert-mod-auditing-a-herdr-app-mod) |
 
 ## Install
@@ -2438,7 +2438,7 @@ Publish (agent/tool, same shape later for mods):
 echo '{"id":"deploy","title":"Deploy?","status":"needs-you",
   "body":"ship it","actions":["approve","decline"]}' \
   | herdr-rtui publish-card - --wait
-herdr-rtui publish-report report.md --id weekly --title Weekly
+herdr-rtui publish-report report.md --id weekly --title Weekly --pane t3
 herdr-rtui publish-html page.html --id status --title Status
 herdr-rtui wait-action deploy --timeout 300   # then acks
 herdr-rtui ack-action deploy                  # manual ack
@@ -2481,6 +2481,26 @@ spaces are absent (never faked), and configured
 Renaming the folder, disabling per space, or extra
 folders is config-later, not this slice.
 
+Agent detail (refs #786): Needs-you and Now rows are
+real links to `/localhost/agent/<slug>/` (slug = agent
+kind/label + pane address, stable while the pane lives;
+unknown slug is a named 404). The detail page is the
+agent center for one pane: status + how long the daemon
+has seen it in that status, space/machine, blocked
+reason (the matching needs-you card title, or honestly
+unknown), handover owner when held, the space `pages/`
+link when one exists, and the cards/reports declared
+for that pane. Matching is declared only: publish with
+`"pane": "<address>"` on a card/report/html page (or a
+card focus/ack action naming the pane); unmatched items
+stay on the dashboard, never guessed onto an agent.
+Actions are the same declared set — focus, ack for a
+generic blocked pane, approve/decline/choose only where
+a card declared them (publisher wait/ack, one click
+wins). No send-text, no terminal-in-browser, no exec,
+no guessed keys. Live over the same WebSocket snapshot;
+a closed pane renders agent-unknown, never stale truth.
+
 Approve/choose delivery is declared-action callback only:
 the publisher waits (`publish-card --wait` or
 `wait-action`) and must ack. The brain records actor +
@@ -2493,7 +2513,8 @@ Headless verbs (same owner-only socket): `daemon-info`,
 `register-frontend`, `publish-card`, `publish-report`,
 `publish-html`, `wait-action`, `ack-action`, `web-rotate`,
 `daemon-stop`. Snapshot gains `web`, `cards`, `reports`,
-`html_pages`, `static_pages`, `frontends`, `core_acks`.
+`html_pages`, `static_pages`, `agents`, `frontends`,
+`core_acks`.
 
 UNVERIFIED: Windows/macOS/Android/GUI/LAN/phone for the
 web dashboard; Windows daemon transport is named
