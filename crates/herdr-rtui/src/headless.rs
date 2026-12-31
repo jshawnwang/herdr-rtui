@@ -5074,6 +5074,35 @@ mod unix {
                 }
             }
         };
+        // Global defaults under per-space config (refs
+        // #787): settings.json values + sources for the
+        // web Config editor badges, installed mod names
+        // pinned_mods may name.
+        if let Some(cfg) = &opts.project_cfg {
+            let source = |key: &str| {
+                if cfg.config_source(key) == "settings" {
+                    "settings.json".to_string()
+                } else {
+                    "default".to_string()
+                }
+            };
+            brain.set_space_defaults(crate::web::SpaceDefaults {
+                stack_default: cfg.stack_default,
+                stack_source: source("stack_default"),
+                space_colors: cfg.space_colors.clone(),
+                pinned_mods: cfg
+                    .pinned_mods
+                    .iter()
+                    .map(|p| p.name.clone())
+                    .collect(),
+                pinned_source: source("pinned_mods"),
+                installed_mods: cfg
+                    .mods
+                    .iter()
+                    .map(|m| m.name.clone())
+                    .collect(),
+            });
+        }
         {
             let shared_sink = shared.clone();
             brain.set_sink(Arc::new(move |event: Value| {
