@@ -58,7 +58,7 @@ archive) or a repo checkout (`cargo run -p herdr-rtui -- ...`).
 | #18 | Zellij-style borders + tight padding | [Configuration](#configuration) | `herdr-rtui --demo --border-style rounded --padding 0` |
 | #19 | Termux (Android arm64) | [Termux](#termux-android) | in Termux: `sh scripts/install-termux.sh` |
 
-Current release: **v0.2.14** (`herdr-rtui --version`). 39 mods ship in
+Current release: **v0.2.14** (`herdr-rtui --version`). 40 mods ship in
 `mods/` (38 runnable + the converter fixture); each is
 snapshotted in CI, previewed in the gallery, and labelled
 for herdr-app support there and in `mods/README.md`.
@@ -87,8 +87,9 @@ in sync when a feature ships or changes (refs #595).
 | Sharing | hc machines; invite RPC unverified/unsent in guide | `hc-share://`/`hc-share-local://` pane invite, needs fork hc; cross-machine spawn stays on that machine (#472/#483) — [Sharing a pane](#sharing-a-pane-refs-472); layout tab sharing Viewer, dev builds (#735) — [Sharing a tab/layout](#sharing-a-tablayout-refs-735) |
 | Diagnostics | `herdr-app check` runs mod `init()` | `--debug`/`--check`/`--snapshot`/`--list-mods`, DBG overlay, `--report-issue`, `--skill` — [Diagnostics](#diagnostics) |
 | Pinned/dir/project mods | no equivalent in in-repo upstream docs (GUI UNVERIFIED) | pinned mods (up to 4, badge, hidden-running, #557); dir mods badge on cd-in (#576); project mods in `.herdr-mods/` with trust prompt, `"primary": true` chooses the badge (#582/#598) — [Mod discovery](#mod-discovery) |
+| DeskDive applet | no equivalent in in-repo upstream docs (GUI UNVERIFIED) | ours: pinned dock mod remote-controls a separate pinned DeskDive process over MCP, observe-only slice 1 (status dot colour-wins, discovery config→PATH→beside rtui, semantic-first observe, dashboard card; no actuation) (#796) |
 | Headless protocol | no equivalent in in-repo upstream docs (GUI UNVERIFIED) | `--headless` protocol v1 for frontends: 0600 Unix socket, JSON-lines `hello`/`snapshot` + `focus`/`ask`/`send`/`handover`/`space`/`open-terminal` commands + universal mods `mods[]`/`mod` open/panel declarative tree with live data + background ticker + read-only pty snapshots + backend-served panel.html escape hatch + static universal verdict in picker/`--list-mods`/install review/`--check`/`mods[]` (no mod code runs, capped Compatible, reasons named) (#617/#620/#626/#673/#686/#770/#772); internal web dashboard (ours, #782): daemon brain + browser face on 127.0.0.1:47890 + token, publish-card/report/html, declared approve/choose; space pages (ours, #784): local space working-dir `pages/` at `/localhost/<slug>/`; agent detail (ours, #786): Needs-you/Now rows link to `/localhost/agent/<slug>/`; per-space config (ours, #787 slice 1): `<space>/.herdr/config.json` safe keys (`color`, `web.pages`, `web.pages_dir`, `stack_default`, pinned installed mods) over `settings.json`, web Config Space tab editor, pinned-mods TUI dock apply a named remainder (stored + validated only); agent available + ask (ours, #789): CLI register/heartbeat presence for non-pane agents + ask the space master agent from its page — [Web dashboard](#web-dashboard-refs-782) — [Headless protocol](#headless-protocol-refs-617) |
-| Gallery mods | herdr-app mods are the compat target; `convert-mod` audits porting | 39 bundled mods (38 runnable + converter fixture), each snapshotted in CI and labelled in `mods/README.md` for herdr-app support (yes = code-compatible, GUI unverified; no = rtui-only) — [Mods](#mods), [convert-mod](#convert-mod-auditing-a-herdr-app-mod) |
+| Gallery mods | herdr-app mods are the compat target; `convert-mod` audits porting | 40 bundled mods (39 runnable + converter fixture), each snapshotted in CI and labelled in `mods/README.md` for herdr-app support (yes = code-compatible, GUI unverified; no = rtui-only) — [Mods](#mods), [convert-mod](#convert-mod-auditing-a-herdr-app-mod) |
 
 ## Install
 
@@ -1207,7 +1208,7 @@ submitted lines echo into it.
 
 A mod is a real ES module default-exporting a tree — or a render
 function for async/stateful mods. Start from the examples:
-[`mods/README.md`](../mods/README.md) indexes 39 mods (38 runnable
+[`mods/README.md`](../mods/README.md) indexes 40 mods (39 runnable
 plus the converter fixture)
 (button, toggle, input, badge, progress, counter, clock, paint clock, canvas, agents dashboard, monitor, help, theme, layout, flowchart,
 imports, async, compat, legacy hotkeys, causal-graph, …). Each row is
@@ -1220,6 +1221,34 @@ unverified/rtui-side piece — today only `herdr-cm`), or
 host bindings herdr-app does not provide). The gallery
 cards carry the same labels; `scripts/self-review.py`
 fails if the two surfaces drift or a mod is unlabelled.
+
+The `deskdive` mod (refs #796) is an applet for a separate
+pinned DeskDive process — never embedded: a small helper
+(`mods/deskdive/helper.py`, needs `python3`) owns the MCP
+stdio session (`deskdive mcp`), the mod is the remote
+control. Pin it (`"pinned_mods": ["deskdive"]`) and the
+badge rides the pinned button, live while hidden. Slice 1
+is observe-only: Observe / Health / Start / Stop, no
+click/type/act tool is ever called (the helper refuses
+tools outside `desktop_observe` / `session_status` /
+`session_stop`). Status dot, colour-wins: ○ idle dim ·
+● watching · ● acting + step (display only) · ! blocked
+amber · ⇅ handover · × error red, named in the panel
+with workspace, target, and last observe. Discovery is
+config (`~/.config/herdr-rtui/mods/deskdive/config.json`:
+`{"deskdive": "/path", "workspace": "4", "target": "…"}`)
+→ PATH → beside herdr-rtui; an absent binary is a named
+unavailable state with the next action, never a bare
+command-not-found, and demo/check/snapshot never spawn
+DeskDive. Observe is semantic-first
+(`include_image: false` + `since_observation_id`): an
+unchanged ROI transfers no image, only a changed ROI
+fetches the crop. The same status publishes as a
+dashboard card through the existing `publish-card`
+bridge; web face off = named gap in the panel. The
+DeskDive overlay is the human–agent pointing channel,
+X11 first, Wayland later (not claimed). UNVERIFIED: real
+DeskDive binary on a live desktop, Windows/macOS/Android.
 
 The `causal-graph` mod (refs #558) is a read-only stepper for
 `causal-graph/v1` JSON: it loads `causal-graph.json` from the
@@ -1347,6 +1376,7 @@ Host modules:
   `llmComplete(params, {timeoutMs})`,
   `bundle(action, params, {timeoutMs})` (rtui-only, below),
   `exec(command, args?, {cwd?, on?, timeout?})`,
+  `exeDir()` (rtui extension, refs #796),
   `notify({title, body})`, `setBadge(text)`,
   `xWindowCapture({windowId})` / `xWindowStop()` (rtui-only, below),
   plus compat `agents()`, `spaces()`,
@@ -1379,7 +1409,13 @@ Host modules:
   whitespace — real in live, demo, `--check`,
   `--snapshot` and headless `--run-mod` alike, since it
   is pure information; `""` when the account cannot be
-  resolved, never a guessed or env-derived value. `hc(args[])` is the
+  resolved, never a guessed or env-derived value. `exeDir()`
+(rtui extension, refs #796; no upstream equivalent) returns
+the directory of the running herdr-rtui binary — pure info,
+real in live, demo, `--check`, `--snapshot` and headless
+alike, `""` when unknown — so a mod can find bundled
+siblings (`mods/<name>/…`) and companion binaries placed
+beside rtui. `hc(args[])` is the
   upstream form (pure B): it execs the discovered hc
   binary exactly like herdr-app — cwd = user home, 30 s
   limit, stdin closed, environment inherited (plus
