@@ -4533,6 +4533,7 @@ mod unix {
             // The daemon brain enriches with web/cards/
             // frontends (refs #782): one snapshot truth
             // for headless clients and the web face.
+            brain.set_hc_socket(snap.socket.clone());
             let value = brain.set_snapshot(base);
             let serialized = value.to_string();
             let changed = serialized != guard.serialized;
@@ -4875,6 +4876,35 @@ mod unix {
                                     value["id"] = req_id;
                                     value["type"] = json!("ok");
                                     value["verb"] = json!(verb);
+                                    value
+                                }
+                                Err(e) => error_reply(&req_id, e),
+                            })
+                        }
+                        "agent-register" | "agent-heartbeat" => {
+                            let source = frontend.name.clone();
+                            let result = if verb == "agent-register" {
+                                brain.register_agent(&req, &source)
+                            } else {
+                                brain.heartbeat_agent(&req, &source)
+                            };
+                            Some(match result {
+                                Ok(mut value) => {
+                                    value["id"] = req_id;
+                                    value["type"] = json!("ok");
+                                    value["verb"] = json!(verb);
+                                    value
+                                }
+                                Err(e) => error_reply(&req_id, e),
+                            })
+                        }
+                        "agent-answer" => {
+                            let source = frontend.name.clone();
+                            Some(match brain.answer_question(&req, &source) {
+                                Ok(mut value) => {
+                                    value["id"] = req_id;
+                                    value["type"] = json!("ok");
+                                    value["verb"] = json!("agent-answer");
                                     value
                                 }
                                 Err(e) => error_reply(&req_id, e),
