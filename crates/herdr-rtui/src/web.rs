@@ -224,6 +224,14 @@ struct Inner {
     pane_status_since: HashMap<String, (String, u64)>,
     /// Global defaults under per-space config (#787).
     space_defaults: SpaceDefaults,
+    /// Daemon config for the Global tab (refs #787
+    /// slice 2): effective values/sources, theme names,
+    /// and the settings.json write path (daemon-resolved,
+    /// never client-supplied). Reloaded after each write
+    /// with the daemon's own overrides, so CLI wins stay
+    /// named. None = no config wired (tests).
+    global_cfg: Option<crate::config::Config>,
+    global_overrides: crate::config::Overrides,
     /// Per-space config read cache (refs #787): space
     /// dir -> (config path, mtime, len, parsed). An
     /// external edit changes mtime/len and applies on
@@ -739,6 +747,8 @@ impl Brain {
                 static_pages_cache: None,
                 pane_status_since: HashMap::new(),
                 space_defaults: SpaceDefaults::default(),
+                global_cfg: None,
+                global_overrides: crate::config::Overrides::default(),
                 space_config_cache: HashMap::new(),
                 registered_agents: Vec::new(),
                 questions: Vec::new(),
@@ -1597,6 +1607,105 @@ impl Brain {
         inner.serial += 1;
     }
 
+    /// Wire the daemon config for the Global tab (refs
+    /// #787 slice 2); also refreshes the per-space
+    /// defaults from the same config truth.
+    pub fn set_global_config(
+        &self,
+        cfg: crate::config::Config,
+        overrides: crate::config::Overrides,
+    ) {
+        let mut inner = self.inner.lock().unwrap();
+        inner.space_defaults = space_defaults_from_cfg(&cfg);
+        inner.global_cfg = Some(cfg);
+        inner.global_overrides = overrides;
+        inner.space_config_cache.clear();
+        inner.static_pages_cache = None;
+        inner.serial += 1;
+    }
+
+    /// Web Config Global-tab write (refs #787 slice 2):
+    /// validate one scalar/prefix key against the same
+    /// rules `/config` uses, write/remove it in the
+    /// daemon-resolved settings.json (unknown keys
+    /// preserved, invalid file never clobbered), reload
+    /// the daemon config, and broadcast `config.changed`
+    /// so registered TUIs reload live (restart-labelled
+    /// keys say so). `value: None` = Reset (removes only
+    /// that key). Never a client-supplied path.
+    pub fn global_config_write(
+        &self,
+        key: &str,
+        value: Option<&Value>,
+    ) -> Result<Value, String> {
+        let (cfg, overrides) = {
+            let inner = self.inner.lock().unwrap();
+            (
+                inner.global_cfg.clone().ok_or_else(|| {
+                    "global config: daemon has no config wired"
+                        .to_string()
+                })?,
+                inner.global_overrides.clone(),
+            )
+        };
+        if let Some(reason) = cfg.config_read_only_reason() {
+            return Err(format!("global config: {reason}"));
+        }
+        // Editable set = /config scalars + prefix capture.
+        let rows = cfg.config_rows();
+        let row = rows.iter().find(|r| r.key == key);
+        let editable = key == "prefix"
+            || row.is_some_and(|r| r.editable);
+        if !editable {
+            return Err(format!(
+                "global config: key {key:?} is not editable here (prefix, theme and the /config scalars only; complex keys stay in settings.json)"
+            ));
+        }
+        let path = match value {
+            Some(v) => {
+                let text = match v {
+                    Value::String(s) => s.clone(),
+                    Value::Bool(b) => b.to_string(),
+                    Value::Number(n) => n.to_string(),
+                    _ => {
+                        return Err(format!(
+                            "global config: {key} value must be a string, boolean or number"
+                        ))
+                    }
+                };
+                let json = cfg.validate_config_value(key, &text)?;
+                cfg.persist_setting(key, json)?
+            }
+            None => cfg.remove_setting(key)?,
+        };
+        let restart = row.is_some_and(|r| r.restart);
+        let entry = {
+            let mut inner = self.inner.lock().unwrap();
+            let fresh = crate::config::Config::load(&overrides);
+            inner.space_defaults = space_defaults_from_cfg(&fresh);
+            inner.global_cfg = Some(fresh);
+            inner.space_config_cache.clear();
+            inner.static_pages_cache = None;
+            inner.serial += 1;
+            global_config_locked(&inner)
+        };
+        self.changed.notify_all();
+        self.broadcast(json!({
+            "type": "event", "event": "snapshot.invalidated",
+        }));
+        self.broadcast(json!({
+            "type": "event", "event": "config.changed",
+            "key": key,
+        }));
+        Ok(json!({
+            "ok": true,
+            "path": path.display().to_string(),
+            "key": key,
+            "restart": restart,
+            "global_config": entry,
+        }))
+    }
+
     /// Web Config Space-tab write (refs #787 slice 1):
     /// resolve the space from the current snapshot (never
     /// a client-supplied path), validate + write its
@@ -2200,6 +2309,92 @@ fn space_config_cached(
         (path, mtime, len, cfg.clone()),
     );
     cfg
+}
+
+/// Per-space defaults from the daemon config (refs
+/// #787): settings.json values + source badges.
+pub fn space_defaults_from_cfg(
+    cfg: &crate::config::Config,
+) -> SpaceDefaults {
+    let source = |key: &str| {
+        if cfg.config_source(key) == "settings" {
+            "settings.json".to_string()
+        } else {
+            "default".to_string()
+        }
+    };
+    SpaceDefaults {
+        stack_default: cfg.stack_default,
+        stack_source: source("stack_default"),
+        space_colors: cfg.space_colors.clone(),
+        pinned_mods: cfg
+            .pinned_mods
+            .iter()
+            .map(|p| p.name.clone())
+            .collect(),
+        pinned_source: source("pinned_mods"),
+        installed_mods: cfg.mods.iter().map(|m| m.name.clone()).collect(),
+    }
+}
+
+/// Global-tab editor entry (refs #787 slice 2):
+/// effective value + source badge (`settings.json` |
+/// `default` | `CLI`) per editable row — prefix first
+/// (press-to-capture), then theme + the `/config`
+/// scalars — plus the settings path, read-only reason
+/// and config warnings, all named.
+fn global_config_locked(inner: &Inner) -> Value {
+    let Some(cfg) = &inner.global_cfg else {
+        return json!({
+            "available": false,
+            "reason": "daemon has no config wired",
+            "rows": [], "warnings": [],
+        });
+    };
+    fn badge(source: &str) -> &str {
+        match source {
+            "settings" => "settings.json",
+            other => other,
+        }
+    }
+    let mut rows: Vec<Value> = vec![json!({
+        "key": "prefix",
+        "value": crate::config::validate_prefix(&cfg.prefix.describe())
+            .unwrap_or_else(|_| cfg.prefix.describe()),
+        "source": badge(cfg.config_source("prefix")),
+        "hint": "press to capture a ctrl/alt/cmd chord; plain keys and ctrl+g (lock) are refused",
+        "values": [],
+        "kind": "prefix",
+        "restart": false,
+    })];
+    for row in cfg.config_rows().into_iter().filter(|r| r.editable) {
+        let kind = if row.values == ["true", "false"] {
+            "bool"
+        } else {
+            "choice"
+        };
+        rows.push(json!({
+            "key": row.key,
+            "value": row.value,
+            "source": badge(&row.source),
+            "hint": row.hint,
+            "values": row.values,
+            "kind": kind,
+            "restart": row.restart,
+        }));
+    }
+    let (path, exists) = match &cfg.persist_path {
+        Some(path) => (path.display().to_string(), path.exists()),
+        None => (String::new(), false),
+    };
+    json!({
+        "available": true,
+        "path": path,
+        "exists": exists,
+        "read_only": cfg.config_read_only_reason(),
+        "rows": rows,
+        "warnings": cfg.report.errors,
+    })
 }
 
 /// One Config-editor entry per local space with a dir:
@@ -3091,6 +3286,7 @@ fn enrich_locked(inner: &mut Inner) -> Value {
         }
     }
     out["space_configs"] = Value::Array(space_configs);
+    out["global_config"] = global_config_locked(inner);
     let static_pages = static_pages_cached(inner);
     let configs = space_configs_map_locked(inner);
     let entries = space_entries(&inner.snapshot, &configs);
@@ -3495,6 +3691,36 @@ fn handle_connection(brain: &Brain, mut stream: TcpStream, port: u16) {
                 }
                 _ => Err(
                     "space config: space + key required (value null = Reset)"
+                        .into(),
+                ),
+            };
+            match result {
+                Ok(value) => respond_json(&mut stream, "200 OK", &value),
+                Err(e) => respond_json(
+                    &mut stream,
+                    "400 Bad Request",
+                    &json!({"error": e}),
+                ),
+            }
+        }
+        ("POST", "/api/global-config") => {
+            if !authed(brain, &req, port) {
+                respond_json(
+                    &mut stream,
+                    "401 Unauthorized",
+                    &json!({"error": "web: token required"}),
+                );
+                return;
+            }
+            let body: Value =
+                serde_json::from_slice(&req.body).unwrap_or(Value::Null);
+            let result = match body.get("key").and_then(Value::as_str) {
+                Some(key) => {
+                    let value = body.get("value").filter(|v| !v.is_null());
+                    brain.global_config_write(key, value)
+                }
+                None => Err(
+                    "global config: key required (value null = Reset)"
                         .into(),
                 ),
             };
@@ -5211,28 +5437,37 @@ function render() {{
   renderConfig();
 }}
 
-// Config (refs #787 slice 1): Space tab edits each
-// space's .herdr/config.json safe keys through the
-// daemon; Global tab is slice 2, labelled not faked.
-// Re-render guard: unchanged entries or focus inside
-// the editor keeps in-progress input across WebSocket
-// snapshot updates.
+// Config (refs #787): Global tab edits settings.json
+// (prefix press-to-capture, theme, /config scalars),
+// Space tab edits each space's .herdr/config.json safe
+// keys — both through the daemon, source badge +
+// Reset per row. Re-render guard: unchanged entries or
+// focus inside the editor keeps in-progress input
+// across WebSocket snapshot updates.
 let configSpaceId = null;
 let configGuard = '';
-async function postSpaceConfig(body, btn) {{
+let configTab = 'global';
+async function postConfig(url, body, btn, label) {{
   if (btn) btn.disabled = true;
   try {{
-    const r = await fetch('/api/space-config', {{method:'POST',
+    const r = await fetch(url, {{method:'POST',
       headers:{{'Content-Type':'application/json'}}, body: JSON.stringify(body)}});
     const v = await r.json().catch(() => ({{}}));
-    if (!r.ok) alert(v.error || ('space config save failed: ' + r.status));
+    if (!r.ok) alert(v.error || (label + ' save failed: ' + r.status));
     else {{
       configGuard = '';
+      if (document.activeElement) document.activeElement.blur();
       const s = await fetch('/api/snapshot');
       if (s.ok) applySnapshot(await s.json());
     }}
-  }} catch (e) {{ alert('space config save failed: ' + e); }}
+  }} catch (e) {{ alert(label + ' save failed: ' + e); }}
   if (btn) btn.disabled = false;
+}}
+function postSpaceConfig(body, btn) {{
+  return postConfig('/api/space-config', body, btn, 'space config');
+}}
+function postGlobalConfig(body, btn) {{
+  return postConfig('/api/global-config', body, btn, 'global config');
 }}
 function configRow(entry, key, label, control, readValue) {{
   const info = entry.values[key] || {{value:null, source:'default'}};
@@ -5252,27 +5487,150 @@ function configRow(entry, key, label, control, readValue) {{
   r.appendChild(reset);
   return r;
 }}
+// Browser keydown -> chord spec the daemon validator
+// parses (same grammar as settings.json). Pure
+// modifiers wait; Esc alone cancels capture.
+function captureSpec(e) {{
+  const named = {{Escape:'esc', Enter:'enter', Tab:'tab',
+    Backspace:'backspace', Delete:'delete', ' ':'space',
+    ArrowUp:'up', ArrowDown:'down', ArrowLeft:'left',
+    ArrowRight:'right', Home:'home', End:'end',
+    PageUp:'pageup', PageDown:'pagedown'}};
+  let key = named[e.key] || e.key.toLowerCase();
+  if (['control','alt','shift','meta'].includes(key)) return null;
+  const mods = [];
+  if (e.ctrlKey) mods.push('ctrl');
+  if (e.altKey) mods.push('alt');
+  if (e.metaKey) mods.push('cmd');
+  if (e.shiftKey) mods.push('shift');
+  return mods.concat([key]).join('+');
+}}
+function globalRow(rowData, readOnly) {{
+  const r = el('div','row');
+  const label = el('span','grow', rowData.key +
+    (rowData.restart ? ' (restart to apply)' : ''));
+  label.title = rowData.hint || '';
+  r.appendChild(label);
+  let control, readValue;
+  if (rowData.kind === 'prefix') {{
+    control = el('span');
+    const input = document.createElement('input');
+    input.type = 'text'; input.size = 12;
+    input.value = rowData.value;
+    input.title = 'Type a chord, or press to capture';
+    const capture = el('button', null, 'Press to capture');
+    capture.title = 'Click, then press the new prefix chord (Esc cancels)';
+    capture.onclick = () => {{
+      capture.textContent = 'press chord…';
+      const onKey = (e) => {{
+        e.preventDefault(); e.stopPropagation();
+        if (e.key === 'Escape' && !e.ctrlKey && !e.altKey &&
+            !e.metaKey) {{
+          document.removeEventListener('keydown', onKey, true);
+          capture.textContent = 'Press to capture';
+          return;
+        }}
+        const spec = captureSpec(e);
+        if (!spec) return;
+        document.removeEventListener('keydown', onKey, true);
+        input.value = spec;
+        capture.textContent = 'Press to capture';
+        postGlobalConfig({{key:'prefix', value:spec}}, capture);
+      }};
+      document.addEventListener('keydown', onKey, true);
+    }};
+    control.appendChild(input);
+    control.appendChild(capture);
+    readValue = () => input.value.trim();
+  }} else if (rowData.kind === 'bool') {{
+    const input = document.createElement('input');
+    input.type = 'checkbox';
+    input.checked = rowData.value === 'true';
+    control = input;
+    readValue = () => input.checked;
+  }} else {{
+    const select = document.createElement('select');
+    for (const v of rowData.values || []) {{
+      const opt = document.createElement('option');
+      opt.value = v; opt.textContent = v;
+      opt.selected = v === rowData.value;
+      select.appendChild(opt);
+    }}
+    control = select;
+    readValue = () => select.value;
+  }}
+  r.appendChild(control);
+  r.appendChild(el('span','badge', rowData.source));
+  const save = el('button', null, 'Save');
+  save.disabled = !!readOnly;
+  save.onclick = () => postGlobalConfig(
+    {{key: rowData.key, value: readValue()}}, save);
+  r.appendChild(save);
+  const reset = el('button', null, 'Reset');
+  reset.disabled = !!readOnly || rowData.source !== 'settings.json';
+  reset.title = 'Remove this key from settings.json (other keys kept)';
+  reset.onclick = () => postGlobalConfig(
+    {{key: rowData.key, value:null}}, reset);
+  r.appendChild(reset);
+  return r;
+}}
+function renderGlobalConfig(box) {{
+  const g = snap.global_config || {{}};
+  if (!g.available) {{
+    box.appendChild(el('div','dim',
+      'global config unavailable: ' + (g.reason || 'unknown')));
+    return;
+  }}
+  box.appendChild(el('div','dim', g.path + (g.exists ? '' :
+    ' — not created yet, created on first save')));
+  if (g.read_only) {{
+    const r = row('error');
+    r.appendChild(el('span','grow', g.read_only));
+    box.appendChild(r);
+  }}
+  for (const w of g.warnings || []) {{
+    const r = row('error');
+    r.appendChild(el('span','grow', w));
+    box.appendChild(r);
+  }}
+  for (const rowData of g.rows || []) {{
+    box.appendChild(globalRow(rowData, g.read_only));
+  }}
+  box.appendChild(el('div','dim',
+    'saved to settings.json and applied live in connected TUIs; ' +
+    'restart-labelled rows apply on restart; complex keys stay in settings.json'));
+}}
 function renderConfig() {{
   const box = document.getElementById('config');
   if (!box || !snap) return;
   const entries = snap.space_configs || [];
-  const guard = JSON.stringify(entries);
+  const guard = configTab + JSON.stringify(entries) +
+    JSON.stringify(snap.global_config || null);
   if (guard === configGuard) return;
   if (box.contains(document.activeElement)) return;
   configGuard = guard;
   box.textContent = '';
   box.appendChild(el('h2', null, 'Config'));
   const tabs = el('div','row');
-  const globalTab = el('button', null, 'Global (slice 2)');
-  globalTab.disabled = true;
-  globalTab.title = 'Global settings.json editor lands in slice 2 (#787)';
+  const globalTab = el('button', null, 'Global');
+  globalTab.disabled = configTab === 'global';
+  globalTab.onclick = () => {{
+    configTab = 'global'; configGuard = '';
+    globalTab.blur(); renderConfig();
+  }};
   tabs.appendChild(globalTab);
   const spaceTab = el('button', null, 'Space');
-  spaceTab.disabled = true;
+  spaceTab.disabled = configTab === 'space';
+  spaceTab.onclick = () => {{
+    configTab = 'space'; configGuard = '';
+    spaceTab.blur(); renderConfig();
+  }};
   tabs.appendChild(spaceTab);
-  tabs.appendChild(el('span','dim',
-    '.herdr/config.json safe keys; settings.json stays the global default'));
+  tabs.appendChild(el('span','dim', configTab === 'global'
+    ? 'settings.json: prefix, theme, scalars'
+    : '.herdr/config.json safe keys; settings.json stays the global default'));
   box.appendChild(tabs);
+  if (configTab === 'global') {{ renderGlobalConfig(box); return; }}
   if (!entries.length) {{
     box.appendChild(el('div','dim',
       'no local spaces with a working dir yet'));
@@ -5830,6 +6188,10 @@ pub fn ensure_daemon(
 pub enum TuiEvent {
     Focus { pane: String },
     Notice(String),
+    /// Global config changed in the web editor (refs
+    /// #787 slice 2): reload config live, same path as
+    /// prefix+Shift+r.
+    ConfigChanged { key: String },
     /// Fresh daemon-info (web url/link/error for the menu).
     Info(Value),
 }
@@ -5930,6 +6292,16 @@ pub fn spawn_tui_link(
                                     },
                                 );
                             }
+                        }
+                        Some("config.changed") => {
+                            let key = value
+                                .get("key")
+                                .and_then(Value::as_str)
+                                .unwrap_or("config")
+                                .to_string();
+                            let _ = reader_event_tx.send(
+                                TuiEvent::ConfigChanged { key },
+                            );
                         }
                         Some("report.published") => {
                             let title = value
@@ -7187,14 +7559,167 @@ mod tests {
             "#39c5cf"
         );
 
-        // Dashboard carries the Config editor (Space tab
-        // functional, Global labelled slice 2).
+        // Dashboard carries the Config editor (Global +
+        // Space tabs, refs #787 slice 2).
         let dash = dashboard_html("test");
-        assert!(dash.contains("Global (slice 2)"));
+        assert!(dash.contains("Press to capture"));
+        assert!(dash.contains("/api/global-config"));
         assert!(dash.contains("/api/space-config"));
         assert!(dash.contains("renderConfig"));
     }
 
+
+    #[test]
+    fn global_config_editor_prefix_theme_reset_787() {
+        let base = std::env::temp_dir().join(format!(
+            "herdr-rtui-web-test-{}-global-config",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        let rtui = base.join("rtui-home");
+        std::fs::create_dir_all(&rtui).unwrap();
+        std::fs::write(
+            rtui.join("settings.json"),
+            r##"{"theme":"paper","unknown_keep":123}"##,
+        )
+        .unwrap();
+        let overrides = crate::config::Overrides {
+            app_home: Some(base.join("app")),
+            rtui_home: Some(rtui.clone()),
+            ..Default::default()
+        };
+        let brain = test_brain("global-config-brain");
+        brain.set_global_config(
+            crate::config::Config::load(&overrides),
+            overrides.clone(),
+        );
+        brain.set_snapshot(json!({
+            "type": "snapshot", "live": true, "source": "hc",
+            "machines": [], "spaces": [], "panes": [], "mods": [],
+            "handover": null,
+        }));
+        let snap = brain.snapshot_value();
+        let g = &snap["global_config"];
+        assert_eq!(g["available"], true, "{g}");
+        let row = |k: &str| {
+            g["rows"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|r| r["key"] == k)
+                .unwrap()
+                .clone()
+        };
+        assert_eq!(row("prefix")["value"], "ctrl+b");
+        assert_eq!(row("prefix")["source"], "default");
+        assert_eq!(row("theme")["value"], "paper");
+        assert_eq!(row("theme")["source"], "settings.json");
+        assert!(row("theme")["values"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v == "ink"));
+        assert_eq!(row("motion")["kind"], "bool");
+        assert_eq!(row("start_mode")["restart"], true);
+
+        // Capture ctrl+a: saved, live in snapshot, unknown
+        // keys preserved.
+        let out = brain
+            .global_config_write("prefix", Some(&json!("ctrl+a")))
+            .unwrap();
+        assert_eq!(out["global_config"]["rows"][0]["value"], "ctrl+a");
+        assert_eq!(
+            out["global_config"]["rows"][0]["source"],
+            "settings.json"
+        );
+        let raw: Value = serde_json::from_str(
+            &std::fs::read_to_string(rtui.join("settings.json"))
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(raw["prefix"], "ctrl+a");
+        assert_eq!(raw["unknown_keep"], 123);
+        assert_eq!(raw["theme"], "paper");
+
+        // Invalid chords refused by name, never saved.
+        for bad in ["a", "ctrl+g", "shift+a"] {
+            let err = brain
+                .global_config_write("prefix", Some(&json!(bad)))
+                .unwrap_err();
+            assert!(err.contains("refused"), "{bad}: {err}");
+        }
+        let raw: Value = serde_json::from_str(
+            &std::fs::read_to_string(rtui.join("settings.json"))
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(raw["prefix"], "ctrl+a");
+
+        // Theme + toggle live; complex/unknown keys refused.
+        brain
+            .global_config_write("theme", Some(&json!("ink")))
+            .unwrap();
+        brain
+            .global_config_write("motion", Some(&json!(false)))
+            .unwrap();
+        assert!(brain
+            .global_config_write("colors", Some(&json!({})))
+            .is_err());
+        assert!(brain
+            .global_config_write("nope", Some(&json!(1)))
+            .is_err());
+        assert!(brain
+            .global_config_write("theme", Some(&json!("bogus")))
+            .is_err());
+        let snap = brain.snapshot_value();
+        let rows = snap["global_config"]["rows"].as_array().unwrap();
+        let get = |k: &str| {
+            rows.iter().find(|r| r["key"] == k).unwrap()["value"]
+                .clone()
+        };
+        assert_eq!(get("theme"), "ink");
+        assert_eq!(get("motion"), "false");
+        // Space defaults follow the global write.
+        brain
+            .global_config_write("stack_default", Some(&json!(false)))
+            .unwrap();
+        assert!(
+            !brain.inner.lock().unwrap().space_defaults.stack_default
+        );
+
+        // Reset removes only that key.
+        brain.global_config_write("theme", None).unwrap();
+        let raw: Value = serde_json::from_str(
+            &std::fs::read_to_string(rtui.join("settings.json"))
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(raw.get("theme").is_none(), "{raw}");
+        assert_eq!(raw["prefix"], "ctrl+a");
+        assert_eq!(raw["unknown_keep"], 123);
+
+        // Invalid existing JSON: refused, never clobbered.
+        std::fs::write(rtui.join("settings.json"), "not json {")
+            .unwrap();
+        brain.set_global_config(
+            crate::config::Config::load(&overrides),
+            overrides,
+        );
+        let err = brain
+            .global_config_write("theme", Some(&json!("ink")))
+            .unwrap_err();
+        assert!(err.contains("not a JSON object"), "{err}");
+        assert_eq!(
+            std::fs::read_to_string(rtui.join("settings.json"))
+                .unwrap(),
+            "not json {"
+        );
+        let snap = brain.snapshot_value();
+        assert!(snap["global_config"]["read_only"]
+            .as_str()
+            .unwrap()
+            .contains("not a JSON object"));
+    }
 
     #[test]
     fn registered_agent_presence_heartbeat_and_stale() {

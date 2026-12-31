@@ -742,6 +742,53 @@ pub fn essential_lock_action(chord: &Chord) -> Option<Action> {
     }
 }
 
+/// Validate a prefix chord spec for an editor write
+/// (refs #787 slice 2): the same grammar + rules the
+/// settings loader applies — a ctrl/alt/cmd chord, never
+/// a plain key (it would steal typing), never the
+/// essential Ctrl+g lock chord. Ok = normalized spec to
+/// store (e.g. `ctrl+a`); Err names the refusal, and an
+/// invalid chord is never saved.
+pub fn validate_prefix(spec: &str) -> Result<String, String> {
+    let chord = parse_chord(spec)
+        .map_err(|e| format!("prefix {spec:?} refused ({e})"))?;
+    if matches!(
+        chord.key.as_str(),
+        "ctrl" | "control" | "alt" | "option" | "opt" | "shift" | "cmd"
+            | "command" | "super" | "meta" | "platform" | "win"
+    ) {
+        return Err(format!(
+            "prefix {spec:?} refused (modifier alone is not a chord; press e.g. ctrl+a)"
+        ));
+    }
+    if essential_lock_action(&chord).is_some() {
+        return Err(
+            "prefix \"ctrl+g\" refused (conflicts with the essential Ctrl+g lock toggle)"
+                .into(),
+        );
+    }
+    if chord.prefix || !(chord.ctrl || chord.alt || chord.cmd) {
+        return Err(format!(
+            "prefix {spec:?} ({}) refused (not a ctrl/alt/cmd chord; a plain key would steal typing — set e.g. \"ctrl+a\")",
+            chord.describe()
+        ));
+    }
+    let mut mods: Vec<&str> = Vec::new();
+    if chord.ctrl {
+        mods.push("ctrl");
+    }
+    if chord.alt {
+        mods.push("alt");
+    }
+    if chord.cmd {
+        mods.push("cmd");
+    }
+    if chord.shift {
+        mods.push("shift");
+    }
+    Ok(format!("{}+{}", mods.join("+"), chord.key))
+}
+
 /// Essential prefix keys (#163 PR2 trap-proofing): prefix
 /// entry, focus cycle/back, quit, and help
 /// must always work. `hotkeys: false`, remap/disable, and
@@ -6335,6 +6382,23 @@ impl Config {
     /// file is created, a non-object file is an error (never
     /// clobbered).
     fn persist_settings(&self, entries: &[(&str, Value)]) -> Result<PathBuf, String> {
+        let owned: Vec<(&str, Option<Value>)> = entries
+            .iter()
+            .map(|(k, v)| (*k, Some(v.clone())))
+            .collect();
+        self.persist_settings_opt(&owned)
+    }
+
+    /// `persist_settings` with `None` = remove only that
+    /// key (Reset, refs #787 slice 2). Unknown/other keys
+    /// preserved; a missing file is created on save, but a
+    /// removal with no file creates nothing; an invalid /
+    /// non-object file is an error, never clobbered.
+    /// Atomic temp + rename in the same directory.
+    fn persist_settings_opt(
+        &self,
+        entries: &[(&str, Option<Value>)],
+    ) -> Result<PathBuf, String> {
         let path = self
             .persist_path
             .clone()
@@ -6342,22 +6406,56 @@ impl Config {
         let mut map = match std::fs::read_to_string(&path) {
             Ok(text) => match serde_json::from_str::<Value>(&text) {
                 Ok(Value::Object(map)) => map,
-                _ => return Err(format!("{} is not a JSON object", path.display())),
+                _ => {
+                    return Err(format!(
+                        "{} is not a JSON object; refusing to overwrite it",
+                        path.display()
+                    ))
+                }
             },
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Map::new(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                if entries.iter().all(|(_, v)| v.is_none()) {
+                    return Ok(path);
+                }
+                Map::new()
+            }
             Err(e) => return Err(format!("{}: {e}", path.display())),
         };
         for (key, value) in entries {
-            map.insert((*key).into(), value.clone());
+            match value {
+                Some(value) => {
+                    map.insert((*key).into(), value.clone());
+                }
+                None => {
+                    map.remove(*key);
+                }
+            }
         }
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| format!("{}: {e}", parent.display()))?;
-        }
+        let parent = path.parent().ok_or_else(|| {
+            format!("{}: no parent directory", path.display())
+        })?;
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("{}: {e}", parent.display()))?;
         let text = serde_json::to_string_pretty(&Value::Object(map))
             .map_err(|e| e.to_string())?;
-        std::fs::write(&path, text + "\n").map_err(|e| format!("{}: {e}", path.display()))?;
+        let tmp = parent.join(format!(
+            ".settings.json.tmp-{}",
+            std::process::id()
+        ));
+        std::fs::write(&tmp, text + "\n")
+            .map_err(|e| format!("{}: {e}", tmp.display()))?;
+        std::fs::rename(&tmp, &path).map_err(|e| {
+            let _ = std::fs::remove_file(&tmp);
+            format!("{}: {e}", path.display())
+        })?;
         Ok(path)
+    }
+
+    /// Remove one key from the settings file (Reset,
+    /// refs #787 slice 2): only that key goes, unknown
+    /// keys preserved, no file = nothing created.
+    pub fn remove_setting(&self, key: &str) -> Result<PathBuf, String> {
+        self.persist_settings_opt(&[(key, None)])
     }
 
 
@@ -6557,7 +6655,12 @@ impl Config {
                 key: key.to_string(),
                 value,
                 source: self.config_source(key).to_string(),
-                hint: "edit settings.json".into(),
+                hint: if key == "prefix" {
+                    "web Config Global tab (press to capture), /config prefix <chord>, or edit settings.json"
+                        .into()
+                } else {
+                    "edit settings.json".into()
+                },
                 values: Vec::new(),
                 editable: false,
                 restart: false,
@@ -6579,6 +6682,13 @@ impl Config {
                 format!("unknown key {key} · closest: {}", close.join(" "))
             });
         };
+        if key == "prefix" {
+            // Same validator as the web Global tab
+            // press-to-capture (refs #787 slice 2): plain
+            // keys and the Ctrl+g lock chord are refused
+            // by name, never saved.
+            return validate_prefix(value).map(Value::from);
+        }
         if !row.editable {
             return Err(format!("{key} · edit settings.json (read-only here)"));
         }
@@ -9596,6 +9706,48 @@ mod tests {
             cfg_nc.config_read_only_reason().as_deref(),
             Some("read-only · --no-config")
         );
+        // Prefix validation (refs #787 slice 2): ctrl+a
+        // ok + normalized, plain key and the Ctrl+g lock
+        // chord refused by name, /config parity.
+        assert_eq!(validate_prefix("ctrl+a").unwrap(), "ctrl+a");
+        assert_eq!(validate_prefix("Ctrl-A").unwrap(), "ctrl+shift+a");
+        assert_eq!(validate_prefix("alt+j").unwrap(), "alt+j");
+        assert_eq!(
+            cfg.validate_config_value("prefix", "ctrl+a").unwrap(),
+            Value::from("ctrl+a")
+        );
+        for bad in ["a", "shift+a", "ctrl+g", "prefix+q", "ctrl", ""] {
+            let err = validate_prefix(bad).unwrap_err();
+            assert!(err.contains("refused"), "{bad}: {err}");
+        }
+        assert!(validate_prefix("ctrl+g")
+            .unwrap_err()
+            .contains("lock toggle"));
+        assert!(validate_prefix("a")
+            .unwrap_err()
+            .contains("steal typing"));
+        // Reset removes only that key, unknown preserved;
+        // no file = nothing created.
+        let rtui2 = tmp("config787s2");
+        let cfg2 = Config::load(&Overrides {
+            app_home: Some(rtui2.join("app")),
+            rtui_home: Some(rtui2.clone()),
+            ..Default::default()
+        });
+        cfg2.remove_setting("theme").unwrap();
+        assert!(!rtui2.join("settings.json").exists());
+        write(
+            &rtui2.join("settings.json"),
+            r##"{"theme":"paper","unknown_keep":123,"prefix":"ctrl+a"}"##,
+        );
+        cfg2.remove_setting("theme").unwrap();
+        let raw: Value = serde_json::from_str(
+            &fs::read_to_string(rtui2.join("settings.json")).unwrap(),
+        )
+        .unwrap();
+        assert!(raw.get("theme").is_none(), "{raw}");
+        assert_eq!(raw["unknown_keep"], 123);
+        assert_eq!(raw["prefix"], "ctrl+a");
         // Keys path.
         assert_eq!(cfg.keys_path(), Some(rtui.join("keys.json")));
     }

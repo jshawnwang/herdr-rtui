@@ -81,6 +81,11 @@ pub struct HeadlessOpts {
     /// `.herdr-mods/` entries join the catalog from live
     /// pane cwds, trust-gated. None in tests / disabled.
     pub project_cfg: Option<crate::config::Config>,
+    /// CLI overrides the daemon config was loaded with
+    /// (refs #787 slice 2): the Global tab reloads with
+    /// exactly these after a settings.json write, so a
+    /// CLI-won value stays CLI and named.
+    pub config_overrides: crate::config::Overrides,
     /// Static `HerdrData` fields for panel mods (refs
     /// #686 slice 0): home/config roots/prefix/help built
     /// from config at startup; live terminals/machines/
@@ -5088,29 +5093,10 @@ mod unix {
         // web Config editor badges, installed mod names
         // pinned_mods may name.
         if let Some(cfg) = &opts.project_cfg {
-            let source = |key: &str| {
-                if cfg.config_source(key) == "settings" {
-                    "settings.json".to_string()
-                } else {
-                    "default".to_string()
-                }
-            };
-            brain.set_space_defaults(crate::web::SpaceDefaults {
-                stack_default: cfg.stack_default,
-                stack_source: source("stack_default"),
-                space_colors: cfg.space_colors.clone(),
-                pinned_mods: cfg
-                    .pinned_mods
-                    .iter()
-                    .map(|p| p.name.clone())
-                    .collect(),
-                pinned_source: source("pinned_mods"),
-                installed_mods: cfg
-                    .mods
-                    .iter()
-                    .map(|m| m.name.clone())
-                    .collect(),
-            });
+            brain.set_global_config(
+                cfg.clone(),
+                opts.config_overrides.clone(),
+            );
         }
         {
             let shared_sink = shared.clone();
