@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-## 0.2.15 — 2026-12-31
+## 0.2.15 — 2027-01-01
 
 ### Added
 - Split-view mouse resize (refs #300): drag an internal pane divider (1-cell grab tolerance) to rebalance only the two neighbouring panes, live, clamped at the 8x4 minimum with feedback; hover highlights the divider with a drag hint, and stack view hints that resize lives in split view. Keyboard resize is slice 2, still in #300. UNVERIFIED: real-device mouse, macOS/Windows/Android geometry.
