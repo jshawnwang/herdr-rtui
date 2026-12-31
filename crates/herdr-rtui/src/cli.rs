@@ -1545,6 +1545,14 @@ pub(crate) fn check(args: &Args) -> Result<(), String> {
     // project code runs here.
     if let Ok(cwd) = std::env::current_dir() {
         out.push_str(&args.cfg.project_mods_report(&cwd));
+        // Per-space config (refs #787): discovered file,
+        // safe keys set there, named warnings for ignored
+        // keys — same honesty as the dashboard.
+        let installed: Vec<String> =
+            args.cfg.mods.iter().map(|m| m.name.clone()).collect();
+        out.push_str(&crate::space_config::report_for_dir(
+            &cwd, &installed,
+        ));
     }
     let (hotkeys, notes) = args.cfg.resolve_mod_hotkeys(&watcher.hotkeys);
     out.push_str(&args.cfg.effective_key_table(&hotkeys, &notes));
