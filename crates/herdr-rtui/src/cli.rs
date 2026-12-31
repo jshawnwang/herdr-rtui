@@ -97,6 +97,21 @@ USAGE:
   herdr-rtui wait-action <card-id> [--timeout <s>] [--no-ack]
                                     wait for a card action + ack
   herdr-rtui ack-action <card-id>   ack a delivered card action
+  herdr-rtui agent-register --id <id> --name <name>
+                    [--topic <t>] [--status working|needs-you|done]
+                    [--space <slug>] [--ttl <s>]
+                                    register a non-pane (sidechat)
+                                    agent's presence on the web
+                                    dashboard (refs #789); repeat
+                                    to update, last-seen is
+                                    brain-stamped, stale after TTL
+  herdr-rtui agent-heartbeat --id <id> [--status <s>] [--topic <t>]
+                                    heartbeat a registered agent
+  herdr-rtui agent-answer <question-id> --text "<answer>"
+                                    answer a question asked from
+                                    a space web page (refs #789);
+                                    lands in the page Q&A thread
+                                    + dashboard card
   herdr-rtui web-info               daemon + web dashboard info
                                     (actual URL + token link)
   herdr-rtui web-rotate             rotate web token (old
@@ -1530,6 +1545,14 @@ pub(crate) fn check(args: &Args) -> Result<(), String> {
     // project code runs here.
     if let Ok(cwd) = std::env::current_dir() {
         out.push_str(&args.cfg.project_mods_report(&cwd));
+        // Per-space config (refs #787): discovered file,
+        // safe keys set there, named warnings for ignored
+        // keys — same honesty as the dashboard.
+        let installed: Vec<String> =
+            args.cfg.mods.iter().map(|m| m.name.clone()).collect();
+        out.push_str(&crate::space_config::report_for_dir(
+            &cwd, &installed,
+        ));
     }
     let (hotkeys, notes) = args.cfg.resolve_mod_hotkeys(&watcher.hotkeys);
     out.push_str(&args.cfg.effective_key_table(&hotkeys, &notes));

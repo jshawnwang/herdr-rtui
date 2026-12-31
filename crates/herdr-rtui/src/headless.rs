@@ -4522,6 +4522,7 @@ mod unix {
             // The daemon brain enriches with web/cards/
             // frontends (refs #782): one snapshot truth
             // for headless clients and the web face.
+            brain.set_hc_socket(snap.socket.clone());
             let value = brain.set_snapshot(base);
             let serialized = value.to_string();
             let changed = serialized != guard.serialized;
@@ -4866,6 +4867,35 @@ mod unix {
                                 Err(e) => error_reply(&req_id, e),
                             })
                         }
+                        "agent-register" | "agent-heartbeat" => {
+                            let source = frontend.name.clone();
+                            let result = if verb == "agent-register" {
+                                brain.register_agent(&req, &source)
+                            } else {
+                                brain.heartbeat_agent(&req, &source)
+                            };
+                            Some(match result {
+                                Ok(mut value) => {
+                                    value["id"] = req_id;
+                                    value["type"] = json!("ok");
+                                    value["verb"] = json!(verb);
+                                    value
+                                }
+                                Err(e) => error_reply(&req_id, e),
+                            })
+                        }
+                        "agent-answer" => {
+                            let source = frontend.name.clone();
+                            Some(match brain.answer_question(&req, &source) {
+                                Ok(mut value) => {
+                                    value["id"] = req_id;
+                                    value["type"] = json!("ok");
+                                    value["verb"] = json!("agent-answer");
+                                    value
+                                }
+                                Err(e) => error_reply(&req_id, e),
+                            })
+                        }
                         "wait-action" => {
                             let card = req
                                 .get("card")
@@ -5053,6 +5083,35 @@ mod unix {
                 }
             }
         };
+        // Global defaults under per-space config (refs
+        // #787): settings.json values + sources for the
+        // web Config editor badges, installed mod names
+        // pinned_mods may name.
+        if let Some(cfg) = &opts.project_cfg {
+            let source = |key: &str| {
+                if cfg.config_source(key) == "settings" {
+                    "settings.json".to_string()
+                } else {
+                    "default".to_string()
+                }
+            };
+            brain.set_space_defaults(crate::web::SpaceDefaults {
+                stack_default: cfg.stack_default,
+                stack_source: source("stack_default"),
+                space_colors: cfg.space_colors.clone(),
+                pinned_mods: cfg
+                    .pinned_mods
+                    .iter()
+                    .map(|p| p.name.clone())
+                    .collect(),
+                pinned_source: source("pinned_mods"),
+                installed_mods: cfg
+                    .mods
+                    .iter()
+                    .map(|m| m.name.clone())
+                    .collect(),
+            });
+        }
         {
             let shared_sink = shared.clone();
             brain.set_sink(Arc::new(move |event: Value| {
