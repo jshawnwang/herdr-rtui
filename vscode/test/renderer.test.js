@@ -208,7 +208,8 @@ test('flowchart layered layout, caps, and text fallback', () => {
   const html = R.panelFlowchartHtml({
     text: 'flow',
     nodes: [
-      { id: 'a', label: 'A' }, { id: 'b', label: 'B' },
+      { id: 'a', label: 'A', selected: true },
+      { id: 'b', label: 'B', current: true },
       { id: 'c', label: 'C' }, { id: 'd', label: 'D' },
     ],
     edges: [
@@ -221,6 +222,8 @@ test('flowchart layered layout, caps, and text fallback', () => {
   assert.equal((html.match(/<rect/g) || []).length, 4);
   assert.equal((html.match(/<line/g) || []).length, 4,
     'unknown/self edges dropped');
+  assert.ok(html.includes('\u25b6 B'), 'current marker (refs #778)');
+  assert.ok(html.includes('stroke-dasharray'), 'selected ring distinct');
   assert.ok(html.includes('viewBox="0 0 582 110"'),
     '3 layers x 2 rows deterministic size');
   const many = Array.from({ length: 65 }, (_, i) => (
