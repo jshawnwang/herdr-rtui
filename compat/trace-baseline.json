@@ -3,17 +3,17 @@
  "corpus": "mods/*/mod.js|main.js shipped corpus",
  "counts": {
   "rtui": {
-   "Compatible": 30,
+   "Compatible": 31,
    "Full": 6,
    "Partial": 3
   },
   "universal": {
    "Compatible": 12,
-   "Partial": 27
+   "Partial": 28
   },
   "webview": {
    "Compatible": 12,
-   "Partial": 27
+   "Partial": 28
   }
  },
  "mods": {
@@ -912,6 +912,51 @@
     "button",
     "canvas",
     "group",
+    "text"
+   ]
+  },
+  "gitea": {
+   "api_classes": {
+    "action": "rtui-only",
+    "home": "same",
+    "httpGet": "rtui-only",
+    "live": "rtui-only",
+    "readFile": "rtui-only",
+    "setBadge": "approximated",
+    "webAckAction": "rtui-only",
+    "webPublish": "rtui-only",
+    "webWaitAction": "rtui-only"
+   },
+   "apis": [
+    "action",
+    "home",
+    "httpGet",
+    "live",
+    "readFile",
+    "setBadge",
+    "webAckAction",
+    "webPublish",
+    "webWaitAction"
+   ],
+   "entry": "mod.js",
+   "error": null,
+   "ignored_effects": [],
+   "node_kinds_static": [
+    "button",
+    "paragraph",
+    "text",
+    "v_flex"
+   ],
+   "source_sha256": "3f4011da4d966cb06a155fa4629f168e36b20c54bf9b8e27c28fd9f3689141a1",
+   "truncated": false,
+   "unsupported_nodes": [],
+   "verdict": {
+    "rtui": "Compatible",
+    "universal": "Partial",
+    "webview": "Partial"
+   },
+   "wire_rows": [
+    "button",
     "text"
    ]
   },
