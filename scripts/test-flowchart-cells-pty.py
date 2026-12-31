@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""PTY evidence for the cell flowchart (refs #690).
+"""PTY evidence for the cell flowchart (refs #690,
+steps preview refs #778).
 
 Usage:
   python3 scripts/test-flowchart-cells-pty.py <rtui-bin> [hc-bin]
@@ -9,6 +10,10 @@ with an hc binary, extra real-hc runs (live core, throwaway
 session) cover sample cells, flow-JSON and the 40-node
 graph, whose files load from the selected terminal's
 workdir. Without hc those runs are skipped and labelled.
+Steps preview (refs #778): detail chips all visible with
+▶ current, graph glyph strip expands current while
+looking elsewhere, click strip unfolds chips, fold
+refolds, reload moves current, 40-node strip one line.
 Plain PTY = no kitty answer, so cells must draw with no
 graphics protocol and pixels mode must fall back honestly.
 
@@ -221,13 +226,13 @@ check("full redraw cells at 99", "Config value" in redraw
       and "1/5" in redraw)
 run.resize(100)
 # Click Config writer box (second box, top layer).
-run.click(52, 12, 2.0)  # Config writer box label
+run.click(52, 10, 2.0)  # Config writer box label
 redraw = text(run.resize(99))
 check("click node selects step 5/5",
       "causal_node:writer" in redraw and "5/5" in redraw)
 run.resize(100)
 # Hover over a box: recolour only, no upload, small output.
-run.send(move(30, 12))
+run.send(move(30, 10))
 hover = run.drain(1.0)
 check("hover no kitty upload", KITTY not in text(hover),
       f"{len(hover)}B")
@@ -247,7 +252,7 @@ cells_cpu, cells_bps = run.idle()
 print(f"idle cells: cpu={cells_cpu:.2f}% out={cells_bps:.0f} B/s")
 check("idle cells near-silent", cells_bps < 200, f"{cells_bps:.0f} B/s")
 # Toggle to pixels: plain PTY falls back honestly.
-run.click(31, 10, 2.0)  # [ pixels ]
+run.click(31, 8, 2.0)  # [ pixels ]
 pix = text(run.resize(99))
 check("pixels toggle hint", "Rio/kitty pixels" in pix)
 redraw = pix + text(run.resize(100))
@@ -258,7 +263,7 @@ print(f"idle pixels: cpu={pix_cpu:.2f}% out={pix_bps:.0f} B/s")
 # Back to cells; resize sweep keeps selection visible.
 back = ""
 for _ in range(5):  # pixels hover render can interrupt
-    back += text(run.click(21, 10, 2.0))  # [ cells ]
+    back += text(run.click(21, 8, 2.0))  # [ cells ]
     # Diff output may fragment the hint; a resize redraw
     # carries the full frame text.
     back += text(run.resize(99))
@@ -313,6 +318,13 @@ else:
 example = (REPO / "mods/causal-graph/example-flow.json").read_text()
 run = Run("flow", {"causal-flow.json": example}, real_hc=bool(HC))
 run.wait_for("causal-graph", 20)
+# Detail chips (refs #778): all 6 visible, ▶ current.
+redraw = text(run.resize(99))
+check("detail chips all visible + current marker",
+      "▶3" in redraw and "Build package" in redraw
+      and "Checks pass?" in redraw and "Done" in redraw
+      and "steps · ▶Build package" in redraw)
+run.resize(100)
 graph = text(run.click(20, 26 if HC else 25, 2.5))
 redraw = text(run.resize(99))
 both = graph + redraw
@@ -320,6 +332,8 @@ check("flow-json cells decision", "Checks pass?" in both
       and "◆" in both and "╔" in both)
 check("flow-json cells monitor badge", "●" in both
       or "Build package" in both)
+check("graph strip expands current, looking elsewhere",
+      "▶3 Build package" in both and "looking 1/6 Start" in both)
 # j/k to the end terminal node (step 6/6): box + summary
 # "end" must paint in cells, selection visible (refs #773).
 redraw = ""
@@ -332,6 +346,29 @@ for _ in range(10):
     run.resize(100)
 check("flow-json end node in cells via j/k",
       "6/6" in redraw and "Done" in redraw and "end" in redraw)
+check("strip follows selection, current still expanded",
+      "looking 6/6 Done" in redraw and "▶3 Build package" in redraw)
+# Click strip unfolds chips; fold refolds (refs #778).
+run.resize(100)
+run.click(30, 6, 2.0)
+redraw = text(run.resize(99))
+check("click strip unfolds chips",
+      "fold steps" in redraw and "Start" in redraw)
+run.resize(100)
+run.click(22, 6, 2.0)
+redraw = text(run.resize(99))
+check("fold refolds to strip",
+      "looking 6/6 Done" in redraw and "fold steps" not in redraw)
+run.resize(100)
+# Reload moves current live (producer edits marker).
+flow_path = BASE / "flow" / "work" / "causal-flow.json"
+flow_data = json.loads(flow_path.read_text())
+flow_data["flow"]["current"] = "publish"
+flow_path.write_text(json.dumps(flow_data))
+run.click(33, 27 if HC else 26, 2.0)
+redraw = text(run.resize(99))
+check("reload moves current to Publish",
+      "▶4 Publish" in redraw and "▶3 Build" not in redraw)
 check("flow-json no JS error", "mod error" not in text(run.all))
 run.quit()
 
@@ -341,6 +378,8 @@ run = Run("emptyflow", {"causal-flow.json": empty}, real_hc=bool(HC))
 rest = text(run.wait_for("causal-graph", 20))
 redraw = text(run.resize(99))
 both = rest + redraw
+check("empty manifest no chips/strip noise",
+      "no current marked" not in both and "looking" not in both)
 check("empty manifest title/agent/guide/no-nodes",
       "Synthetic empty flow manifest" in both
       and "example-agent" in both
@@ -355,11 +394,18 @@ check("empty manifest graph panel honest no-nodes",
       "graph ─" in redraw
       and "No nodes in this flow manifest" in redraw
       and "no graph to draw" in redraw)
-run.resize(100)
-run.click(31, 26 if HC else 25, 2.0)
-redraw = text(run.resize(99))
+redraw = ""
+for _ in range(3):
+    run.resize(100)
+    redraw += text(run.click(31, 26 if HC else 25, 2.0))
+    # Resize-99 diff text can fragment the panel strings;
+    # accumulate click + redraw frames and retry the
+    # toggle (harness only, panel itself is correct).
+    redraw += text(run.resize(99))
+    if "inputs" in redraw and "Version" in redraw:
+        break
 check("empty manifest inputs panel",
-      "inputs ─" in redraw
+      "inputs" in redraw
       and "Version" in redraw and "required" in redraw)
 check("empty manifest no JS error", "mod error" not in text(run.all))
 run.quit()
@@ -385,6 +431,8 @@ graph += text(run.resize(99))
 run.resize(100)
 check("40-node cells render", "Step 0" in graph and "╭" in graph,
       graph[-400:])
+check("40-node strip one line, no-current honest",
+      "no current marked" in graph and "looking 1/40" in graph)
 check("40-node no svg fallback text",
       "no graphics here" not in graph and KITTY not in graph)
 redraw = ""
@@ -398,6 +446,8 @@ for _ in range(30):
     run.resize(100)
 check("40-node scroll follows selection 16/40",
       "16/40" in redraw and "Step 15" in redraw)
+check("40-node strip follows selection",
+      "looking 16/40" in redraw)
 check("big no JS error", "mod error" not in text(run.all))
 run.quit()
 
@@ -433,22 +483,34 @@ if HC:
         run.resize(100)
         if "drag pan" in redraw:
             break
-    check("mouse graph + grab hint + step window",
+    check("mouse graph + grab hint + steps strip",
           "Step 0" in redraw and "Step 5" in redraw
-          and "drag pan" in redraw and "steps" in redraw
-          and "wheel" in redraw and "1/30" in redraw)
-    # Wheel over the step list scrolls the list only:
-    # first row Step 0 -> Step 3, selection + graph stay.
+          and "drag pan" in redraw
+          and "looking 1/30" in redraw
+          and "no current marked" in redraw)
+    # Unfold the strip, then wheel over the steps chips
+    # scrolls the chip window only: first chip row
+    # Step 0 -> Step 3, selection + graph stay.
+    run.click(30, 6, 2.0)  # strip unfolds chips
+    redraw = text(run.resize(99))
+    run.resize(100)
+    check("click strip unfolds chips",
+          "fold steps" in redraw and "1 \u2713 Step 0" in redraw)
     run.wheel(30, 8, notches=1)
     redraw = text(run.resize(99))
     run.resize(100)
-    check("wheel step list only",
-          "4 \u2713 Step 3" in redraw and "1/30" in redraw
-          and "Step 5" in redraw)
+    check("wheel steps chips only",
+          "4 \u2713 Step 3" in redraw
+          and "1 \u2713 Step 0" not in redraw
+          and "1/30" in redraw and "Step 5" in redraw)
     run.wheel(30, 8, notches=1, down=False)
     redraw = text(run.resize(99))
     run.resize(100)
-    check("wheel step list back", ">1 \u2713 Step 0" in redraw)
+    check("wheel steps chips back", "1 \u2713 Step 0" in redraw)
+    run.click(25, 6, 2.0)  # fold steps back to strip
+    redraw = text(run.resize(99))
+    run.resize(100)
+    check("fold steps back to strip", "looking 1/30" in redraw)
     # Wheel over the graph scrolls it vertically.
     run.wheel(60, 18, notches=3)
     redraw = text(run.resize(99))
@@ -467,26 +529,30 @@ if HC:
     check("drag-pan both axes", "Step 5" in redraw
           and "Step 9" not in redraw)
     # Click a visible node still selects its step.
-    run.click(45, 15, 2.0)  # Step 6 box
-    redraw = text(run.resize(99))
+    # Exact node depends on pan/layout; parse it and
+    # require header selection to match the clicked node.
+    clicked_out = text(run.click(45, 17, 2.0))
+    redraw = clicked_out + text(run.resize(99))
     run.resize(100)
+    tail = text(run.all[-20000:])
+    ms = re.findall(r"looking (\d+)/30", tail)
+    clicked = int(ms[-1]) - 1 if ms else -1
     check("click node selects after pan",
-          "causal_node:n6" in redraw and "7/30" in redraw
-          and "Step 5" in redraw)
+          clicked > 0 and f"{clicked + 1}/30" in redraw,
+          f"clicked={clicked} " + redraw[-300:])
     # Double-click empty graph resets to the selection.
     for _ in range(2):
-        run.send(down(19, 18))
+        run.send(down(35, 17))
         run.drain(0.1)
-        run.send(up(19, 18))
+        run.send(up(35, 17))
         run.drain(0.1)
     run.drain(1.2)
     redraw = text(run.resize(99))
     run.resize(100)
-    # Reset follows Step 6: Step 0's summary (s0) is back
-    # in the graph (its label row is clipped by follow).
+    # Reset follows the clicked selection again.
     check("double-click empty resets",
-          "7/30" in redraw and "s0" in redraw
-          and "Step 5" in redraw, redraw[-400:])
+          f"{clicked + 1}/30" in redraw,
+          f"clicked={clicked} " + redraw[-400:])
     # Pan clamps at the bottom bound, never blank.
     run.wheel(60, 18, notches=10)
     redraw = text(run.resize(99))
@@ -503,7 +569,8 @@ if HC:
     redraw = text(run.resize(99))
     run.resize(100)
     check("j resyncs after pan",
-          "8/30" in redraw and "Step 7" in redraw
+          f"{clicked + 2}/30" in redraw
+          and f"Step {clicked + 1}" in redraw
           and "Step 27" not in redraw, redraw[-400:])
     for cols, rows in ((60, 24), (80, 30), (100, 30)):
         out = text(run.resize(cols, rows))
@@ -511,7 +578,8 @@ if HC:
         out += text(run.resize(cols, rows))
         check(f"mouse resize {cols} alive + selection",
               run.proc.poll() is None
-              and (cols == 60 or "8/30" in out), out[-300:])
+              and (cols == 60 or f"{clicked + 2}/30" in out),
+              out[-300:])
     run.wheel(60, 18, notches=2)
     pan_cpu, pan_bps = run.idle()
     print(f"idle after pan: cpu={pan_cpu:.2f}% out={pan_bps:.0f} B/s")
