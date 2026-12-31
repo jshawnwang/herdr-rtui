@@ -175,7 +175,11 @@ function panelFlowchartHtml(row) {
     const id = String(n.id == null ? nodes.length : n.id);
     if (byId.has(id)) continue;
     const node = { id, label: String(n.label || id).slice(0, 80),
-      depth: 0, row: 0 };
+      depth: 0, row: 0,
+      // Doing vs looking (refs #778): current gets a
+      // marker + heavier stroke, selected a dashed ring
+      // via stroke-dasharray below.
+      current: !!n.current, selected: !!n.selected };
     byId.set(id, node); nodes.push(node);
   }
   if (!nodes.length) return fallback();
@@ -233,11 +237,15 @@ function panelFlowchartHtml(row) {
   for (const n of nodes) {
     body += '<rect x="' + x(n) + '" y="' + y(n) + '" width="'
       + boxW + '" height="' + boxH + '" rx="6" fill="none" '
-      + 'stroke="currentColor"/>'
+      + 'stroke="currentColor" stroke-width="'
+      + (n.current ? '2.5' : '1') + '"'
+      + (n.selected && !n.current
+        ? ' stroke-dasharray="5 3"' : '') + '/>'
       + '<text x="' + (x(n) + boxW / 2) + '" y="'
       + (y(n) + boxH / 2 + 4) + '" text-anchor="middle" '
       + 'font-size="12" fill="currentColor">'
-      + escapeHtml(n.label) + '</text>';
+      + escapeHtml((n.current ? '\u25b6 ' : '') + n.label)
+      + '</text>';
   }
   return '<svg class="flowchart" viewBox="0 0 ' + W + ' ' + H
     + '" role="img" aria-label="'
