@@ -55,20 +55,6 @@
 // current is never guessed. Empty manifest: no chips or
 // strip noise, the no-nodes note stays.
 //
-// Steps preview (refs #778): detail panel shows wrapping
-// step chips (all steps at a glance, status colour, click
-// jumps, many steps window around the selection); graph
-// panel folds steps to one glyph strip (graph gets the
-// height; click the strip to unfold chips, click fold to
-// refold; j/k works folded and the strip follows). The
-// DOING step is producer-marked only (flow.current /
-// status "running", see flow.js): chips/strip/graph mark
-// it ▶ + label always, selected (looking) keeps its own
-// > marker + active paint, bad colour wins, and with no
-// marker the strip honestly says "no current marked" —
-// current is never guessed. Empty manifest: no chips or
-// strip noise, the no-nodes note stays.
-//
 // Keys (mod pane focused): j/k + arrows move (scroll in the
 // mermaid panel), Enter cycles detail/graph/evidence/
 // unknowns/mermaid, Esc clears filter, prefix+] /
