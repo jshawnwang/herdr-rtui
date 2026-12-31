@@ -455,6 +455,14 @@ pub(crate) struct App {
     pub(crate) pinned_visible: bool,
     pub(crate) pinned_badges: std::collections::BTreeMap<String, String>,
     pub(crate) pinned_errors: std::collections::BTreeMap<String, String>,
+    /// Internal web dashboard (refs #782): actual URL +
+    /// token link from the daemon brain (menu open/copy),
+    /// or the named error (disabled / ports busy / stale
+    /// daemon). Session-only, never persisted, token
+    /// never logged or drawn except copy/open actions.
+    pub(crate) web_url: Option<String>,
+    pub(crate) web_link: Option<String>,
+    pub(crate) web_error: Option<String>,
     /// #163 flags: prefix one-shot pending, and locked
     /// (only Ctrl+g intercepted; every other key incl. the
     /// prefix is reserved for the program until raw attach).
@@ -701,6 +709,9 @@ impl Default for App {
             pinned_visible: false,
             pinned_badges: Default::default(),
             pinned_errors: Default::default(),
+            web_url: None,
+            web_link: None,
+            web_error: None,
             prefix_pending: false,
             prefix_since: None,
             zoom: None,

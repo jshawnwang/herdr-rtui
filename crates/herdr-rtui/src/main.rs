@@ -118,6 +118,9 @@ mod hc;
 // Headless protocol v1: snapshot/events + commands
 // (refs #617, #626).
 mod headless;
+// Internal web dashboard: daemon brain + browser face
+// (refs #782).
+mod web;
 mod header;
 mod host;
 mod layout;
@@ -300,6 +303,8 @@ fn main() {
             },
             worktree_root: worktree_root(&args.cfg),
             llm_config_path: llm_config_path(),
+            web: args.cfg.web.clone(),
+            version: VERSION.to_string(),
         })
     } else if (args.force || args.dry_run) && args.install_mod.is_none() {
         Err("--force and --dry-run only apply to --install-mod".to_string())

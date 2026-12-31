@@ -2119,6 +2119,23 @@ impl PaintGraphics {
     }
 }
 
+/// Internal web dashboard settings (rtui extension, refs
+/// #782): always-on `127.0.0.1` + token by default;
+/// `"web": false` opts out, `"web": {"port": 47890,
+/// "static_dir": "~/site"}` overrides. Never LAN/public.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WebSettings {
+    pub enabled: bool,
+    pub port: u16,
+    pub static_dir: Option<PathBuf>,
+}
+
+impl Default for WebSettings {
+    fn default() -> Self {
+        WebSettings { enabled: true, port: 47890, static_dir: None }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Config {
     pub app_home: PathBuf,
@@ -2326,6 +2343,8 @@ pub struct Config {
     /// discovery entirely. Default on; discovery is
     /// badge-only and trust-gated, never auto-open.
     pub project_mods: bool,
+    /// Internal web dashboard (refs #782), see WebSettings.
+    pub web: WebSettings,
     pub report: Report,
 }
 
@@ -2395,6 +2414,7 @@ impl Default for Config {
             pinned_state: None,
             dir_mods: Vec::new(),
             project_mods: true,
+            web: WebSettings::default(),
             report: Report::default(),
         }
     }
@@ -2683,7 +2703,7 @@ const APPLIED_KEYS: &[&str] = &[
     "layout_version", "start_focus", "start_locked", "start_mode", "knownAgents", "known_agents", "overlay_windows", "float_pane_rect", "pinned_tabs",
     "pinned_mods", "dir_mods", "project_mods",
     "pinned_mod_state", "layout_tabs", "folded_spaces", "space_names", "bookmarks",
-    "auto_launch_hc", "hc_path", "core", "worktrees",
+    "auto_launch_hc", "hc_path", "core", "worktrees", "web",
 ];
 const RECOGNIZED_KEYS: &[&str] = &[
     "zoom", "sounds", "wsl", "font", "font_size", "font_weight",
@@ -4953,6 +4973,68 @@ impl Config {
                 ),
             }
         }
+        // Internal web dashboard (refs #782): `false`
+        // opts out, `true`/absent is the default, an object
+        // overrides port/static_dir. Invalid shapes are
+        // reported and the safe default (on, 47890) stays —
+        // never a silent LAN/public bind: there is no host
+        // key at all in v1.
+        if let Some(v) = settings.get("web") {
+            match v {
+                Value::Bool(on) => self.web.enabled = *on,
+                Value::Object(map) => {
+                    if let Some(enabled) = map.get("enabled") {
+                        match enabled.as_bool() {
+                            Some(on) => self.web.enabled = on,
+                            None => self.report.errors.push(
+                                "web.enabled must be a boolean; ignored".into(),
+                            ),
+                        }
+                    }
+                    if let Some(port) = map.get("port") {
+                        match port.as_u64().filter(|p| (1..=65535).contains(p)) {
+                            Some(p) => self.web.port = p as u16,
+                            None => self.report.errors.push(
+                                "web.port must be 1-65535; keeping 47890".into(),
+                            ),
+                        }
+                    }
+                    if let Some(dir) = map.get("static_dir") {
+                        match dir.as_str().filter(|s| !s.trim().is_empty()) {
+                            Some(dir) => {
+                                self.web.static_dir =
+                                    expand_worktrees_dir(dir, &self.rtui_home);
+                                if self.web.static_dir.is_none() {
+                                    self.report.errors.push(
+                                        "web.static_dir could not be resolved; ignored"
+                                            .into(),
+                                    );
+                                }
+                            }
+                            None => self.report.errors.push(
+                                "web.static_dir must be a non-empty string; ignored"
+                                    .into(),
+                            ),
+                        }
+                    }
+                    for key in map.keys() {
+                        if !matches!(key.as_str(), "enabled" | "port" | "static_dir") {
+                            self.report.errors.push(format!(
+                                "web.{key} unknown; ignored (known: enabled, port, static_dir)"
+                            ));
+                        }
+                    }
+                }
+                _ => self.report.errors.push(
+                    "web must be a boolean or {port, static_dir}; ignored".into(),
+                ),
+            }
+            self.report.applied.push(format!(
+                "web={} port={} (settings)",
+                if self.web.enabled { "on" } else { "off" },
+                self.web.port
+            ));
+        }
         // Persisted tabs/layouts (refs #497 slice 3).
         // A present-but-invalid pin rejects the whole row
         // (refs #645): an empty-address pin must never
@@ -6460,6 +6542,14 @@ impl Config {
                 if self.hotkeys_enabled { "on".into() } else { "off".into() },
             ),
             ("knownAgents", format!("{} extra", self.known_agents.len())),
+            (
+                "web",
+                if self.web.enabled {
+                    format!("on · 127.0.0.1:{}", self.web.port)
+                } else {
+                    "off".into()
+                },
+            ),
             ("prefix", self.prefix.describe()),
         ];
         for (key, value) in complex {

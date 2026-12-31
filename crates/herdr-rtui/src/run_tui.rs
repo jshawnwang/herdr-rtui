@@ -212,6 +212,31 @@ pub(crate) fn run_tui(mut args: Args) -> Result<(), String> {
         }
     }
     app.seed_pinned(&args.cfg, args.mod_path.is_some());
+    // Internal web dashboard (refs #782): first TUI
+    // ensures the headless daemon brain (async link
+    // thread; startup never waits on it), registers as a
+    // frontend so web focus/badges are real. Demo and
+    // "web": false never spawn a daemon.
+    let web_target = crate::web::DaemonTarget {
+        session: args.cfg.session.clone(),
+        hc_socket: args.cfg.socket.clone(),
+        config_file: args.overrides.config_file.clone(),
+        headless_socket: None,
+    };
+    let web_link = if args.demo {
+        app.web_error = Some("demo: web dashboard off".into());
+        None
+    } else if !args.cfg.web.enabled {
+        app.web_error = Some("web disabled by config (\"web\": false)".into());
+        None
+    } else {
+        Some(crate::web::spawn_tui_link(
+            web_target.clone(),
+            crate::VERSION.to_string(),
+            format!("tui:{}", std::process::id()),
+        ))
+    };
+    let mut web_register_sig = String::new();
     let mut layout = args.initial_layout();
     app.start_focus_pref(args.cfg.sidebar_visible, snap.terminals.len(), args.cfg.start_focus, args.cfg.start_locked, layout.mod_shown(), args.cfg.start_mode, snap.terminals.get(app.selected).map(|t| t.address.clone()));
     refresh_output(&mut snap, app.selected);
@@ -1863,6 +1888,106 @@ pub(crate) fn run_tui(mut args: Args) -> Result<(), String> {
                             }
                         }
                     }
+                    ChromeKind::WebOpen => {
+                        app.menu = None;
+                        if let Some(link) = &web_link {
+                            link.paused.store(
+                                false,
+                                std::sync::atomic::Ordering::SeqCst,
+                            );
+                        }
+                        // Refresh info first: port/token may
+                        // have rotated since startup.
+                        if let Ok(info) = crate::web::ensure_daemon(
+                            &web_target,
+                            crate::VERSION,
+                        ) {
+                            let web = info.get("web").cloned().unwrap_or_default();
+                            app.web_url = web.get("url").and_then(|v| v.as_str()).map(str::to_string);
+                            app.web_link = web.get("link").and_then(|v| v.as_str()).map(str::to_string);
+                            app.web_error = web.get("error").and_then(|v| v.as_str()).map(str::to_string);
+                        }
+                        last_action = Some(match &app.web_link {
+                            Some(link) => match crate::web::open_dashboard(link) {
+                                Ok(()) => format!(
+                                    "web dashboard: {}",
+                                    app.web_url.clone().unwrap_or_default()
+                                ),
+                                Err(e) => e,
+                            },
+                            None => app
+                                .web_error
+                                .clone()
+                                .unwrap_or_else(|| "web dashboard starting\u{2026}".into()),
+                        });
+                    }
+                    ChromeKind::WebCopyLink => {
+                        app.menu = None;
+                        last_action = Some(match &app.web_link {
+                            Some(link) => {
+                                let backend = terminal.backend_mut();
+                                let _ = backend
+                                    .write_all(osc52_copy(link).as_bytes());
+                                let _ = backend.flush();
+                                "web dashboard link copied (OSC 52)".into()
+                            }
+                            None => app
+                                .web_error
+                                .clone()
+                                .unwrap_or_else(|| "web dashboard: no link yet".into()),
+                        });
+                    }
+                    ChromeKind::WebRotate => {
+                        app.menu = None;
+                        if let Some(link) = &web_link {
+                            link.paused.store(
+                                false,
+                                std::sync::atomic::Ordering::SeqCst,
+                            );
+                        }
+                        last_action = Some(
+                            match crate::web::daemon_request(
+                                &web_target,
+                                "tui-menu",
+                                serde_json::json!({"id": 1, "type": "web-rotate"}),
+                            ) {
+                                Ok(reply) => {
+                                    let web = reply.get("web").cloned().unwrap_or_default();
+                                    app.web_url = web.get("url").and_then(|v| v.as_str()).map(str::to_string);
+                                    app.web_link = web.get("link").and_then(|v| v.as_str()).map(str::to_string);
+                                    app.web_error = web.get("error").and_then(|v| v.as_str()).map(str::to_string);
+                                    "web token rotated: old links/sessions dead, copy the new link".into()
+                                }
+                                Err(e) => format!("web rotate failed: {e}"),
+                            },
+                        );
+                    }
+                    ChromeKind::WebStopDaemon => {
+                        app.menu = None;
+                        if let Some(link) = &web_link {
+                            link.paused.store(
+                                true,
+                                std::sync::atomic::Ordering::SeqCst,
+                            );
+                        }
+                        last_action = Some(
+                            match crate::web::daemon_request(
+                                &web_target,
+                                "tui-menu",
+                                serde_json::json!({"id": 1, "type": "daemon-stop"}),
+                            ) {
+                                Ok(_) => {
+                                    app.web_url = None;
+                                    app.web_link = None;
+                                    app.web_error = Some(
+                                        "daemon stopped; web dashboard menu restarts it".into(),
+                                    );
+                                    "web daemon stopped; panes keep running".into()
+                                }
+                                Err(e) => format!("daemon stop failed: {e}"),
+                            },
+                        );
+                    }
                 }
                 watcher.set_data(herdr_data(&snap, &app, &args));
             }};
@@ -2874,6 +2999,82 @@ pub(crate) fn run_tui(mut args: Args) -> Result<(), String> {
                 if changed {
                     frame_dirty = true;
                     watcher.set_data(herdr_data(&snap, &app, &args));
+                }
+            }
+            // Web dashboard link (refs #782): daemon info
+            // for the menu, focus requests move real TUI
+            // focus (COMMAND landing, typing never stolen),
+            // registration keeps focus/badges live in web.
+            if let Some(link) = &web_link {
+                while let Ok(ev) = link.events.try_recv() {
+                    match ev {
+                        crate::web::TuiEvent::Info(info) => {
+                            let web = info.get("web").cloned().unwrap_or_default();
+                            app.web_url = web
+                                .get("url")
+                                .and_then(|v| v.as_str())
+                                .map(str::to_string);
+                            app.web_link = web
+                                .get("link")
+                                .and_then(|v| v.as_str())
+                                .map(str::to_string);
+                            app.web_error = web
+                                .get("error")
+                                .and_then(|v| v.as_str())
+                                .map(str::to_string);
+                            frame_dirty = true;
+                        }
+                        crate::web::TuiEvent::Notice(msg) => {
+                            if app.web_url.is_none() {
+                                app.web_error = Some(msg.clone());
+                            }
+                            last_action = Some(msg);
+                            frame_dirty = true;
+                        }
+                        crate::web::TuiEvent::Focus { pane } => {
+                            if let Some(i) = snap
+                                .terminals
+                                .iter()
+                                .position(|t| t.address == pane)
+                            {
+                                app.selected = i;
+                                app.sidebar_scroll = None;
+                                app.land_command(&snap);
+                                refresh_output(&mut snap, app.selected);
+                                watcher.set_data(herdr_data(&snap, &app, &args));
+                                last_action =
+                                    Some(format!("web focus: {pane}"));
+                            } else {
+                                last_action = Some(format!(
+                                    "web focus: pane {pane} not in this TUI snapshot"
+                                ));
+                            }
+                            frame_dirty = true;
+                        }
+                    }
+                }
+                let mut badges: Vec<serde_json::Value> = Vec::new();
+                if let Some(badge) = &app.badge {
+                    badges.push(serde_json::json!({
+                        "mod": badge.mod_name, "text": badge.text,
+                    }));
+                }
+                for (name, text) in &app.pinned_badges {
+                    badges.push(serde_json::json!({
+                        "mod": name, "text": text,
+                    }));
+                }
+                let register = serde_json::json!({
+                    "id": 2, "type": "register-frontend",
+                    "kind": "tui",
+                    "name": format!("tui:{}", std::process::id()),
+                    "focus": app.selected_address(&snap),
+                    "badges": badges,
+                });
+                let sig = register.to_string();
+                if sig != web_register_sig {
+                    web_register_sig = sig;
+                    let _ = link.updates.send(register);
                 }
             }
             // Drain live-update notifications; coalesce a burst

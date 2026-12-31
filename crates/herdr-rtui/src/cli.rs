@@ -81,6 +81,28 @@ USAGE:
                                     send + wait turn + read back (◉)
   herdr-rtui reach keys <pane> <key...>
                                     press keys + read back
+  herdr-rtui publish-card [file|-] [--wait] [--timeout <s>]
+                                    publish a dashboard card
+                                    (JSON; refs #782); --wait
+                                    blocks for a declared
+                                    approve/decline/choose
+                                    action, then acks it
+  herdr-rtui publish-report <file|-> [--id <id>] [--title <t>]
+                                    publish a markdown report
+                                    (<=256KiB, sandboxed)
+  herdr-rtui publish-html <file> [--id <id>] [--title <t>]
+                                    publish single-file HTML
+                                    (<=1MiB, sandboxed opaque
+                                    origin, no external fetch)
+  herdr-rtui wait-action <card-id> [--timeout <s>] [--no-ack]
+                                    wait for a card action + ack
+  herdr-rtui ack-action <card-id>   ack a delivered card action
+  herdr-rtui web-info               daemon + web dashboard info
+                                    (actual URL + token link)
+  herdr-rtui web-rotate             rotate web token (old
+                                    links/sessions die at once)
+  herdr-rtui daemon-stop            stop the headless daemon
+                                    brain (panes keep running)
 
 RUN:
   --mod <path|name> mod.js to render, or a bundled/installed mod
@@ -125,6 +147,27 @@ RUN:
                     $XDG_RUNTIME_DIR/herdr-rtui/<session>.sock,
                     else ${XDG_STATE_HOME:-~/.local/state}/
                     herdr-rtui/<session>.sock; 0600)
+  (settings) "web": internal web dashboard (refs #782,
+                    rtui extension): the headless daemon
+                    brain serves a browser face on
+                    127.0.0.1:47890 + token by default
+                    (next-free port fallback, actual URL
+                    in the TUI menu: open / copy link /
+                    rotate / stop daemon; token link
+                    fragment -> HttpOnly cookie, Host/
+                    Origin checked, never LAN/public).
+                    "web": false opts out;
+                    "web": {"port": 47890,
+                    "static_dir": "~/site"} overrides
+                    (static_dir served token-required
+                    under /static/, no symlink escape,
+                    no listing). Dashboard: Needs you /
+                    Now / Spaces+machines / Reports /
+                    System, live over WebSocket; v1
+                    read + focus + ack + declared
+                    approve/choose only (no config
+                    forms, free-text send, terminal-in-
+                    browser, or generic exec)
   --tab-share-daemon
                     serve layout tab sharing (refs #735):
                     owner + guest sockets beside the
@@ -867,6 +910,18 @@ pub(crate) fn parse_args() -> Result<Option<Args>, String> {
         cfg: config::Config::default(),
     };
     let raw: Vec<String> = std::env::args().skip(1).collect();
+    if raw
+        .first()
+        .is_some_and(|v| crate::web::CLI_VERBS.contains(&v.as_str()))
+    {
+        match crate::web::cli_command(&raw, VERSION) {
+            Ok(text) => {
+                print_text(&text);
+                return Ok(None);
+            }
+            Err(e) => return Err(e),
+        }
+    }
     if raw.first().map(String::as_str) == Some("reach") {
         match hc::reach_verb(&raw[1..]) {
             Ok(text) => {

@@ -110,6 +110,13 @@ pub(crate) enum ChromeKind {
     JoinShare,
     /// Live shares list/revoke/extend (menu row).
     SharesList,
+    /// Menu-only web dashboard rows (refs #782): open in
+    /// browser / copy token link / rotate token / stop
+    /// daemon. Actual URL rides the row hint.
+    WebOpen,
+    WebCopyLink,
+    WebRotate,
+    WebStopDaemon,
     /// Menu-only modal TYPE (refs #525).
     ModeType,
     /// Menu-only modal COMMAND (refs #525).
@@ -1177,6 +1184,10 @@ pub(crate) fn chrome_glyph(kind: ChromeKind, cfg: &config::Config, sidebar_visib
         | ChromeKind::RemoveAllUnavailable
         | ChromeKind::TypePane(_)
         | ChromeKind::SpaceOpen(_)
+        | ChromeKind::WebOpen
+        | ChromeKind::WebCopyLink
+        | ChromeKind::WebRotate
+        | ChromeKind::WebStopDaemon
         | ChromeKind::Quit => "",
         ChromeKind::SharePane(_) | ChromeKind::ShareTab | ChromeKind::JoinShare | ChromeKind::SharesList => {
             if ascii { "S" } else { "\u{2197}" }
@@ -2263,6 +2274,37 @@ pub(crate) fn menu_items(
             "menu".into(),
             ChromeKind::SharesList,
             snap.live,
+        ),
+        (
+            match &app.web_url {
+                Some(url) => format!("web dashboard {url}"),
+                None => "web dashboard".into(),
+            },
+            match (&app.web_url, &app.web_error) {
+                (Some(_), _) => "open in browser".into(),
+                (None, Some(e)) => e.clone(),
+                (None, None) => "starting daemon\u{2026}".into(),
+            },
+            ChromeKind::WebOpen,
+            app.web_link.is_some(),
+        ),
+        (
+            "copy web dashboard link".into(),
+            if app.web_link.is_some() { "token link".into() } else { "no link yet".into() },
+            ChromeKind::WebCopyLink,
+            app.web_link.is_some(),
+        ),
+        (
+            "rotate web token".into(),
+            "old links/sessions die".into(),
+            ChromeKind::WebRotate,
+            app.web_link.is_some(),
+        ),
+        (
+            "stop web daemon".into(),
+            "panes keep running".into(),
+            ChromeKind::WebStopDaemon,
+            app.web_url.is_some() || app.web_error.is_none(),
         ),
         ("report issue".into(), "".into(), ChromeKind::ReportIssue, true),
         ("quit".into(), format!("{prefix} q"), ChromeKind::Quit, true),
