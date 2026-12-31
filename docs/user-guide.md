@@ -21,6 +21,7 @@ This guide is for humans. Agents: run `herdr-rtui --skill`, or read
 - [Mods](#mods)
 - [convert-mod: auditing a herdr-app mod](#convert-mod-auditing-a-herdr-app-mod)
 - [Headless protocol](#headless-protocol-refs-617)
+- [Web dashboard](#web-dashboard-refs-782)
 - [Diagnostics](#diagnostics)
 - [Troubleshooting](#troubleshooting)
 - [FAQ](#faq)
@@ -86,7 +87,7 @@ in sync when a feature ships or changes (refs #595).
 | Sharing | hc machines; invite RPC unverified/unsent in guide | `hc-share://`/`hc-share-local://` pane invite, needs fork hc; cross-machine spawn stays on that machine (#472/#483) — [Sharing a pane](#sharing-a-pane-refs-472); layout tab sharing Viewer, dev builds (#735) — [Sharing a tab/layout](#sharing-a-tablayout-refs-735) |
 | Diagnostics | `herdr-app check` runs mod `init()` | `--debug`/`--check`/`--snapshot`/`--list-mods`, DBG overlay, `--report-issue`, `--skill` — [Diagnostics](#diagnostics) |
 | Pinned/dir/project mods | no equivalent in in-repo upstream docs (GUI UNVERIFIED) | pinned mods (up to 4, badge, hidden-running, #557); dir mods badge on cd-in (#576); project mods in `.herdr-mods/` with trust prompt, `"primary": true` chooses the badge (#582/#598) — [Mod discovery](#mod-discovery) |
-| Headless protocol | no equivalent in in-repo upstream docs (GUI UNVERIFIED) | `--headless` protocol v1 for frontends: 0600 Unix socket, JSON-lines `hello`/`snapshot` + `focus`/`ask`/`send`/`handover`/`space`/`open-terminal` commands + universal mods `mods[]`/`mod` open/panel declarative tree with live data + background ticker + read-only pty snapshots + backend-served panel.html escape hatch + static universal verdict in picker/`--list-mods`/install review/`--check`/`mods[]` (no mod code runs, capped Compatible, reasons named) (#617/#620/#626/#673/#686/#770/#772) — [Headless protocol](#headless-protocol-refs-617) |
+| Headless protocol | no equivalent in in-repo upstream docs (GUI UNVERIFIED) | `--headless` protocol v1 for frontends: 0600 Unix socket, JSON-lines `hello`/`snapshot` + `focus`/`ask`/`send`/`handover`/`space`/`open-terminal` commands + universal mods `mods[]`/`mod` open/panel declarative tree with live data + background ticker + read-only pty snapshots + backend-served panel.html escape hatch + static universal verdict in picker/`--list-mods`/install review/`--check`/`mods[]` (no mod code runs, capped Compatible, reasons named) (#617/#620/#626/#673/#686/#770/#772); internal web dashboard (ours, #782): daemon brain + browser face on 127.0.0.1:47890 + token, publish-card/report/html, declared approve/choose — [Web dashboard](#web-dashboard-refs-782) — [Headless protocol](#headless-protocol-refs-617) |
 | Gallery mods | herdr-app mods are the compat target; `convert-mod` audits porting | 39 bundled mods (38 runnable + converter fixture), each snapshotted in CI and labelled in `mods/README.md` for herdr-app support (yes = code-compatible, GUI unverified; no = rtui-only) — [Mods](#mods), [convert-mod](#convert-mod-auditing-a-herdr-app-mod) |
 
 ## Install
@@ -2062,7 +2063,8 @@ assets at the matching version, no marketplace: spaces/panes tree, click to
 focus, ask/send/handover/space/open-terminal commands, Mods view (universal mods), blocked
 notifications, status bar, Open TUI escape hatch; it talks to
 headless rtui, not directly to hc — see `vscode/README.md`).
-The TUI is not a protocol client.
+The TUI registers as a frontend for the web dashboard
+(refs #782, below); other protocol focus stays per-frontend.
 
 - Default socket: `$XDG_RUNTIME_DIR/herdr-rtui/<session>.sock`,
   else `${XDG_STATE_HOME:-~/.local/state}/herdr-rtui/<session>.sock`.
@@ -2083,7 +2085,7 @@ The TUI is not a protocol client.
 
 Wire (v1, additive: commands joined in refs #626, version
 stays 1). Requests carry any JSON `id`, echoed back; unknown
-fields are ignored everywhere; lines are capped at 1 MiB
+fields are ignored everywhere; lines are capped at 2 MiB
 (overlong closes that client only). Command replies are
 `{"type":"ok","verb":...}`; every failure is
 `{"type":"error","error":"<named reason>"}` and the
@@ -2392,6 +2394,92 @@ Try it: `herdr-rtui --headless` in one terminal (against a
 running hc), then `python3 scripts/headless-test-client.py`
 (stdlib only; `--wait 30` waits for the next pushed event,
 `--send '<json>'` sends one extra raw line, e.g. a command).
+
+## Web dashboard (refs #782)
+
+The headless daemon is the dashboard brain; the browser is
+its interactive face. The first TUI ensures the daemon
+(auto-start, like hc), the daemon stays after the TUI
+closes, and the TUI registers as a frontend so web focus
+moves the real TUI and live mod badges show in the web.
+Explicit stop: TUI menu or `herdr-rtui daemon-stop` (panes
+keep running). A daemon from another build is named stale
+with the restart route, never silently served.
+
+- Always-on `127.0.0.1:47890` + token by default; next-free
+  port fallback, actual URL in the TUI menu (open / copy
+  link / rotate token / stop daemon) and in the page title
+  (session named). All fallback ports busy = web off with a
+  named error, TUI unaffected. Never LAN/public in v1.
+- `"web": false` opts out. `"web": {"port": 47890,
+  "static_dir": "~/site"}` overrides. The token persists
+  per session in a `0600` file beside the headless socket;
+  the copy link carries it in the URL fragment, first open
+  swaps it for an HttpOnly cookie and cleans the address
+  bar. Rotate kills old links and open sessions at once.
+  Host/Origin are checked (DNS-rebinding defence). No-token
+  page says to open/copy the link from the TUI menu.
+- Sections, fixed order, stable rows: **Needs you**
+  (blocked panes + needs-you cards), **Now** (working
+  agents, reach, handover), **Spaces + machines**,
+  **Reports**, **System** (hc live, daemon/web, broken
+  mods, registered frontends). Live over WebSocket from
+  the same headless snapshot — no second brain, the web
+  never talks to hc directly. Source + stale are labelled.
+- V1 interaction: read + focus + ack + declared
+  approve/decline/choose only. No config forms, no
+  free-text send, no terminal-in-browser, no generic exec.
+  A generic blocked pane (no card) gets focus/ack only;
+  no keys are ever guessed into a terminal.
+
+Publish (agent/tool, same shape later for mods):
+
+```sh
+echo '{"id":"deploy","title":"Deploy?","status":"needs-you",
+  "body":"ship it","actions":["approve","decline"]}' \
+  | herdr-rtui publish-card - --wait
+herdr-rtui publish-report report.md --id weekly --title Weekly
+herdr-rtui publish-html page.html --id status --title Status
+herdr-rtui wait-action deploy --timeout 300   # then acks
+herdr-rtui ack-action deploy                  # manual ack
+herdr-rtui web-info                           # URL + link
+herdr-rtui web-rotate
+herdr-rtui daemon-stop
+```
+
+Cards are declarative JSON: stable `id` updates in place,
+title <=120, status `needs-you|working|done|info|error`,
+body <=16KiB plain text (no raw HTML), declared actions
+`focus|ack|approve|decline|choose` (<=8, choose options
+<=8), optional `ttl_secs`, <=200 cards/session. The brain
+stamps real source + time; a publisher-supplied source is
+ignored. Markdown reports <=256KiB render sandboxed (no
+scripts, no external fetch). Published single-file HTML
+<=1MiB serves sandboxed opaque-origin (no token/cookie
+access, no external fetch in v1) with expiry + source
+label. A configured `static_dir` serves under `/static/`
+token-required, `index.html` for directories, no symlink
+escape, no directory listing. Nothing outside the folder
+or unpublished is ever served.
+
+Approve/choose delivery is declared-action callback only:
+the publisher waits (`publish-card --wait` or
+`wait-action`) and must ack. The brain records actor +
+state `pending -> delivered -> acked/done`, or
+`failed`/expired named on the card with buttons disabled —
+never fake success. One click wins; a second sees
+already-answered.
+
+Headless verbs (same owner-only socket): `daemon-info`,
+`register-frontend`, `publish-card`, `publish-report`,
+`publish-html`, `wait-action`, `ack-action`, `web-rotate`,
+`daemon-stop`. Snapshot gains `web`, `cards`, `reports`,
+`html_pages`, `frontends`, `core_acks`.
+
+UNVERIFIED: Windows/macOS/Android/GUI/LAN/phone for the
+web dashboard; Windows daemon transport is named
+unavailable, never faked.
+
 
 ## Diagnostics
 

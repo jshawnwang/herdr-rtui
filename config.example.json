@@ -21,6 +21,7 @@
   "pinned_mods": [],
   "dir_mods": [],
   "project_mods": true,
+  "web": { "port": 47890 },
   "click_bar": "full",
   "padding": 0,
   "prefix": "ctrl+b",

@@ -52,7 +52,9 @@ use std::sync::{Arc, Mutex};
 pub const PROTOCOL_VERSION: u64 = 1;
 /// One request line cap; overlong closes that client only.
 #[cfg_attr(not(unix), allow(dead_code))]
-const LINE_LIMIT: usize = 1024 * 1024;
+// 2MiB: a 1MiB published HTML page (refs #782) plus
+// JSON escaping must fit one publish line.
+const LINE_LIMIT: usize = 2 * 1024 * 1024;
 
 #[derive(Clone)]
 pub struct HeadlessOpts {
@@ -94,6 +96,13 @@ pub struct HeadlessOpts {
     /// `api_key_env` names only; key values never enter
     /// mod JS or the wire.
     pub llm_config_path: PathBuf,
+    /// Internal web dashboard settings (refs #782): the
+    /// daemon is the brain and serves the web face.
+    pub web: crate::config::WebSettings,
+    /// Build version for the daemon handshake: a TUI from
+    /// a newer build names a stale daemon instead of
+    /// silently using it.
+    pub version: String,
 }
 
 /// One universal mod on the wire (refs #673 slice A).
@@ -3350,6 +3359,7 @@ pub fn handle_request(
                         "snapshot", "events", "notify", "focus",
                         "ask", "send", "handover", "space",
                         "open-terminal", "mods", "panel",
+                        "web", "daemon-info", "cards",
                     ],
                     "read_only": false,
                     "frontend": frontend.name,
@@ -4439,6 +4449,7 @@ mod unix {
         shared: &SharedState,
         handover: &HandoverState,
         panel: &PanelHost,
+        brain: &Arc<crate::web::Brain>,
         opts: &HeadlessOpts,
         first: bool,
     ) -> Option<PathBuf> {
@@ -4502,12 +4513,16 @@ mod unix {
                 guard.catalog = catalog;
                 guard.catalog_key = catalog_key;
             }
-            let value = snapshot_value(
+            let base = snapshot_value(
                 &snap,
                 &guard.reaches,
                 handover.lock().unwrap().as_ref(),
                 &guard.catalog.clone(),
             );
+            // The daemon brain enriches with web/cards/
+            // frontends (refs #782): one snapshot truth
+            // for headless clients and the web face.
+            let value = brain.set_snapshot(base);
             let serialized = value.to_string();
             let changed = serialized != guard.serialized;
             let notifies = if first {
@@ -4540,6 +4555,7 @@ mod unix {
         shared: SharedState,
         handover: HandoverState,
         panel: Arc<PanelHost>,
+        brain: Arc<crate::web::Brain>,
         opts: HeadlessOpts,
     ) {
         let (tx, rx) = std::sync::mpsc::channel::<hc::LiveEvent>();
@@ -4552,7 +4568,7 @@ mod unix {
             if STOP.load(Ordering::SeqCst) {
                 break;
             }
-            let socket = refresh(&shared, &handover, &panel, &opts, first);
+            let socket = refresh(&shared, &handover, &panel, &brain, &opts, first);
             first = false;
             if socket != events_socket {
                 if let Some(stop) = events_stop.take() {
@@ -4618,6 +4634,7 @@ mod unix {
         shared: SharedState,
         handover: HandoverState,
         panel: Arc<PanelHost>,
+        brain: Arc<crate::web::Brain>,
         opts: Arc<HeadlessOpts>,
         id: u64,
         stream: UnixStream,
@@ -4792,7 +4809,121 @@ mod unix {
                 )
                 .map(|()| None)
             };
-            let (reply, self_events, broadcast_events) = handle_request(
+            // Dashboard brain verbs (refs #782) live on
+            // the same owner-only socket: daemon handshake,
+            // web token rotate, explicit daemon stop.
+            // Cards/reports/actions join here in later
+            // slices; unknown verbs still error below.
+            let conn_id = id;
+            let brain_reply = serde_json::from_str::<Value>(line.trim())
+                .ok()
+                .and_then(|req| {
+                    let verb = req.get("type").and_then(Value::as_str)?;
+                    let req_id = req.get("id").cloned().unwrap_or(Value::Null);
+                    match verb {
+                        "daemon-info" => {
+                            let mut info = brain.daemon_info();
+                            info["id"] = req_id;
+                            Some(info)
+                        }
+                        "web-rotate" => Some(match brain.rotate() {
+                            Ok(web) => json!({
+                                "id": req_id, "type": "ok",
+                                "verb": "web-rotate", "web": web,
+                            }),
+                            Err(e) => error_reply(&req_id, e),
+                        }),
+                        "register-frontend" => {
+                            brain.register_frontend(conn_id, &req);
+                            Some(json!({
+                                "id": req_id, "type": "ok",
+                                "verb": "register-frontend",
+                            }))
+                        }
+                        "publish-card" | "publish-report"
+                        | "publish-html" => {
+                            // Source is brain-stamped from
+                            // the hello frontend name; any
+                            // source field in the payload is
+                            // ignored, never trusted.
+                            let source = frontend.name.clone();
+                            let result = match verb {
+                                "publish-card" => {
+                                    brain.publish_card(&req, &source)
+                                }
+                                "publish-report" => {
+                                    brain.publish_report(&req, &source)
+                                }
+                                _ => brain.publish_html(&req, &source),
+                            };
+                            Some(match result {
+                                Ok(mut value) => {
+                                    value["id"] = req_id;
+                                    value["type"] = json!("ok");
+                                    value["verb"] = json!(verb);
+                                    value
+                                }
+                                Err(e) => error_reply(&req_id, e),
+                            })
+                        }
+                        "wait-action" => {
+                            let card = req
+                                .get("card")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_string();
+                            let timeout_ms = req
+                                .get("timeout_ms")
+                                .and_then(Value::as_u64)
+                                .unwrap_or(60_000)
+                                .min(600_000);
+                            Some(
+                                match brain.wait_action(
+                                    &card,
+                                    std::time::Duration::from_millis(
+                                        timeout_ms,
+                                    ),
+                                ) {
+                                    Ok(mut value) => {
+                                        value["id"] = req_id;
+                                        value["type"] = json!("ok");
+                                        value["verb"] =
+                                            json!("wait-action");
+                                        value
+                                    }
+                                    Err(e) => error_reply(&req_id, e),
+                                },
+                            )
+                        }
+                        "ack-action" => {
+                            let card = req
+                                .get("card")
+                                .and_then(Value::as_str)
+                                .unwrap_or("");
+                            Some(match brain.ack_action(card) {
+                                Ok(mut value) => {
+                                    value["id"] = req_id;
+                                    value["type"] = json!("ok");
+                                    value["verb"] = json!("ack-action");
+                                    value
+                                }
+                                Err(e) => error_reply(&req_id, e),
+                            })
+                        }
+                        "daemon-stop" => {
+                            STOP.store(true, Ordering::SeqCst);
+                            Some(json!({
+                                "id": req_id, "type": "ok",
+                                "verb": "daemon-stop",
+                                "note": "daemon stopping; panes keep running in hc",
+                            }))
+                        }
+                        _ => None,
+                    }
+                });
+            let (reply, self_events, broadcast_events) = match brain_reply {
+                Some(reply) => (reply, Vec::new(), Vec::new()),
+                None => handle_request(
                 line.trim(),
                 &snapshot,
                 &mut frontend,
@@ -4803,7 +4934,8 @@ mod unix {
                 &catalog,
                 &open_mod,
                 &panel,
-            );
+                ),
+            };
             // Reply first, then this client's own events,
             // then broadcasts to everyone (handover owner
             // included, so ownership renders from one event).
@@ -4827,6 +4959,8 @@ mod unix {
             }
         }
         shared.lock().unwrap().clients.remove(&id);
+        // A vanished TUI leaves the dashboard at once.
+        brain.unregister_frontend(id);
         // A vanished writer must not hold panels forever.
         panel.release_writer(id);
         // A vanished owner must not hold typing forever.
@@ -4889,11 +5023,48 @@ mod unix {
                 opts.core.as_deref(),
             ),
         });
+        // Dashboard brain (refs #782): token file beside
+        // the socket (<session>.web-token, 0600), web face
+        // on 127.0.0.1 unless config opts out. A token
+        // failure is a named web error, never a daemon
+        // failure: headless protocol keeps serving.
+        let brain = {
+            let token_path = path.with_extension("web-token");
+            let session = effective_session(opts.session.as_deref());
+            match crate::web::Brain::new(
+                session,
+                opts.version.clone(),
+                &opts.web,
+                token_path,
+            ) {
+                Ok(brain) => brain,
+                Err(e) => {
+                    let mut web = opts.web.clone();
+                    web.enabled = false;
+                    let brain = crate::web::Brain::new(
+                        effective_session(opts.session.as_deref()),
+                        opts.version.clone(),
+                        &web,
+                        path.with_extension("web-token"),
+                    )
+                    .expect("disabled brain cannot fail");
+                    brain.set_port_error(e);
+                    brain
+                }
+            }
+        };
+        {
+            let shared_sink = shared.clone();
+            brain.set_sink(Arc::new(move |event: Value| {
+                broadcast(&shared_sink, &event.to_string());
+            }));
+        }
+        crate::web::serve(brain.clone());
         let opts = Arc::new(opts);
         // First snapshot before announcing, so the first
         // client already sees real state (or honest
         // live:false), never a placeholder.
-        refresh(&shared, &handover, &panel, &opts, true);
+        refresh(&shared, &handover, &panel, &brain, &opts, true);
         println!(
             "herdr-rtui headless: protocol v{PROTOCOL_VERSION} \
              commands, socket {}",
@@ -4912,8 +5083,9 @@ mod unix {
             }));
         }
         let panel2 = panel.clone();
+        let brain2 = brain.clone();
         let refresher = std::thread::spawn(move || {
-            refresh_loop(shared2, handover2, panel2, refresh_opts)
+            refresh_loop(shared2, handover2, panel2, brain2, refresh_opts)
         });
         let next_id = AtomicU64::new(1);
         let mut result = Ok(());
@@ -4938,10 +5110,11 @@ mod unix {
                     let shared3 = shared.clone();
                     let handover3 = handover.clone();
                     let panel3 = panel.clone();
+                    let brain3 = brain.clone();
                     let opts3 = opts.clone();
                     std::thread::spawn(move || {
                         serve_client(
-                            shared3, handover3, panel3, opts3, id,
+                            shared3, handover3, panel3, brain3, opts3, id,
                             stream, writer,
                         )
                     });
@@ -5128,7 +5301,8 @@ mod tests {
             out["capabilities"],
             json!(["snapshot", "events", "notify", "focus",
                    "ask", "send", "handover", "space",
-                   "open-terminal", "mods", "panel"])
+                   "open-terminal", "mods", "panel", "web",
+                   "daemon-info", "cards"])
         );
         assert_eq!(fe.name, "vscode");
         assert!(self_ev.is_empty() && bcast.is_empty());
