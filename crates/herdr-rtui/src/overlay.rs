@@ -62,6 +62,9 @@ pub struct Overlay {
     /// Rect from the last draw (mouse hit-testing).
     pub rect: Rect,
     pub hitboxes: Vec<Hitbox>,
+    /// Host flowchart pan pins for this overlay's mod
+    /// (refs #774); fresh per overlay, never persisted.
+    pub flow_views: ratatui_shell::flowchart::FlowViews,
 }
 
 impl Overlay {
@@ -121,6 +124,10 @@ pub struct OverlayStack {
     pressed: Option<(u16, u16)>,
     pressed_flash: Option<((u16, u16), std::time::Instant)>,
     motion: bool,
+    /// In-flight flowchart drag (refs #774) + the overlay
+    /// it started in, so closing it mid-drag clears it.
+    flow_mouse: ratatui_shell::flowchart::FlowMouse,
+    flow_owner: Option<String>,
     /// TUI only: overlay mods may queue async host requests
     /// (`herdr.hc`); snapshot/check stacks leave this false
     /// so the binding rejects clearly there.
@@ -289,6 +296,7 @@ impl OverlayStack {
             pos,
             rect: Rect::default(),
             hitboxes: Vec::new(),
+            flow_views: Default::default(),
         });
         Ok(format!(
             "overlay: {} ({}) — {}",
@@ -306,6 +314,10 @@ impl OverlayStack {
     /// Returns the closed overlay's (name, key, keep) so the
     /// caller can persist kept-window removal.
     pub fn close(&mut self, id: &str) -> Option<(String, Option<String>, bool)> {
+        if self.flow_owner.as_deref() == Some(id) {
+            self.flow_mouse.clear();
+            self.flow_owner = None;
+        }
         let i = self.overlays.iter().position(|o| o.id == id)?;
         let o = self.overlays.remove(i);
         if let Some(key) = &o.spec.key {
@@ -673,13 +685,14 @@ impl OverlayStack {
                           path: &[usize]| {
                 images.lookup(&tree_id, node, cap, cells, cell_px, path)
             };
-            ratatui_shell::render_styled_with_images(
+            ratatui_shell::render_styled_with_images_flow(
                 f,
                 inner,
                 &o.watcher.node,
                 &mut o.hitboxes,
                 &pane,
                 &lookup,
+                &mut o.flow_views,
             );
         }
     }
@@ -743,6 +756,32 @@ impl OverlayStack {
             });
         }
         self.press = Some((id.clone(), x, y));
+        // Flowchart press (refs #774): arm drag-pan /
+        // double-click reset unless this press grabbed the
+        // window title bar. Node click still dispatches on
+        // release within the threshold (mouse_up).
+        if self.drag.is_none() {
+            let hitboxes = self
+                .overlays
+                .iter()
+                .find(|o| o.id == id)
+                .map(|o| o.hitboxes.clone())
+                .unwrap_or_default();
+            let started = self
+                .overlays
+                .iter_mut()
+                .find(|o| o.id == id)
+                .is_some_and(|o| {
+                    self.flow_mouse.down(
+                        &mut o.flow_views,
+                        &hitboxes,
+                        x,
+                        y,
+                        std::time::Instant::now(),
+                    )
+                });
+            self.flow_owner = started.then(|| id.clone());
+        }
         // Pressed feedback (refs #571) for overlay buttons.
         self.pressed = self
             .overlays
@@ -765,6 +804,17 @@ impl OverlayStack {
     pub fn mouse_drag(&mut self, x: u16, y: u16) -> OverlayMouse {
         self.last_pointer = (x, y);
         self.pressed = None;
+        // Flowchart drag-pan (refs #774) wins over the
+        // press-anchor swallow below; title-bar drags
+        // never arm it, so the two cannot fight.
+        if self.flow_mouse.active() {
+            if let Some(owner) = self.flow_owner.clone() {
+                if let Some(o) = self.overlays.iter_mut().find(|o| o.id == owner) {
+                    self.flow_mouse.drag(&mut o.flow_views, x, y);
+                }
+            }
+            return OverlayMouse::Consumed;
+        }
         let Some(drag) = &mut self.drag else {
             return if self.press.is_some() {
                 OverlayMouse::Consumed
@@ -785,6 +835,36 @@ impl OverlayStack {
     /// the caller to persist kept-window position.
     pub fn mouse_up(&mut self, x: u16, y: u16) -> OverlayMouse {
         self.last_pointer = (x, y);
+        // Flowchart release (refs #774): panned = no click;
+        // within threshold = the node click at the press
+        // cell (1-cell drift still clicks, like the dock).
+        if self.flow_mouse.active() {
+            let owner = self.flow_owner.take();
+            self.press = None;
+            self.drag = None;
+            return match self.flow_mouse.up(x, y, std::time::Instant::now()) {
+                ratatui_shell::flowchart::FlowUp::Click {
+                    anchor,
+                    action: Some(action),
+                } => {
+                    if self.motion && self.pressed == Some(anchor) {
+                        self.pressed_flash = Some((
+                            anchor,
+                            std::time::Instant::now()
+                                + std::time::Duration::from_millis(180),
+                        ));
+                    }
+                    self.pressed = None;
+                    let id = owner.unwrap_or_default();
+                    self.pending_click = Some((id.clone(), action.clone()));
+                    OverlayMouse::Click { id, action }
+                }
+                _ => {
+                    self.pressed = None;
+                    OverlayMouse::Consumed
+                }
+            };
+        }
         if let Some(drag) = self.drag.take() {
             self.press = None;
             if drag.moved {
@@ -819,6 +899,49 @@ impl OverlayStack {
             }
         }
         self.pressed = None;
+        OverlayMouse::Consumed
+    }
+
+    /// Wheel at (`x`, `y`) by (`dx`, `dy`) offset cells
+    /// (refs #774): flowchart viewport pans, else a wheel
+    /// area dispatches its mod action (stashed like a
+    /// click for the TUI loop), else a modal overlay
+    /// blocks the wheel from what is underneath. `Pass`
+    /// only when no overlay covers the point and no modal
+    /// is up, so dock/sidebar wheel keeps working.
+    pub fn mouse_wheel(
+        &mut self,
+        x: u16,
+        y: u16,
+        dx: i32,
+        dy: i32,
+    ) -> OverlayMouse {
+        self.last_pointer = (x, y);
+        let Some(i) = self.top_at(x, y) else {
+            return if self.top_modal().is_some() {
+                OverlayMouse::Consumed
+            } else {
+                OverlayMouse::Pass
+            };
+        };
+        let o = &mut self.overlays[i];
+        let hitboxes = o.hitboxes.clone();
+        if self
+            .flow_mouse
+            .wheel(&mut o.flow_views, &hitboxes, x, y, dx, dy)
+        {
+            return OverlayMouse::Consumed;
+        }
+        if dy != 0 {
+            if let Some(action) =
+                ratatui_shell::wheel_at(&hitboxes, x, y, dy > 0)
+            {
+                let action = action.to_string();
+                let id = o.id.clone();
+                self.pending_click = Some((id.clone(), action.clone()));
+                return OverlayMouse::Click { id, action };
+            }
+        }
         OverlayMouse::Consumed
     }
 
@@ -1222,6 +1345,86 @@ mod tests {
         assert_eq!(stack.mouse_down(0, 29), OverlayMouse::Persist);
         assert!(stack.overlays.is_empty(), "popup dismissed beside");
     }
+    #[cfg(feature = "quickjs")]
+    #[test]
+    fn overlay_flowchart_mouse_pan_wheel_click_774() {
+        // Host flowchart pan works in overlays too: wheel
+        // pins a pan, drag pans without clicking, a
+        // within-threshold press on a node still clicks it.
+        let mut entry = temp_entry(
+            "flowish",
+            Some(spec(serde_json::json!(
+                {"kind": "window", "width": 640, "height": 320}
+            ))),
+        );
+        std::fs::write(
+            entry.main.as_ref().unwrap(),
+            concat!(
+                "import { action } from \"herdr\";\n",
+                "import { v_flex, text, flowchart } from \"ratatui-shell\";\n",
+                "let picked = 'none';\n",
+                "const nodes = Array.from({length: 30}, (_, i) => ({\n",
+                "  id: 'n' + i, label: 'Step ' + i, status: 'ok',\n",
+                "  selected: i === 0, action: 'pick:n' + i }));\n",
+                "const edges = Array.from({length: 25}, (_, i) =>\n",
+                "  ({ from: 'n' + i, to: 'n' + (i + 5) }));\n",
+                "for (let i = 0; i < 30; i++)\n",
+                "  action('pick:n' + i, () => { picked = 'n' + i; });\n",
+                "export default () => v_flex([text('picked ' + picked),\n",
+                "  flowchart(nodes, edges, { weight: 9 })]);\n",
+            ),
+        )
+        .unwrap();
+        entry.name = "flowish".into();
+        let cfg = Config::default();
+        let mut stack = OverlayStack::default();
+        stack
+            .open_entry(&entry, OverlaySpec::default(), serde_json::json!({}),
+                &HerdrData::default(), &cfg)
+            .unwrap();
+        let text = draw_stack(&mut stack);
+        assert!(text.contains("Step 0"), "{text}");
+        let flow = stack.overlays[0]
+            .hitboxes
+            .iter()
+            .find(|h| h.flow.is_some())
+            .expect("flowchart viewport")
+            .clone();
+        let (gx, gy) = (flow.rect.x + 5, flow.rect.y + 5);
+        // Wheel over the graph pans; beside the window passes.
+        assert_eq!(stack.mouse_wheel(gx, gy, 0, 3), OverlayMouse::Consumed);
+        assert_eq!(stack.overlays[0].flow_views.pan(&[1]), Some((0, 3)));
+        draw_stack(&mut stack);
+        // Drag from a node past the threshold: pan, no click.
+        let node = stack.overlays[0]
+            .hitboxes
+            .iter()
+            .find(|h| h.action.starts_with("pick:"))
+            .expect("node hitbox")
+            .rect;
+        let (cx, cy) = (node.x + 2, node.y + 1);
+        assert_eq!(stack.mouse_down(cx, cy), OverlayMouse::Consumed);
+        assert_eq!(stack.mouse_drag(cx - 4, cy - 4), OverlayMouse::Consumed);
+        assert_eq!(stack.mouse_up(cx - 4, cy - 4), OverlayMouse::Consumed);
+        assert!(stack.take_pending_click().is_none(), "pan is not a click");
+        draw_stack(&mut stack);
+        // Press a node, drift 1 cell, release: click lands.
+        let node = stack.overlays[0]
+            .hitboxes
+            .iter()
+            .find(|h| h.action.starts_with("pick:") && h.rect.height >= 3)
+            .expect("node hitbox after pan")
+            .clone();
+        let (cx, cy) = (node.rect.x + 2, node.rect.y + 1);
+        assert_eq!(stack.mouse_down(cx, cy), OverlayMouse::Consumed);
+        match stack.mouse_up(cx + 1, cy) {
+            OverlayMouse::Click { action, .. } => {
+                assert_eq!(action, node.action)
+            }
+            other => panic!("expected node click, got {other:?}"),
+        }
+    }
+
     #[cfg(feature = "quickjs")]
     #[test]
     fn overlay_host_requests_forward_and_drop_stale() {

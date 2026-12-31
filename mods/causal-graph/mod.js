@@ -32,7 +32,14 @@
 // honest alt + stepper/mermaid fallback elsewhere).
 // Flowchart nodes are clickable in both modes (cell rect
 // / image click regions, refs #573): click a node
-// selects its step; selected node is bold/ringed.
+// selects its step; selected node is bold/ringed. In
+// cells mode the host widget owns mouse pan (refs #774):
+// drag pans both axes (drag from a node pans, release
+// within 1 cell still clicks it), wheel scrolls,
+// Shift+wheel pans sideways, double-click empty graph
+// resets to the selection, and j/k resyncs after a
+// manual pan. Wheel over the steps chips scrolls the
+// chip-row window only (wheel_up/wheel_down on its div).
 //
 // Steps preview (refs #778): detail panel shows wrapping
 // step chips (all steps at a glance, status colour, click
@@ -121,6 +128,8 @@ let filter = "all";     // all | bad | unknown
 let ascii = false;
 let mermaidScroll = 0; // first export line shown in mermaid panel
 let stepsFolded = true; // graph panel: glyph strip (refs #778)
+let stepScroll = 0;    // first chip row shown, wheel (#774)
+let stepFollow = -1;   // selection the chips last followed
 
 function validate(g) {
   if (!g || typeof g !== "object") return "not a JSON object";
@@ -153,11 +162,12 @@ function loadFrom(path) {
     graph = null;
     loadError = String((e && e.message) || e);
   }
-  selected = 0;
+  selected = 0; stepScroll = 0; stepFollow = -1;
 }
 
 function loadSample(why) {
-  graph = SAMPLE; sourceLabel = why; loadError = ""; selected = 0;
+  graph = SAMPLE; sourceLabel = why; loadError = "";
+  selected = 0; stepScroll = 0; stepFollow = -1;
 }
 
 function loadDefault() {
@@ -226,8 +236,13 @@ action("causal_unknowns", () => { panel = "unknowns"; });
 action("causal_mermaid", () => { panel = "mermaid"; mermaidScroll = 0; });
 action("causal_filter", () => {
   filter = filter === "all" ? "bad" : filter === "bad" ? "unknown" : "all";
-  selected = 0;
+  selected = 0; stepScroll = 0; stepFollow = -1;
 });
+// Wheel over the step list (refs #774): scroll the list
+// window only — selection and graph view stay put. The
+// window follows again on the next selection change.
+action("causal_steps_down", () => { stepScroll += 1; });
+action("causal_steps_up", () => { stepScroll -= 1; });
 action("causal_reload", () => loadDefault());
 action("causal_sample", () => loadSample("synthetic sample"));
 action("causal_ascii", () => { ascii = !ascii; });
@@ -326,8 +341,21 @@ export default function render() {
           ? t.blocked : t.accent })];
   } else {
     const maxRows = panel === "graph" ? 4 : 6;
-    const win = windowRows(
-      chipRows(items, { ascii, selected }), selected, maxRows);
+    // Wheel over the chips scrolls the chip-row window
+    // only (refs #774); a selection change resyncs it to
+    // follow the selection (windowRows), like j/k.
+    const allRows = chipRows(items, { ascii, selected });
+    let win;
+    if (selected !== stepFollow) {
+      stepFollow = selected;
+      win = windowRows(allRows, selected, maxRows);
+      stepScroll = win.start;
+    } else {
+      stepScroll = Math.max(0, Math.min(stepScroll,
+        Math.max(0, allRows.length - maxRows)));
+      win = { rows: allRows.slice(stepScroll, stepScroll + maxRows),
+        start: stepScroll, total: allRows.length };
+    }
     rows = win.rows.map((row) => h_flex([
       ...row.map((i) => {
         const it = items[i];
@@ -370,7 +398,7 @@ export default function render() {
       button("pixels", "causal_pixels",
         { weight: 0, active: graphMode === "pixels" }),
       text(graphMode === "cells"
-        ? " click a node · j/k · wide layers pan to selection"
+        ? " drag pan · wheel · click node · j/k"
         : " click a node · Rio/kitty pixels, fallback: alt + stepper",
         { fg: t.muted, weight: 1 }),
     ], { gap: 1 });
@@ -493,8 +521,13 @@ export default function render() {
   // spliced into the root flex: a titled div shrinks to
   // its title under graph-panel overflow and the strip /
   // selected chip row would vanish. Detail keeps the div.
-  const stepsNodes = folded || panel === "graph" ? rows
+  const stepsNodes = folded || panel === "graph"
+    ? [div(rows, { weight: 0,
+        wheel_up: "causal_steps_up",
+        wheel_down: "causal_steps_down" })]
     : [div(rows, {
+        wheel_up: "causal_steps_up",
+        wheel_down: "causal_steps_down",
         title: " steps" + (currentNode
           ? " · " + (ascii ? ">>" : "▶") +
             truncCells(currentNode.label || currentRef, 16, ascii)

@@ -139,7 +139,7 @@ issue URL，不必載入 mod），以及 39 個內建 mods（38 個可執行 + c
 小巧的 `example-button` / `example-toggle` /
 `example-progress` / `example-input` 開始），每個都在 CI 中 snapshot、在畫廊
 預覽，並在畫廊與 `mods/README.md` 標示 herdr-app 支援
-（yes = 程式碼相容、GUI 未驗證；partial = 只有 herdr-cm；no = rtui-only）。`causal-graph` mod 是 `causal-graph/v1` JSON 的唯讀因果 stepper，支援繪製的 flowchart panel（預設 terminal cells——不需 graphics protocol，SSH/Android/一般 terminal 都能跑；`cells|pixels` 切換 Rio/kitty 的 SVG pixels；兩種模式點 node 都選取對應 step）、generic flow/manifest JSON 匯入（decision = 菱形、`kind: "end"` 終端方框、monitor badge、inputs panel、guide 文字；空 nodes manifest 可匯入，顯示 title/agent/guide/inputs 與誠實的 no-nodes 說明、無 graph，refs #773；steps preview refs #778：detail panel 可換行 step chips、graph panel 一行 glyph strip（點擊展開），正在做的 step 只由 producer 以 `flow.current` / `status: "running"` 標記，以 `▶` + label 顯示、與選取中的 step 區分，絕不猜測，無標記時誠實顯示 "no current marked"；試 `mods/causal-graph/example-flow.json` 與 `mods/causal-graph/example-flow-empty.json`）、Mermaid flowchart 匯出（可複製文字）與從 workdir `.mmd` 檔案匯入子集（試試看：把
+（yes = 程式碼相容、GUI 未驗證；partial = 只有 herdr-cm；no = rtui-only）。`causal-graph` mod 是 `causal-graph/v1` JSON 的唯讀因果 stepper，支援繪製的 flowchart panel（預設 terminal cells——不需 graphics protocol，SSH/Android/一般 terminal 都能跑；cells 模式可拖曳平移大型流程、wheel / Shift+wheel 捲動、雙擊空白處回到選取 node，steps chips 上 wheel 只捲 chips，refs #774；`cells|pixels` 切換 Rio/kitty 的 SVG pixels；兩種模式點 node 都選取對應 step）、generic flow/manifest JSON 匯入（decision = 菱形、`kind: "end"` 終端方框、monitor badge、inputs panel、guide 文字；空 nodes manifest 可匯入，顯示 title/agent/guide/inputs 與誠實的 no-nodes 說明、無 graph，refs #773；steps preview refs #778：detail panel 可換行 step chips、graph panel 一行 glyph strip（點擊展開），正在做的 step 只由 producer 以 `flow.current` / `status: "running"` 標記，以 `▶` + label 顯示、與選取中的 step 區分，絕不猜測，無標記時誠實顯示 "no current marked"；試 `mods/causal-graph/example-flow.json` 與 `mods/causal-graph/example-flow-empty.json`）、Mermaid flowchart 匯出（可複製文字）與從 workdir `.mmd` 檔案匯入子集（試試看：把
 `mods/causal-graph/example.mmd` 複製成 terminal workdir 裡的
 `causal-graph.mmd`）。Mod 文字欄位是真的：
 `InputState`/`Input`（單行）與 `TextareaState`/`Textarea`
@@ -176,11 +176,11 @@ herdr-app 是我們的 upstream，相容是目標，所以共享的東西標示�
 | 功能 | upstream（herdr-app / hc） | rtui（我們的） |
 |---|---|---|
 | 設定／按鍵／themes | 共享 `settings.json`/`keys.json`/themes/layouts/mods 格式 + settings mod（herdr-app GUI 未驗證）；font/sounds/zoom/telemetry 等 key 沒有 cell 對應（會回報、不套用） | 同一格式 + rtui 擴充 key（見使用者指南），ASCII 圖示／動態逃生口，`/config` Settings\|Keys hub：scalar key 可即時編輯並儲存，Keys 有效綁定表唯讀（#636） |
-| JS mods | gpui 風格 mods、`main.js`；gallery `yes*` = 程式碼相容、GUI 未驗證 | `mod.js`（改名即可裝到 upstream）+ host 擴充：`herdr.bundle`、`herdr.username()`（#766）、canvas/`svg()`/inline image regions、`flowchart()` cell node（#690）、型別化 `herdr.hc`/`herdr.exec`/`herdr.llmComplete` |
+| JS mods | gpui 風格 mods、`main.js`；gallery `yes*` = 程式碼相容、GUI 未驗證 | `mod.js`（改名即可裝到 upstream）+ host 擴充：`herdr.bundle`、`herdr.username()`（#766）、canvas/`svg()`/inline image regions、`flowchart()` cell node 含 host 滑鼠平移（#690/#774）、`wheel_up`/`wheel_down` 區域（#774）、型別化 `herdr.hc`/`herdr.exec`/`herdr.llmComplete` |
 | 輸入 | prefix + hotkeys、`layout.switch` | modal TYPE/COMMAND/HANDOVER、`?ask`/`@`、`/commands`、Smart Esc、Alt layers、每個 agent 自己的 `◆` 顏色 + `◎`/`◉` reach 指示 + `reach read/send` 動詞（#525/#526/#457/#592/#606）；repo 內的 upstream 文件沒有對應功能（GUI 未驗證） |
 | 版面 | layout presets + switch | tab = pin + flagged layout（#631）、space = machine + repo（worktree `↳` 分組）、partial/multi-stack layout-tree node + focused `prefix+c` + Stack all/Unstack 切換（#723）、space stack、bookmarks、分割跟著可見 pane 到它的分頁、點 active 分頁／Alt+編號還原其版面、離開釘選落在 pane 所屬分頁或 main、main anchor 不可移除／不可改名、mod 指定 close/select/pin 解析所屬分頁、layout tree + expanded panes + restore tree 依 layout/flagged 分頁保存（main 只在 session 內）＋重啟回到最後 active 分頁、關非 active tab 不移動位置、move/drag 不破壞 pin、space-stack 從 tab／Alt／prefix／menu／mod 路徑離開一致、branch 列即門（點按／`j`/`k`+Enter stack 該 worktree、`↳` 只摺疊）＋一般 idle pane 收合為 `◆`/`○`/`!` 摘要計數（單數不顯示數字、點計數原地展開、`sidebar_idle_panes: "show"` 還原每一列）（#768）、tab-bar `+N` overflow + ≡ 選單分頁列、分隔線滑鼠調整大小含 stack 旁、main／一般分頁自動清除可證明已死的 leaf + flagged／pin 分頁 slot 的 `?N unavailable · remove all`（#723/#497/#553/#556/#630/#639/#640/#641/#642/#643/#644/#645/#646/#300/#754） |
 | 滑鼠 | mod `.hover()`/`.cursor_pointer()` API（compat report） | 可點擊 chrome、X 風格 hover/halo/tooltip、host button 預設 hover/pressed/active、無括號 plain 可點擊文字（#301/#486/#571/#742） |
-| 圖形 | GPUI `paint_path`、asset `image()` | kitty pixels（pane/mod/paint）、inline SVG `<text>` 系統字型 + 點擊 regions、braille/glyph fallback（#456/#465/#567/#573）、`flowchart()` terminal-cell 方框/邊線（不需 graphics protocol，#690）、causal-graph generic flow JSON 匯入含 `end` nodes 與空 nodes manifest（#625/#773）、steps chips/strip 與 producer 標記的 current step（#778） |
+| 圖形 | GPUI `paint_path`、asset `image()` | kitty pixels（pane/mod/paint）、inline SVG `<text>` 系統字型 + 點擊 regions、braille/glyph fallback（#456/#465/#567/#573）、`flowchart()` terminal-cell 方框/邊線（不需 graphics protocol，#690；拖曳/wheel 平移，#774）、causal-graph generic flow JSON 匯入含 `end` nodes 與空 nodes manifest（#625/#773）、steps chips/strip 與 producer 標記的 current step（#778） |
 | 分享 | hc machines；invite RPC 在指南中未驗證／未送出 | `hc-share://`/`hc-share-local://` pane invite，需要 fork hc；跨機器 spawn 留在該機器（#472/#483）；layout tab 分享 Viewer，dev build（#735） |
 | 診斷 | `herdr-app check` 會跑 mod `init()` | `--debug`/`--check`/`--snapshot`/`--list-mods`、DBG overlay、`--report-issue`、`--skill` |
 | Pinned/dir/project mods | repo 內的 upstream 文件沒有對應功能（GUI 未驗證） | pinned mods（最多 4 個、badge、隱藏時仍運行，#557）；dir mods 在 cd 進去時 badge（#576）；project mods 放在 `.herdr-mods/`、有 trust prompt、`"primary": true` 選 badge（#582/#598） |
@@ -611,7 +611,13 @@ gesture-bound），鍵盤 `r`/`q` 繼續能用。內建 mod 按鈕寫
 monitor, selected, action}`）+ edges（`{from, to, label}`），
 host 以分層 terminal-cell 方框 + 正交邊線繪製——不需
 graphics protocol，點方框派發其 action，viewport 捲動/平移
-讓選取的 node 保持可見（寬層平移，永不重疊）。
+讓選取的 node 保持可見（寬層平移，永不重疊）。滑鼠平移由
+host 負責（refs #774）：拖曳雙軸平移（從方框拖曳也平移，
+1 格內放開仍是點擊）、wheel 捲動、Shift+wheel 橫向平移、
+雙擊空白處回到選取 node、平移夾在圖邊界內，選取移到手動
+視圖外時自動跟隨。任何 node 也可指定 `wheel_up`/
+`wheel_down` mod action，接收其區域內的 wheel（例如 step
+清單自行捲動）。
 `canvas(shapes, {height})` 是 rtui extension（不是
 herdr-app API）：line/circle/rect/points、normalized
 0..1 座標（y 向下）、per-shape `fg`；

@@ -18,22 +18,306 @@
 //! down the source column and across just above the
 //! target; a box in the way paints over the line.
 //!
+//! Mouse (refs #774): drag pans both axes (a press on a
+//! node still clicks it when released within the 1-cell
+//! threshold; past it the drag pans and no click fires),
+//! wheel scrolls vertically, Shift+wheel horizontally,
+//! double-click on empty graph resets to the selection.
+//! Manual pan is host state ([`FlowViews`], keyed by tree
+//! path), never mod state: every mod using the widget
+//! gets it, and a selection change to a node outside the
+//! manual view resyncs to selection-follow (j/k after
+//! panning away), while selecting a visible node keeps
+//! the view still. Pan clamps at the graph bounds.
+//!
 //! Principle: Terminal-first (primary), Honesty (secondary).
 //! Class: generic-adoptable.
 //! Boundary: rtui extension node; node/edge data is declarative so another frontend can paint it later (#686).
 //! Stock upstream: no flowchart builder upstream; mods using it are rtui-only and labelled so.
 
-use crate::render::{char_width, BorderStyle, Hitbox, PaneStyle};
+use crate::render::{action_at, char_width, BorderStyle, Hitbox, PaneStyle};
 use crate::{FlowEdge, FlowNode, UiNode};
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::Frame;
 use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
 
 const GAP_X: i32 = 4;
 const GAP_Y: i32 = 2;
 const MIN_BOX_W: i32 = 14;
 const MAX_BOX_W: i32 = 30;
+
+/// What the host mouse handler needs about one rendered
+/// flowchart viewport (refs #774): recorded on a hitbox
+/// covering the graph area (empty `action`, so click
+/// dispatch skips it; node hitboxes paint on top).
+#[derive(Debug, Clone, PartialEq)]
+pub struct FlowHit {
+    /// Tree path of the flowchart node: the [`FlowViews`]
+    /// key, stable across the mod's re-renders.
+    pub key: Vec<usize>,
+    /// Full graph size in cells (may exceed the area).
+    pub graph: (i32, i32),
+    /// Offset this frame rendered with.
+    pub offset: (i32, i32),
+}
+
+/// One flowchart's manual pan (refs #774). `pan: None`
+/// follows the selection (the #690 behaviour); a drag or
+/// wheel pins it until double-click reset or a selection
+/// change to a node outside the pinned view.
+#[derive(Debug, Clone, Default)]
+struct FlowView {
+    pan: Option<(i32, i32)>,
+    /// Selected node id at the last render (`None` outer =
+    /// never rendered, so the first frame never resyncs).
+    last_selected: Option<Option<String>>,
+}
+
+/// Host-owned pan state for every flowchart in one mod
+/// surface (dock or one overlay), keyed by tree path.
+/// Session-only, never persisted; a different mod in the
+/// same surface starts from selection-follow again
+/// ([`Self::set_owner`]).
+#[derive(Debug, Clone, Default)]
+pub struct FlowViews {
+    views: HashMap<Vec<usize>, FlowView>,
+    owner: Option<String>,
+}
+
+fn clamp_pan(pan: (i32, i32), graph: (i32, i32), area: (i32, i32)) -> (i32, i32) {
+    (
+        pan.0.clamp(0, (graph.0 - area.0).max(0)),
+        pan.1.clamp(0, (graph.1 - area.1).max(0)),
+    )
+}
+
+impl FlowViews {
+    /// Name the mod this surface shows; a change drops
+    /// every pinned pan (same tree path, different mod).
+    pub fn set_owner(&mut self, owner: &str) {
+        if self.owner.as_deref() != Some(owner) {
+            self.views.clear();
+            self.owner = Some(owner.to_string());
+        }
+    }
+
+    fn view_mut(&mut self, key: &[usize]) -> &mut FlowView {
+        // Paths are few (one per flowchart node); cap so a
+        // mod reshaping its tree forever cannot grow this.
+        if self.views.len() >= 32 && !self.views.contains_key(key) {
+            self.views.clear();
+        }
+        self.views.entry(key.to_vec()).or_default()
+    }
+
+    /// Pin `key` to `pan`, clamped to the graph bounds:
+    /// no lost-in-empty-space.
+    pub fn set_pan(&mut self, key: &[usize], pan: (i32, i32), graph: (i32, i32), area: (i32, i32)) {
+        self.view_mut(key).pan = Some(clamp_pan(pan, graph, area));
+    }
+
+    /// Back to selection-follow (double-click reset).
+    pub fn reset(&mut self, key: &[usize]) {
+        if let Some(v) = self.views.get_mut(key) {
+            v.pan = None;
+        }
+    }
+
+    /// Wheel over the graph: move the offset by
+    /// (`dx`, `dy`) cells, clamped. A wheel that cannot
+    /// move a following view (already at the bound) does
+    /// not pin it, so selection-follow survives.
+    pub fn wheel(&mut self, hit: &FlowHit, area: (i32, i32), dx: i32, dy: i32) {
+        let want = clamp_pan((hit.offset.0 + dx, hit.offset.1 + dy), hit.graph, area);
+        let view = self.view_mut(&hit.key);
+        if want != hit.offset || view.pan.is_some() {
+            view.pan = Some(want);
+        }
+    }
+
+    /// Pinned pan for `key`, if any (tests / status).
+    pub fn pan(&self, key: &[usize]) -> Option<(i32, i32)> {
+        self.views.get(key).and_then(|v| v.pan)
+    }
+}
+
+struct FlowDrag {
+    key: Vec<usize>,
+    rect: Rect,
+    graph: (i32, i32),
+    start: (u16, u16),
+    start_offset: (i32, i32),
+    moved: bool,
+    action: Option<String>,
+}
+
+/// What a flowchart press released as (refs #774).
+#[derive(Debug, Clone, PartialEq)]
+pub enum FlowUp {
+    /// No flowchart press was in flight.
+    None,
+    /// Released within the click threshold: dispatch
+    /// `action` (a node click) or nothing (empty graph).
+    Click {
+        anchor: (u16, u16),
+        action: Option<String>,
+    },
+    /// Dragged past the threshold and panned: the release
+    /// is not a click and not a text selection.
+    Panned,
+}
+
+/// Host mouse state for flowchart drags on one surface:
+/// press / drag / release + double-click-on-empty reset.
+/// The dock and overlay hosts each own one; dispatch of a
+/// landed node click stays with the host (its existing
+/// button path), this only decides click vs pan.
+#[derive(Default)]
+pub struct FlowMouse {
+    drag: Option<FlowDrag>,
+    last_empty: Option<(Vec<usize>, (u16, u16), Instant)>,
+    /// Second press of a double-click just reset the view:
+    /// its release must not click whatever node the reset
+    /// moved under the pointer.
+    reset_press: bool,
+}
+
+impl FlowMouse {
+    pub fn active(&self) -> bool {
+        self.drag.is_some() || self.reset_press
+    }
+
+    pub fn clear(&mut self) {
+        self.drag = None;
+        self.reset_press = false;
+    }
+
+    /// Press at (`x`, `y`): true when it landed on a
+    /// flowchart viewport (drag armed, or a double-click
+    /// on empty graph just reset the view). The host's
+    /// normal press handling (focus, pressed paint) still
+    /// runs either way.
+    pub fn down(
+        &mut self,
+        views: &mut FlowViews,
+        hitboxes: &[Hitbox],
+        x: u16,
+        y: u16,
+        now: Instant,
+    ) -> bool {
+        let Some(hitbox) = crate::render::flow_at(hitboxes, x, y) else {
+            self.drag = None;
+            return false;
+        };
+        let hit = hitbox.flow.clone().expect("flow_at filters");
+        let rect = hitbox.rect;
+        let action = action_at(hitboxes, x, y)
+            .filter(|a| !a.is_empty())
+            .map(str::to_string);
+        // Double-click empty graph = reset to selection.
+        // The second press arms no drag: the view jumps to
+        // follow, and panning needs a fresh press.
+        if action.is_none() {
+            if let Some((key, (lx, ly), at)) = &self.last_empty {
+                if *key == hit.key
+                    && lx.abs_diff(x) <= 2
+                    && ly.abs_diff(y) <= 2
+                    && now.duration_since(*at) <= Duration::from_millis(400)
+                {
+                    views.reset(&hit.key);
+                    self.last_empty = None;
+                    self.drag = None;
+                    self.reset_press = true;
+                    return true;
+                }
+            }
+        }
+        self.drag = Some(FlowDrag {
+            key: hit.key,
+            rect,
+            graph: hit.graph,
+            start: (x, y),
+            start_offset: hit.offset,
+            moved: false,
+            action,
+        });
+        true
+    }
+
+    /// Drag to (`x`, `y`): true once past the 1-cell
+    /// click threshold, panning so the graph follows the
+    /// pointer (drag right = view moves left), clamped.
+    pub fn drag(&mut self, views: &mut FlowViews, x: u16, y: u16) -> bool {
+        if self.reset_press {
+            // Held after a double-click reset: swallow the
+            // drag, panning needs a fresh press.
+            return true;
+        }
+        let Some(d) = &mut self.drag else {
+            return false;
+        };
+        let dx = i32::from(x) - i32::from(d.start.0);
+        let dy = i32::from(y) - i32::from(d.start.1);
+        if !d.moved && dx.abs() <= 1 && dy.abs() <= 1 {
+            return false;
+        }
+        d.moved = true;
+        let pan = (d.start_offset.0 - dx, d.start_offset.1 - dy);
+        let (key, graph) = (d.key.clone(), d.graph);
+        let area = (i32::from(d.rect.width), i32::from(d.rect.height));
+        views.set_pan(&key, pan, graph, area);
+        true
+    }
+
+    /// Release at (`x`, `y`): click (within threshold) or
+    /// panned. An empty-graph click arms double-click
+    /// reset for the next press.
+    pub fn up(&mut self, _x: u16, _y: u16, now: Instant) -> FlowUp {
+        if self.reset_press {
+            self.reset_press = false;
+            return FlowUp::Panned;
+        }
+        let Some(d) = self.drag.take() else {
+            return FlowUp::None;
+        };
+        if d.moved {
+            return FlowUp::Panned;
+        }
+        if d.action.is_none() {
+            self.last_empty = Some((d.key.clone(), d.start, now));
+        }
+        FlowUp::Click {
+            anchor: d.start,
+            action: d.action,
+        }
+    }
+
+    /// Wheel at (`x`, `y`) by (`dx`, `dy`) offset cells:
+    /// true when a flowchart viewport took it (the host
+    /// must not also scroll whatever is underneath).
+    pub fn wheel(
+        &mut self,
+        views: &mut FlowViews,
+        hitboxes: &[Hitbox],
+        x: u16,
+        y: u16,
+        dx: i32,
+        dy: i32,
+    ) -> bool {
+        let Some(hitbox) = crate::render::flow_at(hitboxes, x, y) else {
+            return false;
+        };
+        let hit = hitbox.flow.clone().expect("flow_at filters");
+        let area = (
+            i32::from(hitbox.rect.width),
+            i32::from(hitbox.rect.height),
+        );
+        views.wheel(&hit, area, dx, dy);
+        true
+    }
+}
 
 #[derive(Debug, Clone, Copy)]
 struct BoxPos {
@@ -284,6 +568,8 @@ pub(crate) fn render_flowchart(
     node: &UiNode,
     hitboxes: &mut Vec<Hitbox>,
     pane: &PaneStyle,
+    path: &[usize],
+    views: &mut FlowViews,
 ) {
     if area.width == 0 || area.height == 0 {
         return;
@@ -303,15 +589,57 @@ pub(crate) fn render_flowchart(
         return;
     }
     // Viewport: centre the selected box, clamped to the
-    // graph; no selection = top-left. Scroll/pan is the
-    // named behaviour for graphs bigger than the area.
+    // graph; no selection = top-left. A manual pan (drag /
+    // wheel, refs #774) pins the offset instead, until a
+    // selection change lands outside the pinned view —
+    // then follow resyncs (j/k after panning away) — or
+    // double-click resets. Selecting a node already
+    // visible in the pinned view never jumps it.
     let (area_w, area_h) = (i32::from(area.width), i32::from(area.height));
-    let (mut off_x, mut off_y) = (0i32, 0i32);
-    if let Some(sel) = lay.nodes.iter().position(|n| n.selected) {
-        let b = lay.boxes[sel];
-        off_x = (b.cx() - area_w / 2).clamp(0, (lay.width - area_w).max(0));
-        off_y = (b.y + b.h / 2 - area_h / 2).clamp(0, (lay.height - area_h).max(0));
+    let sel = lay.nodes.iter().position(|n| n.selected);
+    let follow = match sel {
+        Some(i) => {
+            let b = lay.boxes[i];
+            clamp_pan(
+                (b.cx() - area_w / 2, b.y + b.h / 2 - area_h / 2),
+                (lay.width, lay.height),
+                (area_w, area_h),
+            )
+        }
+        None => (0, 0),
+    };
+    let sel_id = sel.map(|i| lay.nodes[i].id.clone());
+    let view = views.view_mut(path);
+    if let Some(last) = &view.last_selected {
+        if *last != sel_id {
+            if let (Some(pan), Some(i)) = (view.pan, sel) {
+                let b = lay.boxes[i];
+                let visible = b.x >= pan.0
+                    && b.y >= pan.1
+                    && b.x + b.w <= pan.0 + area_w
+                    && b.y + b.h <= pan.1 + area_h;
+                if !visible {
+                    view.pan = None;
+                }
+            }
+        }
     }
+    view.last_selected = Some(sel_id);
+    if let Some(pan) = view.pan {
+        view.pan = Some(clamp_pan(pan, (lay.width, lay.height), (area_w, area_h)));
+    }
+    let (off_x, off_y) = view.pan.unwrap_or(follow);
+    // Viewport hitbox first (node click rects paint on
+    // top): the host mouse handler pans/wheels/resets
+    // from this, whatever mod authored the graph.
+    hitboxes.push(Hitbox::flow(
+        area,
+        FlowHit {
+            key: path.to_vec(),
+            graph: (lay.width, lay.height),
+            offset: (off_x, off_y),
+        },
+    ));
     let index: HashMap<&str, usize> = lay
         .nodes
         .iter()
@@ -651,11 +979,31 @@ pub(crate) fn render_flowchart(
             .buffer_mut()
             .set_stringn(x, y, &marks, marks.len(), dim);
     }
+    // Grab hint (refs #774), footer-left, only when the
+    // graph overflows the area and panning can do
+    // something; a graph that fits needs no hint and
+    // space is expensive. Truncated before the marks.
+    if !marks.is_empty() && area_h >= 6 && area_w >= 24 {
+        let hint = if ascii {
+            "drag/wheel pan"
+        } else {
+            "drag pan \u{b7} wheel \u{b7} 2\u{d7}click reset"
+        };
+        let room = (area_w - marks.chars().count() as i32 - 1).max(0) as usize;
+        frame.buffer_mut().set_stringn(
+            area.x,
+            area.y + area.height - 1,
+            hint,
+            room,
+            dim,
+        );
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::render::render_styled_with_images_flow;
     use crate::{flowchart, render::render_styled, FlowEdge, FlowNode};
     use ratatui::backend::TestBackend;
     use ratatui::Terminal;
@@ -729,8 +1077,10 @@ mod tests {
             text.contains("\u{2500}\u{2500}\u{2500}"),
             "horizontal border:\n{text}"
         );
-        // Every node is a click rect dispatching its action.
-        assert_eq!(hb.len(), 5, "{hb:?}");
+        // Every node is a click rect dispatching its action,
+        // plus the viewport hitbox for mouse pan (#774).
+        assert_eq!(hb.iter().filter(|h| !h.action.is_empty()).count(), 5, "{hb:?}");
+        assert_eq!(hb.iter().filter(|h| h.flow.is_some()).count(), 1, "{hb:?}");
         assert!(hb.iter().any(|h| h.action == "pick:worker"));
     }
 
@@ -825,5 +1175,198 @@ mod tests {
             vec![],
         );
         assert!(too_many.validate().is_err());
+    }
+
+    /// 30-node synthetic graph, 5 wide x 6 layers: wider
+    /// and taller than an 80x20 area (refs #774 fixture).
+    fn big(selected: usize) -> UiNode {
+        let nodes: Vec<FlowNode> = (0..30)
+            .map(|i| {
+                let mut n = FlowNode::new(format!("n{i}"), format!("Step {i}"))
+                    .status("ok")
+                    .action(format!("pick:n{i}"));
+                n.selected = i == selected;
+                n
+            })
+            .collect();
+        let edges: Vec<FlowEdge> = (0..25)
+            .map(|i| FlowEdge::new(format!("n{i}"), format!("n{}", i + 5)))
+            .collect();
+        flowchart(nodes, edges)
+    }
+
+    fn draw_views(
+        tree: &UiNode,
+        w: u16,
+        h: u16,
+        views: &mut FlowViews,
+    ) -> (String, Vec<Hitbox>) {
+        let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
+        let mut hb = Vec::new();
+        term.draw(|f| {
+            render_styled_with_images_flow(
+                f,
+                f.area(),
+                tree,
+                &mut hb,
+                &PaneStyle::default(),
+                &|_, _, _, _| None,
+                views,
+            )
+        })
+        .unwrap();
+        let buf = term.backend().buffer().clone();
+        let mut text = String::new();
+        for y in 0..buf.area.height {
+            for x in 0..buf.area.width {
+                text.push_str(buf[(x, y)].symbol());
+            }
+            text.push('\n');
+        }
+        (text, hb)
+    }
+
+    fn offset_of(hb: &[Hitbox]) -> (i32, i32) {
+        hb.iter()
+            .find_map(|h| h.flow.as_ref().map(|f| f.offset))
+            .expect("flowchart viewport hitbox")
+    }
+
+    #[test]
+    fn mouse_wheel_drag_double_click_and_clamp_774() {
+        let mut views = FlowViews::default();
+        let mut mouse = FlowMouse::default();
+        let now = Instant::now();
+        let (text, hb) = draw_views(&big(0), 80, 20, &mut views);
+        assert!(text.contains("drag pan"), "grab hint:\n{text}");
+        assert_eq!(offset_of(&hb), (0, 0));
+        // Wheel down pins a manual pan; indicators follow.
+        assert!(mouse.wheel(&mut views, &hb, 40, 10, 0, 3));
+        let (text, hb) = draw_views(&big(0), 80, 20, &mut views);
+        assert_eq!(offset_of(&hb), (0, 3));
+        assert!(text.contains('\u{2191}'), "more above:\n{text}");
+        assert!(text.contains('\u{2193}'), "more below:\n{text}");
+        // Shift+wheel pans sideways, clamped at the bound.
+        assert!(mouse.wheel(&mut views, &hb, 40, 10, 600, 0));
+        let (_text, hb) = draw_views(&big(0), 80, 20, &mut views);
+        let graph = hb.iter().find_map(|h| h.flow.as_ref().map(|f| f.graph)).unwrap();
+        assert_eq!(offset_of(&hb).0, graph.0 - 80, "clamped right");
+        // Drag from empty graph pans both axes back.
+        assert!(mouse.down(&mut views, &hb, 70, 15, now));
+        assert!(mouse.drag(&mut views, 75, 17));
+        assert_eq!(mouse.up(75, 17, now), FlowUp::Panned);
+        let (_text, hb) = draw_views(&big(0), 80, 20, &mut views);
+        assert_eq!(offset_of(&hb), (graph.0 - 80 - 5, 1));
+        // Double-click empty resets to selection-follow.
+        assert!(mouse.down(&mut views, &hb, 2, 17, now));
+        assert!(matches!(
+            mouse.up(2, 17, now),
+            FlowUp::Click { action: None, .. }
+        ));
+        let (_text, hb) = draw_views(&big(0), 80, 20, &mut views);
+        assert!(mouse.down(
+            &mut views,
+            &hb,
+            2,
+            17,
+            now + Duration::from_millis(200)
+        ));
+        // The reset press's release is consumed, never a
+        // click on whatever the reset moved under it.
+        assert_eq!(mouse.up(2, 17, now), FlowUp::Panned);
+        let (text, hb) = draw_views(&big(0), 80, 20, &mut views);
+        assert_eq!(offset_of(&hb), (0, 0), "reset to selection");
+        assert!(text.contains("Step 0"), "{text}");
+        assert_eq!(views.pan(&[]), None);
+    }
+
+    #[test]
+    fn mouse_click_threshold_and_selection_resync_774() {
+        let mut views = FlowViews::default();
+        let mut mouse = FlowMouse::default();
+        let now = Instant::now();
+        let (_text, hb) = draw_views(&big(0), 80, 20, &mut views);
+        // Press on Step 6's box, drift 1 cell: still a click.
+        let node = hb.iter().find(|h| h.action == "pick:n6").unwrap().rect;
+        let (cx, cy) = (node.x + 2, node.y + 1);
+        assert!(mouse.down(&mut views, &hb, cx, cy, now));
+        assert!(!mouse.drag(&mut views, cx + 1, cy));
+        assert_eq!(
+            mouse.up(cx + 1, cy, now),
+            FlowUp::Click {
+                anchor: (cx, cy),
+                action: Some("pick:n6".to_string())
+            }
+        );
+        // Drag starting on the node past the threshold pans
+        // and the release is not a click.
+        assert!(mouse.down(&mut views, &hb, cx, cy, now));
+        assert!(mouse.drag(&mut views, cx - 4, cy - 4));
+        assert_eq!(mouse.up(cx - 4, cy - 4, now), FlowUp::Panned);
+        let (_text, hb) = draw_views(&big(0), 80, 20, &mut views);
+        assert_eq!(offset_of(&hb), (4, 4));
+        // Selecting a node visible in the pinned view keeps
+        // the pan (no jump on click-select).
+        let (text, hb) = draw_views(&big(6), 80, 20, &mut views);
+        assert_eq!(offset_of(&hb), (4, 4), "visible select keeps pan");
+        assert!(text.contains("Step 6"), "{text}");
+        // j/k to a node outside the pinned view resyncs to
+        // selection-follow.
+        let (text, hb) = draw_views(&big(29), 80, 20, &mut views);
+        assert!(text.contains("Step 29"), "resynced:\n{text}");
+        assert_eq!(views.pan(&[]), None);
+        let _ = hb;
+    }
+
+    #[test]
+    fn mouse_pan_widths_60_80_100_774() {
+        for w in [60u16, 80, 100] {
+            let mut views = FlowViews::default();
+            let mut mouse = FlowMouse::default();
+            let (text, hb) = draw_views(&big(0), w, 20, &mut views);
+            for line in text.lines() {
+                assert!(line.chars().count() <= w as usize, "{w}: {line:?}");
+            }
+            assert!(mouse.wheel(&mut views, &hb, 5, 5, 6, 3));
+            let (text, hb) = draw_views(&big(0), w, 20, &mut views);
+            let graph =
+                hb.iter().find_map(|h| h.flow.as_ref().map(|f| f.graph)).unwrap();
+            assert_eq!(
+                offset_of(&hb),
+                ((graph.0 - i32::from(w)).clamp(0, 6), 3),
+                "{w} cols pan"
+            );
+            for line in text.lines() {
+                assert!(line.chars().count() <= w as usize, "{w}: {line:?}");
+            }
+        }
+        // A graph that fits shows no grab hint.
+        let mut views = FlowViews::default();
+        let (text, _hb) = draw_views(&sample(), 100, 24, &mut views);
+        assert!(!text.contains("drag pan"), "fits, no hint:\n{text}");
+    }
+
+    #[test]
+    fn wheel_area_hitbox_and_action_skip_774() {
+        // A wheel area (step list) beside the graph: wheel
+        // resolves to its action there, click dispatch
+        // skips both wheel and viewport hitboxes.
+        let mut steps = crate::div(vec![crate::text("step rows")]);
+        steps.wheel_up = Some("steps_up".to_string());
+        steps.wheel_down = Some("steps_down".to_string());
+        let tree = crate::v_flex(vec![steps, big(0)]);
+        let mut views = FlowViews::default();
+        let (_text, hb) = draw_views(&tree, 80, 24, &mut views);
+        assert_eq!(
+            crate::render::wheel_at(&hb, 2, 0, true),
+            Some("steps_down")
+        );
+        assert_eq!(
+            crate::render::wheel_at(&hb, 2, 0, false),
+            Some("steps_up")
+        );
+        assert_eq!(crate::action_at(&hb, 2, 0), None);
+        // Empty graph area: no click action, but a viewport.
+        assert!(crate::render::flow_at(&hb, 2, 10).is_some());
     }
 }

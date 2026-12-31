@@ -429,6 +429,12 @@ pub(crate) struct App {
     /// (refs #571): (cell, expiry). Motion off = no flash,
     /// held highlight only. One deadline wake, then idle.
     pub(crate) pressed_flash: Option<((u16, u16), std::time::Instant)>,
+    /// Host flowchart pan state for the dock mod (refs
+    /// #774): drag/wheel pins keyed by tree path, reset
+    /// when the docked mod changes. Interior mutability:
+    /// draw paths take `&App` (like `project_cache`).
+    pub(crate) flow_views:
+        std::cell::RefCell<ratatui_shell::flowchart::FlowViews>,
     /// Mod status-bar badge (refs #355): the last
     /// `setBadge(text)` across mods, with its owner so
     /// closing/erroring the owner clears it. Session-only;
@@ -683,6 +689,7 @@ impl Default for App {
             pressed_chrome: None,
             pressed_button: None,
             pressed_flash: None,
+            flow_views: Default::default(),
             badge: None,
             pinned_active: None,
             pinned_visible: false,

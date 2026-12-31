@@ -2985,6 +2985,11 @@ pub(crate) fn draw(
         let inner = main_block.inner(mod_area);
         main_inner = inner;
         f.render_widget(main_block, mod_area);
+        // Flowchart pan pins belong to this mod (refs
+        // #774); switching mods starts from follow again.
+        app.flow_views
+            .borrow_mut()
+            .set_owner(&watcher.path.to_string_lossy());
         if bordered && cfg.padding == 0 {
             let lookup = |node: &ratatui_shell::UiNode,
                           cap: Option<u16>,
@@ -2992,7 +2997,7 @@ pub(crate) fn draw(
                           path: &[usize]| {
                 images.lookup("dock", node, cap, cells, cell_px, path)
             };
-            ratatui_shell::render_styled_in_frame_with_images(f, inner, mod_area, &watcher.node, hitboxes, &pane, mod_borders, &lookup);
+            ratatui_shell::render_styled_in_frame_with_images_flow(f, inner, mod_area, &watcher.node, hitboxes, &pane, mod_borders, &lookup, &mut app.flow_views.borrow_mut());
         } else {
             let inner = inner.inner(Margin {
                 horizontal: cfg.padding.min(2),
@@ -3004,7 +3009,7 @@ pub(crate) fn draw(
                           path: &[usize]| {
                 images.lookup("dock", node, cap, cells, cell_px, path)
             };
-            ratatui_shell::render_styled_with_images(f, inner, &watcher.node, hitboxes, &pane, &lookup);
+            ratatui_shell::render_styled_with_images_flow(f, inner, &watcher.node, hitboxes, &pane, &lookup, &mut app.flow_views.borrow_mut());
         }
     }
     // Terminal-output pane: the full main area by default,

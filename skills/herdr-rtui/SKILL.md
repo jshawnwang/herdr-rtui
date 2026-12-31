@@ -118,9 +118,16 @@ Mouse + graphics (guide: Keyboard, mouse, and legacy hotkeys; Mods)
   extension — declarative nodes/edges, host paints layered
   status boxes + orthogonal edges in terminal cells (no
   graphics protocol; SSH/Android/plain, click rects, viewport
-  follows selection, wide layers pan). causal-graph graph
-  panel is cells by default, `cells|pixels` toggle keeps the
-  SVG path; node data rides the panel wire (#686).
+  follows selection, wide layers pan). Host mouse pan
+  (#774): drag pans both axes (from a node too; release
+  within 1 cell still clicks), wheel / Shift+wheel scroll,
+  double-click empty resets to selection, pan clamps, a
+  selection change outside the manual view resyncs (j/k).
+  `wheel_up`/`wheel_down` node opts dispatch mod actions
+  on wheel over that area (step list scrolls itself).
+  causal-graph graph panel is cells by default,
+  `cells|pixels` toggle keeps the SVG path; node data
+  rides the panel wire (#686).
 - Host button feedback: every mod button gets hover/pressed/active
   by default; disabled gets none (#571). Bracket-free clickable
   words: `button(label, fn, {plain: true})` / `.plain()` /
@@ -233,11 +240,11 @@ says otherwise — `docs/compat-test-report.md`, user guide):
 | Feature | upstream (herdr-app / hc) | rtui (ours) |
 |---|---|---|
 | Config/keys/themes | shared `settings.json`/`keys.json`/themes/layouts/mods format + settings mod (herdr-app GUI UNVERIFIED); font/sounds/zoom/telemetry keys have no cell equivalent (reported, not applied) | same format + rtui-extension keys (gate-checked list below), ASCII icon/motion escape hatches, `/config` Settings\|Keys hub (#636) |
-| JS mods | gpui-style mods, `main.js`; gallery `yes*` = code-compatible, GUI UNVERIFIED | `mod.js` (rename to install upstream) + host extensions: pinned/dir/project mods (project `"primary": true` chooses the badge, #598), `herdr.bundle`, `herdr.username()` (#766), canvas/`svg()`/inline image regions, `flowchart()` cell node (#690) |
+| JS mods | gpui-style mods, `main.js`; gallery `yes*` = code-compatible, GUI UNVERIFIED | `mod.js` (rename to install upstream) + host extensions: pinned/dir/project mods (project `"primary": true` chooses the badge, #598), `herdr.bundle`, `herdr.username()` (#766), canvas/`svg()`/inline image regions, `flowchart()` cell node with host mouse pan (#690/#774), `wheel_up`/`wheel_down` areas (#774) |
 | Input | prefix + hotkeys, `layout.switch` | modal TYPE/COMMAND/HANDOVER, `?ask`/`@`, `/commands`, Smart Esc, Alt layers; no equivalent in in-repo upstream docs (GUI UNVERIFIED) |
 | Layout | layout presets + switch | tab = pin + flagged layout (#631), active-tab restore (#639), pin-leave lands owning tab/main (#642), space = machine + repo, partial/multi-stack tree node (#723), space stack, branch door + idle-pane collapse to summary counts (#768), bookmarks, split follows visible pane, main anchor unremovable/unrenamable, mod addressed close/select/pin resolves owning tab, stack persisted per layout/flagged tab (main session-only) + restart last active, inactive close keeps place, move/drag pin-safe, space-stack exit uniform across tab/Alt/prefix/menu/mod paths, tab-bar `+N` overflow + ≡ menu tab rows, split divider mouse resize, provably-dead auto-prune main/ordinary + remove-all unavailable (#630/#640/#641/#643/#644/#645/#646/#300/#754) |
 | Mouse | mod `.hover()`/`.cursor_pointer()` APIs (compat report) | clickable chrome, X-style hover/halo/tooltip, host button hover/pressed/active by default, bracket-free plain clickable words (#742) |
-| Graphics | GPUI `paint_path`, asset `image()` | kitty pixels (pane/mod/paint), inline SVG `<text>` system font + click regions, braille/glyph fallback, `flowchart()` terminal-cell boxes/edges (no graphics protocol, #690), causal-graph generic flow JSON import incl. `end` nodes + empty-nodes manifest (#625/#773), steps chips/strip + producer-marked current step (#778) |
+| Graphics | GPUI `paint_path`, asset `image()` | kitty pixels (pane/mod/paint), inline SVG `<text>` system font + click regions, braille/glyph fallback, `flowchart()` terminal-cell boxes/edges (no graphics protocol, #690; drag/wheel pan, #774), causal-graph generic flow JSON import incl. `end` nodes + empty-nodes manifest (#625/#773), steps chips/strip + producer-marked current step (#778) |
 | Sharing | hc machines; invite RPC unverified/unsent in guide | `hc-share://`/`hc-share-local://` pane invite, needs fork hc; cross-machine spawn stays on that machine; layout tab sharing Viewer, dev builds (#735): `--tab-share-daemon`, `--join-tab-file … --watch` |
 | Diagnostics | `herdr-app check` runs mod `init()` | `--debug`/`--check`/`--snapshot`/`--list-mods`, DBG overlay, `--report-issue`, `--skill` (this text) |
 | Headless protocol | no equivalent in in-repo upstream docs (GUI UNVERIFIED) | `--headless` protocol v1 (#617/#620/#626/#673): 0600 Unix socket, JSON-lines `hello`/`snapshot` (machines/spaces/panes/mods, agent reach when hc reports it, per-frontend focus/space, one-writer `handover`) + `focus`/`ask`/`send`/`handover`/`space`/`open-terminal`/`mod` commands + events; unknown verb errors, never demo data, Windows/remote UNVERIFIED |
@@ -396,7 +403,10 @@ export default v_flex([text(source()), table([["terminal","detail"],
   ok|bad|unknown|info, decision, monitor, selected, current, action}]`,
   edges `[{from, to, label}]`; host paints layered cells,
   click dispatches `action`, selection stays visible
-  (scroll/pan). Declarative: same data on the panel wire.
+  (scroll/pan; drag/wheel mouse pan, double-click reset,
+  refs #774). Any node may name `wheel_up`/`wheel_down`
+  mod actions for wheel notches over its area.
+  Declarative: same data on the panel wire.
 - `canvas(shapes, {height, title})` is an rtui extension (not
   herdr-app/GPUI API): line/circle/rect/points, normalized 0..1
   coords (y down), per-shape `fg`, kitty pixels or braille

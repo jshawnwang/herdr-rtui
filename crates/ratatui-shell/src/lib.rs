@@ -246,6 +246,19 @@ pub struct UiNode {
     /// The host `icons: ascii` setting applies either way.
     #[serde(default, skip_serializing_if = "is_false")]
     pub flow_ascii: bool,
+    /// Wheel actions (refs #774, rtui extension): mod
+    /// action names dispatched on wheel up / down over
+    /// this node's area, e.g. a step list scrolling
+    /// itself while wheel over a sibling flowchart pans
+    /// the graph. Authored as builder opts
+    /// (`div(rows, {wheel_up: "…", wheel_down: "…"})`) or
+    /// JSON fields. Upstream has no scroll-wheel events
+    /// for mods (`on_scroll_wheel` unsupported), so mods
+    /// using these are rtui-only and labelled so.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wheel_up: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wheel_down: Option<String>,
 }
 
 /// One node in a `flowchart` (refs #690, rtui extension —
@@ -1122,6 +1135,8 @@ impl UiNode {
             flow_nodes: Vec::new(),
             flow_edges: Vec::new(),
             flow_ascii: false,
+            wheel_up: None,
+            wheel_down: None,
         }
     }
     fn container(kind: &str, children: Vec<UiNode>) -> Self {
@@ -1170,6 +1185,8 @@ impl UiNode {
             flow_nodes: Vec::new(),
             flow_edges: Vec::new(),
             flow_ascii: false,
+            wheel_up: None,
+            wheel_down: None,
         }
     }
     pub fn title(mut self, t: impl Into<String>) -> Self {
@@ -1614,10 +1631,11 @@ pub const PTY_PANE_ACTION: &str = "__pty_pane_focus";
 /// instead of dispatching a mod click handler.
 pub const INPUT_FOCUS_ACTION_PREFIX: &str = "__rtui_input_focus:";
 pub use render::{
-    action_at, merge_border_junctions, region_at, render, render_styled, render_styled_in_frame,
-    render_styled_in_frame_edges, render_styled_in_frame_with_images,
-    click_region_rect, render_styled_with_images, render_with_hitboxes, BorderStyle,
-    Hitbox, ImageLookup, PaneStyle, RegionRef,
+    action_at, flow_at, merge_border_junctions, region_at, render, render_styled,
+    render_styled_in_frame, render_styled_in_frame_edges, render_styled_in_frame_with_images,
+    render_styled_in_frame_with_images_flow, click_region_rect, render_styled_with_images,
+    render_styled_with_images_flow, render_with_hitboxes, wheel_at, BorderStyle, Hitbox,
+    ImageLookup, PaneStyle, RegionRef,
 };
 
 /// A side effect a mod asked the host to perform

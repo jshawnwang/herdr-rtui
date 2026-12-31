@@ -67,11 +67,12 @@
     "flowchart",
     "h_flex",
     "image",
+    "list",
     "paragraph",
     "text",
     "v_flex"
    ],
-   "source_sha256": "0f34bf5a8a6272421c2cf9d717e7075c09ba741fc169a0375dcb8afd1b44813c",
+   "source_sha256": "8d78397f97ffb2af9ab12cf93295ab781d39e0731b679571643dfe6afe2a9b50",
    "truncated": false,
    "unsupported_nodes": [],
    "verdict": {
