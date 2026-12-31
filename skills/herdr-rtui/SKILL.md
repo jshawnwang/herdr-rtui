@@ -1,6 +1,6 @@
 ---
 name: herdr-rtui
-description: Run, configure, diagnose, and write mods for herdr-rtui, the Ratatui character-cell client for herdr-core (hc), including rtui-only modal TYPE/COMMAND/HANDOVER input, ?ask/@ and /commands, Alt navigation, stack and repo spaces, hover/clickable chrome, kitty SVG/image/canvas graphics, pane sharing, pinned/dir/project mods, and the --headless protocol (snapshot + focus/ask/send/handover commands) for frontends. Use for --debug/--check/--snapshot/--list-mods verification, config (settings.json/keys.json/themes/mods), JS mods (imports, async, herdr-app compat), convert-mod audits, and demo-vs-live hc troubleshooting.
+description: Run, configure, diagnose, and write mods for herdr-rtui, the Ratatui character-cell client for herdr-core (hc), including rtui-only modal TYPE/COMMAND/HANDOVER input, ?ask/@ and /commands, Alt navigation, stack and repo spaces, hover/clickable chrome, kitty SVG/image/canvas graphics, pane sharing, pinned/dir/project mods, the --headless protocol (snapshot + focus/ask/send/handover commands) for frontends, and the internal web dashboard (daemon brain + browser face, publish-card/report/html, declared approve/choose). Use for --debug/--check/--snapshot/--list-mods verification, config (settings.json/keys.json/themes/mods), JS mods (imports, async, herdr-app compat), convert-mod audits, and demo-vs-live hc troubleshooting.
 ---
 
 # herdr-rtui skill
@@ -256,7 +256,7 @@ says otherwise — `docs/compat-test-report.md`, user guide):
 | Graphics | GPUI `paint_path`, asset `image()` | kitty pixels (pane/mod/paint), inline SVG `<text>` system font + click regions, braille/glyph fallback, `flowchart()` terminal-cell boxes/edges (no graphics protocol, #690; drag/wheel pan, #774), causal-graph generic flow JSON import incl. `end` nodes + empty-nodes manifest (#625/#773), steps chips/strip + producer-marked current step (#778) |
 | Sharing | hc machines; invite RPC unverified/unsent in guide | `hc-share://`/`hc-share-local://` pane invite, needs fork hc; cross-machine spawn stays on that machine; layout tab sharing Viewer, dev builds (#735): `--tab-share-daemon`, `--join-tab-file … --watch` |
 | Diagnostics | `herdr-app check` runs mod `init()` | `--debug`/`--check`/`--snapshot`/`--list-mods`, DBG overlay, `--report-issue`, `--skill` (this text) |
-| Headless protocol | no equivalent in in-repo upstream docs (GUI UNVERIFIED) | `--headless` protocol v1 (#617/#620/#626/#673): 0600 Unix socket, JSON-lines `hello`/`snapshot` (machines/spaces/panes/mods, agent reach when hc reports it, per-frontend focus/space, one-writer `handover`) + `focus`/`ask`/`send`/`handover`/`space`/`open-terminal`/`mod` commands + events; unknown verb errors, never demo data, Windows/remote UNVERIFIED |
+| Headless protocol | no equivalent in in-repo upstream docs (GUI UNVERIFIED) | `--headless` protocol v1 (#617/#620/#626/#673): 0600 Unix socket, JSON-lines `hello`/`snapshot` (machines/spaces/panes/mods, agent reach when hc reports it, per-frontend focus/space, one-writer `handover`) + `focus`/`ask`/`send`/`handover`/`space`/`open-terminal`/`mod` commands + events; unknown verb errors, never demo data, Windows/remote UNVERIFIED; internal web dashboard (ours, #782): daemon brain + browser face 127.0.0.1:47890 + token, Needs-you/Now/Spaces/Reports/System, publish-card/report/html + declared approve/choose callback, `"web": false` opts out |
 
 ## Core facts
 
@@ -297,6 +297,11 @@ herdr-rtui --list-mods               # bundled + installed mods, grouped
 herdr-rtui --install-mod <path|name> [--force] [--dry-run]
 herdr-rtui --run-mod <path> -- <args> # headless mod CLI entry
 herdr-rtui --headless [--headless-socket <path>] # protocol server
+herdr-rtui publish-card [file|-] [--wait]  # dashboard card (refs #782)
+herdr-rtui publish-report <file> --id <id> --title <t>
+herdr-rtui publish-html <file> --id <id> --title <t>
+herdr-rtui wait-action <card-id>           # declared action + ack
+herdr-rtui web-info / web-rotate / daemon-stop
                                      # for frontends (#617/#626);
                                      # tiny client:
                                      # scripts/headless-test-client.py
