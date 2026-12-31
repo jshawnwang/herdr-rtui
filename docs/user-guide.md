@@ -87,7 +87,7 @@ in sync when a feature ships or changes (refs #595).
 | Sharing | hc machines; invite RPC unverified/unsent in guide | `hc-share://`/`hc-share-local://` pane invite, needs fork hc; cross-machine spawn stays on that machine (#472/#483) — [Sharing a pane](#sharing-a-pane-refs-472); layout tab sharing Viewer, dev builds (#735) — [Sharing a tab/layout](#sharing-a-tablayout-refs-735) |
 | Diagnostics | `herdr-app check` runs mod `init()` | `--debug`/`--check`/`--snapshot`/`--list-mods`, DBG overlay, `--report-issue`, `--skill` — [Diagnostics](#diagnostics) |
 | Pinned/dir/project mods | no equivalent in in-repo upstream docs (GUI UNVERIFIED) | pinned mods (up to 4, badge, hidden-running, #557); dir mods badge on cd-in (#576); project mods in `.herdr-mods/` with trust prompt, `"primary": true` chooses the badge (#582/#598) — [Mod discovery](#mod-discovery) |
-| Headless protocol | no equivalent in in-repo upstream docs (GUI UNVERIFIED) | `--headless` protocol v1 for frontends: 0600 Unix socket, JSON-lines `hello`/`snapshot` + `focus`/`ask`/`send`/`handover`/`space`/`open-terminal` commands + universal mods `mods[]`/`mod` open/panel declarative tree with live data + background ticker + read-only pty snapshots + backend-served panel.html escape hatch + static universal verdict in picker/`--list-mods`/install review/`--check`/`mods[]` (no mod code runs, capped Compatible, reasons named) (#617/#620/#626/#673/#686/#770/#772); internal web dashboard (ours, #782): daemon brain + browser face on 127.0.0.1:47890 + token, publish-card/report/html, declared approve/choose; space pages (ours, #784): local space working-dir `pages/` at `/localhost/<slug>/`; agent detail (ours, #786): Needs-you/Now rows link to `/localhost/agent/<slug>/`; per-space config (ours, #787 slice 1): `<space>/.herdr/config.json` safe keys (`color`, `web.pages`, `web.pages_dir`, `stack_default`, pinned installed mods) over `settings.json`, web Config Space tab editor, pinned-mods TUI dock apply a named remainder (stored + validated only) — [Web dashboard](#web-dashboard-refs-782) — [Headless protocol](#headless-protocol-refs-617) |
+| Headless protocol | no equivalent in in-repo upstream docs (GUI UNVERIFIED) | `--headless` protocol v1 for frontends: 0600 Unix socket, JSON-lines `hello`/`snapshot` + `focus`/`ask`/`send`/`handover`/`space`/`open-terminal` commands + universal mods `mods[]`/`mod` open/panel declarative tree with live data + background ticker + read-only pty snapshots + backend-served panel.html escape hatch + static universal verdict in picker/`--list-mods`/install review/`--check`/`mods[]` (no mod code runs, capped Compatible, reasons named) (#617/#620/#626/#673/#686/#770/#772); internal web dashboard (ours, #782): daemon brain + browser face on 127.0.0.1:47890 + token, publish-card/report/html, declared approve/choose; space pages (ours, #784): local space working-dir `pages/` at `/localhost/<slug>/`; agent detail (ours, #786): Needs-you/Now rows link to `/localhost/agent/<slug>/`; per-space config (ours, #787 slice 1): `<space>/.herdr/config.json` safe keys (`color`, `web.pages`, `web.pages_dir`, `stack_default`, pinned installed mods) over `settings.json`, web Config Space tab editor, pinned-mods TUI dock apply a named remainder (stored + validated only); agent available + ask (ours, #789): CLI register/heartbeat presence for non-pane agents + ask the space master agent from its page — [Web dashboard](#web-dashboard-refs-782) — [Headless protocol](#headless-protocol-refs-617) |
 | Gallery mods | herdr-app mods are the compat target; `convert-mod` audits porting | 39 bundled mods (38 runnable + converter fixture), each snapshotted in CI and labelled in `mods/README.md` for herdr-app support (yes = code-compatible, GUI unverified; no = rtui-only) — [Mods](#mods), [convert-mod](#convert-mod-auditing-a-herdr-app-mod) |
 
 ## Install
@@ -2420,18 +2420,23 @@ with the restart route, never silently served.
   Host/Origin are checked (DNS-rebinding defence). No-token
   page says to open/copy the link from the TUI menu.
 - Sections, fixed order, stable rows: **Needs you**
-  (blocked panes + needs-you cards), **Now** (working
-  agents, reach, handover), **Spaces + machines**,
+  (blocked panes + needs-you cards + needs-you
+  registered agents), **Now** (working agents,
+  registered non-pane agents with last-seen/stale,
+  reach, handover), **Spaces + machines** (local space
+  rows link to their `/localhost/<slug>/` front door),
   **Reports**, **System** (hc live, daemon/web, broken
   mods, registered frontends). Live over WebSocket from
   the same headless snapshot — no second brain, the web
   never talks to hc directly. Source + stale are labelled.
-- V1 interaction: read + focus + ack + declared
-  approve/decline/choose only. No free-text send, no
-  terminal-in-browser, no generic exec; the one form is
-  the Config Space tab below (safe keys only).
-  A generic blocked pane (no card) gets focus/ack only;
-  no keys are ever guessed into a terminal.
+- Interaction: read + focus + ack + declared
+  approve/decline/choose, plus ask-the-space-agent
+  from its own page (below). The one form is the
+  Config Space tab below (safe keys only); no
+  free-text send to an arbitrary pane, no
+  terminal-in-browser, no generic exec. A generic
+  blocked pane (no card) gets focus/ack only; no keys
+  are ever guessed into a terminal.
 
 Publish (agent/tool, same shape later for mods):
 
@@ -2443,6 +2448,10 @@ herdr-rtui publish-report report.md --id weekly --title Weekly --pane t3
 herdr-rtui publish-html page.html --id status --title Status
 herdr-rtui wait-action deploy --timeout 300   # then acks
 herdr-rtui ack-action deploy                  # manual ack
+herdr-rtui agent-register --id sidechat-r --name Mael \
+  --topic "web dashboard review" --status working --space alpha
+herdr-rtui agent-heartbeat --id sidechat-r --status needs-you
+herdr-rtui agent-answer q-3-abc123 --text "test X failed, log line 42"
 herdr-rtui web-info                           # URL + link
 herdr-rtui web-rotate
 herdr-rtui daemon-stop
@@ -2507,7 +2516,10 @@ nothing here can run code:
 `color` (`#rrggbb`) wins over settings `space_colors`
 in the dashboard and TUI sidebar (global
 `space_color: false` still hides all identity colours).
-`web.pages: false` stops serving that space's pages;
+`web.pages: false` stops serving that space's pages —
+static content off, but the generated agent front door
+and ask remain at `/localhost/<slug>/` (use global
+`web: false` to turn web off);
 `web.pages_dir` renames the folder and must stay inside
 the space (absolute/`..`/symlink escape and `.herdr`
 itself are refused). `stack_default` applies to a new
@@ -2555,12 +2567,63 @@ state `pending -> delivered -> acked/done`, or
 never fake success. One click wins; a second sees
 already-answered.
 
+Agent available + ask (refs #789): a non-pane agent
+(a sidechat or tool agent with no terminal) registers
+its presence with `agent-register --id <stable-id>
+--name <name> --topic <topic> --status
+working|needs-you|done [--space <slug>] [--ttl <s>]`
+(default TTL 900s) and heartbeats with
+`agent-heartbeat --id <id> [--status <s>] [--topic
+<t>]` (unknown id is a named error: register first).
+The brain stamps last-seen; past TTL the dashboard
+Now/Needs-you row and the agent detail page show
+**stale · last seen Xm** — status is never rewritten
+to a guessed done. Cards/reports/pages attach to a
+registered agent with `"agent": "<id>"` (and/or
+`"space": "<slug>"`) in the card JSON, or
+`--agent <id> --space <slug>` on publish-report/html.
+
+The space page is the front door: entering
+`/localhost/<space>/` shows whether the space agent
+is available and lets you ask it a question there.
+Space `pages/` HTML gets the brain-served widget
+injected (`<script src="/agent.js" defer></script>`);
+a local space without `pages/index.html` gets a
+generated front-door page at the root. Custom pages
+can drop in the same script tag (add
+`data-space="<slug>"` when the URL is not
+`/localhost/<slug>/`) or call the API directly:
+`GET /api/space/<slug>/thread` (availability,
+registered agents for the space, Q&A thread,
+declared-action cards) and `POST
+/api/space/<slug>/ask` with `{"text": "..."}` — both
+token-required, same origin. Handling is the space
+master agent (first pane in the space with a known
+agent kind) through the existing headless ask
+routing, framed `[ask · web · <space> · human]` with
+the answer route; the agent replies with
+`herdr-rtui agent-answer <question-id> --text
+"<answer>"` and the same answer lands in the page
+Q&A thread and a dashboard card. One answer wins;
+unknown/expired/already-answered are named errors.
+No agent yet, a busy (working/blocked) master, or hc
+disconnected queues the question with the honest
+reason and a named 10-minute expiry on the page —
+never fake delivered; it delivers when the agent
+frees, or expires named. Declared approve/decline/
+choose cards attached to the space render in the
+widget with the same wait/ack, one-click-wins rules.
+Sandboxed published HTML stays read-only: no widget
+is injected there and it has no token access.
+
 Headless verbs (same owner-only socket): `daemon-info`,
 `register-frontend`, `publish-card`, `publish-report`,
-`publish-html`, `wait-action`, `ack-action`, `web-rotate`,
-`daemon-stop`. Snapshot gains `web`, `cards`, `reports`,
-`html_pages`, `static_pages`, `agents`, `space_configs`,
-`frontends`, `core_acks`.
+`publish-html`, `wait-action`, `ack-action`,
+`agent-register`, `agent-heartbeat`, `agent-answer`,
+`web-rotate`, `daemon-stop`. Snapshot gains `web`,
+`cards`, `reports`, `html_pages`, `static_pages`,
+`agents`, `questions`, `space_configs`, `frontends`,
+`core_acks`; local space rows gain `slug` + `href`.
 
 UNVERIFIED: Windows/macOS/Android/GUI/LAN/phone for the
 web dashboard; Windows daemon transport is named
