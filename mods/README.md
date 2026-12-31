@@ -2,7 +2,7 @@
 
 Small, runnable mods showing one idea each, plus six layout
 presets (`layout-*`, paired with `layouts/<name>.json`).
-39 mods in all (38 runnable + the `example-convert` fixture).
+40 mods in all (39 runnable + the `example-convert` fixture).
 
 The **herdr-app** column says whether the mod, as written,
 also installs in herdr-app (copy the directory to
@@ -66,6 +66,7 @@ Edit a mod file while herdr-rtui runs and it hot-reloads.
 | [example-toggle](example-toggle/mod.js) | On/off switch from a `Button`: boolean state, label + color follow it | yes\* | `--mod mods/example-toggle/mod.js` |
 | [example-badge](example-badge/mod.js) | Status-bar badge: `setBadge(text)` cycles ○ -> ● -> ! -> cleared via click or `prefix+.` hotkey; clicking the badge focuses the mod, hover names mod + badge + hotkey (refs #355) | no (rtui-only) | `--mod mods/example-badge/mod.js` |
 | [example-panel](example-panel/mod.js) | Declarative panel: one render tree as TUI cells + VS Code webview rows/buttons/inputs/images/groups via headless panel host; counter + name input + live badge (refs #673) | no (rtui-only) | `--mod mods/example-panel/mod.js` |
+| [example-plan](example-plan/mod.js) | Plan page publisher: `webPublish` fixture items to the web `/plan` columns (Needs you/Doing/Next), refresh declared action round-trips via `webWaitAction`/`webAckAction`, needs-you badge (refs #794) | no (rtui-only) | `--mod mods/example-plan/mod.js` |
 | [example-progress](example-progress/mod.js) | Timer-driven progress bar: `setInterval` + `cx.notify()`, Pause/Reset buttons | yes\* | `--mod mods/example-progress/mod.js` |
 | [example-async](example-async/mod.js) | Async basics: clock + counter, timers survive refresh | no (rtui-only) | `--mod mods/example-async/mod.js` |
 | [example-imports](example-imports/mod.js) | ES imports + relative `./helper.js`, hot reload of helpers | no (rtui-only) | `--mod mods/example-imports/mod.js` |
