@@ -3,17 +3,17 @@
  "corpus": "mods/*/mod.js|main.js shipped corpus",
  "counts": {
   "rtui": {
-   "Compatible": 29,
+   "Compatible": 30,
    "Full": 6,
    "Partial": 3
   },
   "universal": {
    "Compatible": 12,
-   "Partial": 26
+   "Partial": 27
   },
   "webview": {
    "Compatible": 12,
-   "Partial": 26
+   "Partial": 27
   }
  },
  "mods": {
@@ -682,6 +682,43 @@
     "group",
     "image",
     "input",
+    "text"
+   ]
+  },
+  "example-plan": {
+   "api_classes": {
+    "live": "rtui-only",
+    "setBadge": "approximated",
+    "webAckAction": "rtui-only",
+    "webPublish": "rtui-only",
+    "webWaitAction": "rtui-only"
+   },
+   "apis": [
+    "live",
+    "setBadge",
+    "webAckAction",
+    "webPublish",
+    "webWaitAction"
+   ],
+   "entry": "mod.js",
+   "error": null,
+   "ignored_effects": [],
+   "node_kinds_static": [
+    "button",
+    "paragraph",
+    "text",
+    "v_flex"
+   ],
+   "source_sha256": "8d7d8787bf50bdf09898520ed92ca3e7b0bbde3c7086663c8b5257e2f360b541",
+   "truncated": false,
+   "unsupported_nodes": [],
+   "verdict": {
+    "rtui": "Compatible",
+    "universal": "Partial",
+    "webview": "Partial"
+   },
+   "wire_rows": [
+    "button",
     "text"
    ]
   },
