@@ -148,7 +148,7 @@
     },
     {
       "carried": [
-        "flow_nodes id/label/summary/status/decision/monitor/selected/action (sanitized, dispatchable ids only)",
+        "flow_nodes id/label/summary/status/decision/monitor/selected/current/action (sanitized, dispatchable ids only)",
         "flow_edges from/to/label/status (sanitized)",
         "text summary counts"
       ],

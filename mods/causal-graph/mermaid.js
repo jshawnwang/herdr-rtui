@@ -54,7 +54,9 @@ export function mermaidExport(g) {
     return name;
   };
   let edges = Array.isArray(g.edges) ? g.edges.filter((e) => e && e.from && e.to) : [];
-  const fallback = !edges.length;
+  // Empty-nodes manifest (refs #773): no chain to fall
+  // back to; export says so instead of claiming one.
+  const fallback = !edges.length && nodes.length > 0;
   if (fallback) {
     const refs = (g.steps || []).map((s) => s.ref).filter(Boolean);
     edges = refs.slice(1).map((to, i) => ({ from: refs[i], to, label: "then" }));
@@ -72,7 +74,9 @@ export function mermaidExport(g) {
     "  %% causal-graph/v1 export: " + title,
     fallback
       ? "  %% edges: step-chain fallback (no edges in source)"
-      : "  %% edges: from source",
+      : nodes.length
+        ? "  %% edges: from source"
+        : "  %% no nodes in source (empty flow manifest)",
   ];
   for (const c of MERMAID_CLASSES)
     lines.push("  classDef " + c + " " + CLASS_STYLE[c]);

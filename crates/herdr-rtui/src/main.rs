@@ -190,6 +190,10 @@ mod tab_share;
 mod sidebar;
 mod space;
 mod status;
+// Static universal verdict engine + generated registry
+// tables (refs #772).
+mod verdict;
+mod verdict_tables;
 mod xwindow;
 
 use crossterm::event::{

@@ -2,7 +2,11 @@
 
 所有 WebView surface 共用一個 declarative renderer，外加
 opt-in 的 `panel.html` escape hatch。Vocabulary：slice 2
-（15 種 UiNode kinds → 9 種 wire rows）；verdict：slice 3 trace。
+（15 種 UiNode kinds → 9 種 wire rows）；verdict：slice 3 trace +
+static verdict 顯示於 picker/`--list-mods`/install
+review/`--check`/headless `mods[]`/VS Code tree
+（refs #772：只 scan source、不執行 mod code、
+labelled static、上限 Compatible、reasons 具名）。
 
 ## Shared renderer
 

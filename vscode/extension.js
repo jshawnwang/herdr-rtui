@@ -115,6 +115,18 @@ function buildModRows(snapshot) {
   return mods;
 }
 
+/**
+ * Static universal verdict label for a mod row
+ * (refs #772): `uni:Compatible` / `uni:Partial` /
+ * `uni:—` (no verdict, broken manifest/missing entry).
+ * Null when the backend sent no verdict field (older
+ * backend), so the row stays honest. Pure; exported.
+ */
+function modVerdictLabel(mod) {
+  if (!mod || !mod.verdict) return null;
+  return 'uni:' + (mod.verdict.universal || '—');
+}
+
 /** Badge/state description for a mod row. Pure; exported. */
 function modDescription(mod) {
   const parts = [];
@@ -126,6 +138,10 @@ function modDescription(mod) {
     parts.push(mod.trust);
   }
   if (mod.dir) parts.push(mod.dir);
+  // Static verdict after trust/dir (refs #772): trust
+  // gates execution and stays first for project mods.
+  const verdict = modVerdictLabel(mod);
+  if (verdict) parts.push(verdict);
   if (mod.error) parts.push(mod.error);
   return parts.join(' · ');
 }
@@ -875,6 +891,12 @@ class ModsTreeProvider {
       item.tooltip = [mod.name, mod.source,
         mod.trust ? 'trust: ' + mod.trust : null,
         mod.dir,
+        mod.verdict
+          ? 'verdict (static): rtui=' + (mod.verdict.rtui || 'none')
+            + ' webview=' + (mod.verdict.webview || 'none')
+            + ' universal=' + (mod.verdict.universal || 'none')
+          : null,
+        ...((mod.verdict && mod.verdict.reasons) || []),
         (mod.commands || []).join(', ') || 'no commands',
         mod.error].filter(Boolean).join('\n');
       item.contextValue = 'herdrMod';
@@ -1383,6 +1405,7 @@ module.exports = {
   buildTree,
   buildModRows,
   modDescription,
+  modVerdictLabel,
   modRef,
   escapeHtml,
   buildPanelHtml,

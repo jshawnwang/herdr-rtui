@@ -128,6 +128,12 @@ pub struct ModEntry {
     /// Entry file for the panel host (refs #673 B1);
     /// internal, never on the wire.
     pub path: Option<PathBuf>,
+    /// Static universal verdict (refs #772): computed
+    /// by scanning source at catalog build, no mod code
+    /// runs. Project mods verdict from the same static
+    /// read before trust; `trust` still gates execution
+    /// and is shown first by frontends.
+    pub verdict: crate::verdict::StaticVerdict,
 }
 
 impl ModEntry {
@@ -152,6 +158,7 @@ impl ModEntry {
             "error": self.error,
             "trust": self.trust,
             "dir": self.dir,
+            "verdict": self.verdict.to_value(),
         })
     }
 }
@@ -211,6 +218,7 @@ pub fn mod_catalog(cfg: &crate::config::Config) -> Vec<ModEntry> {
             trust: None,
             dir: None,
             path: m.main.clone(),
+            verdict: crate::verdict::static_verdict_for_dir(&m.dir),
             error,
         });
     }
@@ -238,6 +246,14 @@ pub fn mod_catalog(cfg: &crate::config::Config) -> Vec<ModEntry> {
             },
             trust: None,
             dir: None,
+            verdict: match &p.path {
+                Some(path) => {
+                    crate::verdict::static_verdict_for_entry(path)
+                }
+                None => crate::verdict::StaticVerdict::none(
+                    "no verdict: pinned mod not installed".into(),
+                ),
+            },
             path: p.path.clone(),
             error: missing.then(|| {
                 "pinned mod not installed where headless can see".into()
@@ -264,6 +280,14 @@ pub fn mod_catalog(cfg: &crate::config::Config) -> Vec<ModEntry> {
             },
             trust: None,
             dir: None,
+            verdict: match &d.path {
+                Some(path) => {
+                    crate::verdict::static_verdict_for_entry(path)
+                }
+                None => crate::verdict::StaticVerdict::none(
+                    "no verdict: dir mod not installed".into(),
+                ),
+            },
             path: d.path.clone(),
             error: missing.then(|| {
                 "dir mod not installed where headless can see".into()
@@ -323,6 +347,9 @@ pub fn project_entries(
                     trust: Some("untrusted".into()),
                     dir: Some(dir_label.clone()),
                     path: None,
+                    verdict: crate::verdict::StaticVerdict::none(
+                        "no verdict: project mod discovery refused".into(),
+                    ),
                 });
             }
             continue;
@@ -383,6 +410,10 @@ pub fn project_entries(
                 // Withheld until trusted: no code path
                 // reaches a host before the trust gate.
                 path: openable.then(|| m.entry.clone()).flatten(),
+                // Static read only (refs #772): the
+                // verdict scans source as data before
+                // trust; trust above still gates runs.
+                verdict: crate::verdict::static_verdict_for_dir(&m.dir),
             });
         }
     }
@@ -529,15 +560,32 @@ fn read_decl_file(
     }
 }
 
+/// One resolved panel.html declaration (refs #770):
+/// the relative html path plus whether a declarative
+/// fallback rides beside it. The static verdict engine
+/// (refs #772) reuses this exact resolution — one parser,
+/// never a second declaration reader.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PanelDecl {
+    pub rel: String,
+    pub has_fallback: bool,
+}
+
+impl PanelDecl {
+    pub fn label(&self) -> String {
+        panel_html_label(self.has_fallback)
+    }
+}
+
 /// Validate a universal declaration object (sidecar or
 /// mod.json `universal`), mirroring
 /// scripts/mod-compat.py manifest_errors. Returns
-/// Ok(Some((html_path, label))) / Ok(None) = declared
-/// no panel / Err(named refusal).
+/// Ok(Some(decl)) / Ok(None) = declared no panel /
+/// Err(named refusal).
 fn universal_panel_decl(
     obj: &Value,
     source: &str,
-) -> Result<Option<(String, String)>, String> {
+) -> Result<Option<PanelDecl>, String> {
     let bad = |why: &str| -> String {
         format!(
             "panel.html refused: invalid declaration ({source}: {why})"
@@ -637,10 +685,10 @@ fn universal_panel_decl(
     if !renderers.contains(&"panel-html") {
         return Err(bad("panel declared but panel-html not in renderers"));
     }
-    Ok(Some((
-        html.to_string(),
-        panel_html_label(has_fallback),
-    )))
+    Ok(Some(PanelDecl {
+        rel: html.to_string(),
+        has_fallback,
+    }))
 }
 
 fn panel_html_label(has_fallback: bool) -> String {
@@ -687,9 +735,10 @@ pub fn panel_html_for(
         Ok(d) => d,
         Err(refusal) => return (None, Some(refusal)),
     };
-    let Some((rel, label)) = decl else {
+    let Some(decl) = decl else {
         return (None, None);
     };
+    let (rel, label) = (decl.rel.clone(), decl.label());
     match read_panel_html(mod_dir, &rel) {
         Ok(html) => {
             use sha2::Digest as _;
@@ -703,9 +752,9 @@ pub fn panel_html_for(
     }
 }
 
-fn panel_html_decl(
+pub(crate) fn panel_html_decl(
     mod_dir: &std::path::Path,
-) -> Result<Option<(String, String)>, String> {
+) -> Result<Option<PanelDecl>, String> {
     // 1. Sidecar wins.
     if let Some(text) =
         read_decl_file(&mod_dir.join("herdr.universal.json"), "herdr.universal.json")?
@@ -737,7 +786,10 @@ fn panel_html_decl(
             if panel_html_path_ok(p) {
                 // Legacy form rides beside the declarative
                 // render() tree, which is the fallback.
-                Ok(Some((p.clone(), panel_html_label(true))))
+                Ok(Some(PanelDecl {
+                    rel: p.clone(),
+                    has_fallback: true,
+                }))
             } else {
                 Err(
                     "panel.html refused: invalid declaration (mod.json panel must be a relative .html path inside the mod dir)"
@@ -1673,6 +1725,7 @@ pub fn panel_rows(
                         "decision": n.decision,
                         "monitor": n.monitor,
                         "selected": n.selected,
+                        "current": n.current,
                         "action": n.action.as_deref()
                             .filter(|a| panel_id_ok(a)),
                     })).collect();
@@ -5818,6 +5871,9 @@ mod tests {
                 trust: None,
                 dir: None,
                 path: None,
+                verdict: crate::verdict::StaticVerdict::none(
+                    "no verdict: test fixture".into(),
+                ),
             },
             ModEntry {
                 name: "broken".into(),
@@ -5832,6 +5888,9 @@ mod tests {
                 trust: None,
                 dir: None,
                 path: None,
+                verdict: crate::verdict::StaticVerdict::none(
+                    "no verdict: test fixture".into(),
+                ),
             },
         ]
     }
@@ -5870,6 +5929,9 @@ mod tests {
             trust: None,
             dir: None,
             path: Some(dir.join("mod.js")),
+            verdict: crate::verdict::StaticVerdict::none(
+                "no verdict: test fixture".into(),
+            ),
         };
         (dir, entry)
     }
@@ -6249,6 +6311,17 @@ mod tests {
         assert!(e.error.as_deref().unwrap()
             .contains("trust it in the TUI"));
         assert!(!proj.join("marker").exists());
+        // Static verdict (refs #772) from the pre-trust
+        // source read: present on the wire, trust still
+        // gates commands/path above.
+        assert_eq!(
+            e.verdict.universal,
+            Some(crate::verdict::Level::Compatible)
+        );
+        let wire = e.to_value();
+        assert_eq!(wire["verdict"]["scope"], "static");
+        assert_eq!(wire["verdict"]["universal"], "Compatible");
+        assert_eq!(wire["trust"], "untrusted");
         // Trust the exact hash discovery computed.
         let found = cfg.project_mods_for(&cwds[0]);
         let hash = found.mods[0].hash.clone().unwrap();
@@ -6303,6 +6376,9 @@ mod tests {
             trust: None,
             dir: None,
             path: None,
+            verdict: crate::verdict::StaticVerdict::none(
+                "no verdict: test fixture".into(),
+            ),
         };
         let host = PanelHost::new();
         assert_eq!(
@@ -6601,6 +6677,9 @@ export default class M extends View {
             trust: None,
             dir: None,
             path: Some(entry_path),
+            verdict: crate::verdict::StaticVerdict::none(
+                "no verdict: test fixture".into(),
+            ),
         }];
         let panel = PanelHost::new();
         let snap = manual_snap();
@@ -6696,6 +6775,9 @@ export default function render() {
             trust: None,
             dir: None,
             path: Some(entry_path),
+            verdict: crate::verdict::StaticVerdict::none(
+                "no verdict: test fixture".into(),
+            ),
         }];
         let panel = PanelHost::new();
         let snap = manual_snap();
@@ -6833,6 +6915,9 @@ export default function render() {
             trust: None,
             dir: None,
             path: Some(entry_path),
+            verdict: crate::verdict::StaticVerdict::none(
+                "no verdict: test fixture".into(),
+            ),
         };
         let panel = PanelHost::new();
         let (ev_tx, ev_rx) =
@@ -6954,6 +7039,9 @@ export default function render() {
             trust: None,
             dir: None,
             path: Some(entry_path),
+            verdict: crate::verdict::StaticVerdict::none(
+                "no verdict: test fixture".into(),
+            ),
         };
         let panel = PanelHost::new();
         let (ev_tx, ev_rx) =

@@ -645,6 +645,8 @@ UNVERIFIED：upstream mod.json parser strictness、真實 browser / VS Code GUI 
 
 `scripts/mod-compat.py trace --bin <herdr-rtui>` 以 isolated headless instance（無 live hc、live:false）逐一 panel-open shipped corpus，記錄 wire rows、unsupported nodes、ignored_effects 與 error；static scan 記錄 herdr.* API 與 builder node kinds。Verdict 由 trace + registry + vocabulary 以明示規則計算（Full > Compatible > Partial > Unsupported；approximated/untested 上限 Compatible；unknown/unsupported API、rtui-only API 在非 rtui surface、unsupported node 上限 Partial；panel error 在 webview/universal 為 Unsupported、rtui 為 Partial）。範圍僅 panel-open render：button/input gesture 路徑未 exercised，gesture-bound effects 只記錄不觸發。`compat/trace-baseline.json` 為 committed baseline；corpus source、verdict 或 dynamic trace 漂移 gate 失敗。
 
+Static verdict（refs #772）：binary 內建同一套 static scan + 規則（registry/vocabulary 由本 script generate 成 Rust tables，drift gate 失敗），不執行 mod code，labelled static、上限 Compatible、永遠不是 Full，reasons 逐項命名；panel.html 無 declarative fallback 時 webview/universal 上限 Partial（webview-only）；manifest 壞掉或 entry 缺失 = 無 verdict + error 命名。顯示位置：TUI picker 的 `uni:Compatible`/`uni:Partial`/`uni:—`、`--list-mods`、`--install-mod` review（validation 執行 candidate 之前）、`--check`（resolved mod + reasons）、headless `mods[]` 的 `verdict {rtui,webview,universal,scope:"static",reasons}`、VS Code Mods tree description/tooltip。Project mod 在 trust 之前也以 static read 計算，trust 仍排前面且 gate 執行。Corpus gate：shipped mods 的 static verdict 對照本 baseline，差異只准 named dynamic reasons（trace Full vs static cap、panel error、no wire rows、unsupported wire nodes）。
+
 | mod | rtui | webview | universal | wire rows | unsupported | error |
 |---|---|---|---|---|---|---|
 | braille-clock | Full | Compatible | Compatible | group, text |  |  |

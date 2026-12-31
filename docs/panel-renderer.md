@@ -2,7 +2,11 @@
 
 One declarative renderer for every WebView surface, plus the
 opt-in `panel.html` escape hatch. Vocabulary: slice 2
-(15 UiNode kinds → 9 wire rows); verdict: slice 3 trace.
+(15 UiNode kinds → 9 wire rows); verdict: slice 3 trace +
+static verdict shown in picker/`--list-mods`/install
+review/`--check`/headless `mods[]`/VS Code tree
+(refs #772: source scan only, no mod code runs,
+labelled static, capped Compatible, reasons named).
 
 ## Shared renderer
 
