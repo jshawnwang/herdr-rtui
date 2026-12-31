@@ -3440,6 +3440,8 @@ function renderConfig() {{
     pinnedWrap.appendChild(label);
     pinnedBoxes.push(input);
   }}
+  pinnedWrap.appendChild(el('span','dim',
+    ' (stored + validated; TUI dock apply later)'));
   box.appendChild(configRow(entry, 'pinned_mods', 'pinned_mods',
     pinnedWrap,
     () => pinnedBoxes.filter(b => b.checked).map(b => b.value)));
