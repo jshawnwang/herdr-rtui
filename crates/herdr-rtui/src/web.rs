@@ -166,7 +166,7 @@ struct Inner {
     /// Cached space-pages listing (refs #784): key =
     /// space id/machine/dir list, refreshed at most
     /// every 5 s so snapshot enrichment stays cheap.
-    /// Direct /localhost/<slug>/ serving is uncached.
+    /// Direct `/localhost/<slug>/` serving is uncached.
     static_pages_cache: Option<(String, std::time::Instant, Vec<Value>)>,
     cards: Vec<Card>,
     reports: Vec<Report>,
