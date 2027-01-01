@@ -5409,7 +5409,7 @@ mod tests {
             json!(["snapshot", "events", "notify", "focus",
                    "ask", "send", "handover", "space",
                    "open-terminal", "mods", "panel", "web",
-                   "daemon-info", "cards"])
+                   "daemon-info", "cards", "desktop"])
         );
         assert_eq!(fe.name, "vscode");
         assert!(self_ev.is_empty() && bcast.is_empty());
