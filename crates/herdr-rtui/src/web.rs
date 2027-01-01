@@ -261,6 +261,9 @@ struct Inner {
     reports: Vec<Report>,
     html_pages: Vec<HtmlPage>,
     next_seq: u64,
+    /// Web desktop card Stop (refs #820 follow-up):
+    /// human stopped desktop face from dashboard.
+    desktop_stopped: bool,
 }
 
 #[derive(Clone)]
@@ -757,6 +760,7 @@ impl Brain {
                 reports: Vec::new(),
                 html_pages: Vec::new(),
                 next_seq: 0,
+                desktop_stopped: false,
             }),
             changed: Condvar::new(),
         }))
@@ -3219,6 +3223,19 @@ fn enrich_locked(inner: &mut Inner) -> Value {
         out = json!({"type": "snapshot", "live": false});
     }
     out["web"] = web_value_locked(inner, false);
+    // Desktop card (live): phase from daemon truth —
+    // stopped by human, else hc live = COMMAND, else
+    // BLOCKED. Observe only here; no helper process.
+    out["desktop"] = json!({
+        "phase": if inner.desktop_stopped { "STOPPED" }
+            else if out.get("live").and_then(Value::as_bool).unwrap_or(false) { "COMMAND" }
+            else { "BLOCKED" },
+        "stopped": inner.desktop_stopped,
+        "observe": {
+            "live": out.get("live").cloned().unwrap_or(json!(false)),
+            "panes": out.get("panes").and_then(Value::as_array).map(|a| a.len()).unwrap_or(0),
+        },
+    });
     let now = now_unix_secs();
     let mut cards: Vec<&Card> = inner.cards.iter().collect();
     cards.sort_by_key(|c| c.seq);
@@ -3638,6 +3655,12 @@ fn handle_connection(brain: &Brain, mut stream: TcpStream, port: u16) {
                     Some(pane) => brain.request_focus(pane, &actor),
                     None => Err("focus: pane required".into()),
                 },
+                Some("desktop-stop") => {
+                    let mut inner = brain.inner.lock().unwrap();
+                    inner.desktop_stopped = true;
+                    inner.serial += 1;
+                    Ok(json!({"ok": true, "desktop": {"phase": "STOPPED", "stopped": true}}))
+                }
                 Some("ack") => match body.get("pane").and_then(Value::as_str) {
                     Some(pane) => brain.ack_pane(pane, &actor),
                     None => Err("ack: pane required".into()),
@@ -5333,6 +5356,12 @@ function render() {{
   if (snap.handover) {{ any = true; const r = row('working');
     r.appendChild(el('span','grow','handover: ' + snap.handover.pane +
       ' held by ' + snap.handover.owner)); box.appendChild(r); }}
+  if (snap.desktop) {{ any = true; const r = row('working');
+    r.appendChild(el('span','grow','desktop · ' + snap.desktop.phase +
+      ' · panes ' + ((snap.desktop.observe||{{}}).panes ?? 0)));
+    if (!snap.desktop.stopped)
+      r.appendChild(actionButton('Stop', {{action:'desktop-stop'}}));
+    box.appendChild(r); }}
   for (const c of cards.filter(c => c.status === 'working')) {{
     any = true; box.appendChild(cardRow(c));
   }}
