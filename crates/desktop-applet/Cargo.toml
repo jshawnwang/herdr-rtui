@@ -1,0 +1,19 @@
+[package]
+name = "desktop-applet"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Standalone Iced desktop applet (refs #809): separate dynamic binary, tiny-skia only, face for the desktop helper."
+
+# Separate workspace on purpose: graphics/dlopen/font/IME stay
+# out of the musl rtui binary. Built dynamic (glibc) in an
+# AlmaLinux 8 CI container; see .github/workflows/desktop-applet.yml.
+[workspace]
+
+[dependencies]
+desktop-applet-core = { path = "../desktop-applet-core" }
+iced = { version = "0.14", default-features = false, features = ["tiny-skia", "x11", "advanced-shaping", "thread-pool", "smol"] }
+serde_json = "1"
+
+[profile.release]
+strip = true
