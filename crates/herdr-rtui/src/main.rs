@@ -238,8 +238,10 @@ fn main() {
             std::process::exit(2);
         }
     };
-    let result = if args.desktop && !args.headless {
-        Err("--desktop only applies with --headless".to_string())
+    let result = if args.desktop != crate::desktop::DesktopMode::Auto
+        && !args.headless
+    {
+        Err("--desktop/--no-desktop only apply with --headless".to_string())
     } else if args.headless_socket.is_some() && !args.headless {
         Err("--headless-socket only applies with --headless".to_string())
     } else if args.headless

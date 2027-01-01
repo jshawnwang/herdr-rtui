@@ -108,11 +108,11 @@ pub struct HeadlessOpts {
     /// a newer build names a stale daemon instead of
     /// silently using it.
     pub version: String,
-    /// `--desktop` (refs #811 slice 2): show the rtui
-    /// phase on the desktop HUD via the vendored
-    /// DeskDive crate. Needs the `desktop` Cargo
-    /// feature; named unavailable otherwise.
-    pub desktop: bool,
+    /// Desktop HUD mode (refs #811, auto-on default
+    /// refs #839): Auto tries the HUD in
+    /// desktop-feature builds, On is explicit
+    /// `--desktop`, Off is `--no-desktop`.
+    pub desktop: crate::desktop::DesktopMode,
 }
 
 /// One universal mod on the wire (refs #673 slice A).
@@ -5049,33 +5049,62 @@ mod unix {
             libc::signal(libc::SIGINT, on_signal as *const () as usize);
             libc::signal(libc::SIGTERM, on_signal as *const () as usize);
         }
-        // Desktop HUD face (refs #811): explicit
-        // --desktop on a build without the feature is a
-        // named hard error; with the feature but no
-        // reachable display, log named and keep serving.
+        // Desktop HUD face (refs #811, auto-on default
+        // refs #839): plain --headless tries the HUD in
+        // desktop-feature builds; --no-desktop opts out;
+        // explicit --desktop without the feature is a
+        // named hard error; auto without the feature is
+        // off + herdr.desktop.* named unavailable; with
+        // the feature but no reachable display, log
+        // named and keep serving.
         let hud: Option<crate::desktop::DesktopHud> =
-            if opts.desktop {
-                match crate::desktop::start() {
-                    Ok(hud) => {
-                        ratatui_shell::desktop::set_available(true, "");
-                        println!(
-                            "herdr-rtui headless: desktop HUD on (phase from daemon state)"
-                        );
-                        Some(hud)
-                    }
-                    Err(e) => {
-                        #[cfg(not(feature = "desktop"))]
-                        return Err(e);
-                        #[cfg(feature = "desktop")]
-                        {
-                            ratatui_shell::desktop::set_available(false, &e);
-                            eprintln!("herdr-rtui headless: {e}; serving without HUD");
+            match crate::desktop::decide(
+                opts.desktop,
+                cfg!(feature = "desktop"),
+            ) {
+                crate::desktop::DesktopDecision::HardError(e) => {
+                    let _ = std::fs::remove_file(&path);
+                    return Err(e);
+                }
+                crate::desktop::DesktopDecision::OffOptOut => {
+                    ratatui_shell::desktop::set_available(
+                        false,
+                        "desktop HUD off by --no-desktop",
+                    );
+                    eprintln!(
+                        "herdr-rtui headless: desktop HUD off (--no-desktop); serving without HUD"
+                    );
+                    None
+                }
+                crate::desktop::DesktopDecision::OffNoFeature(e) => {
+                    ratatui_shell::desktop::set_available(false, &e);
+                    eprintln!(
+                        "herdr-rtui headless: {e}; serving without HUD"
+                    );
+                    None
+                }
+                crate::desktop::DesktopDecision::TryHud => {
+                    match crate::desktop::start() {
+                        Ok(hud) => {
+                            ratatui_shell::desktop::set_available(
+                                true, "",
+                            );
+                            println!(
+                                "herdr-rtui headless: desktop HUD on (phase from daemon state)"
+                            );
+                            Some(hud)
+                        }
+                        Err(e) => {
+                            ratatui_shell::desktop::set_available(
+                                false, &e,
+                            );
+                            eprintln!(
+                                "herdr-rtui headless: {e}; serving without HUD"
+                            );
                             None
                         }
                     }
                 }
-            } else {
-                None
             };
         let shared: SharedState = Arc::new(Mutex::new(Shared {
             snapshot: snapshot_value(

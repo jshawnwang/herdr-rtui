@@ -1,5 +1,6 @@
 //! Desktop HUD face for the headless daemon (refs #811
-//! slice 2): behind the `desktop` Cargo feature, the daemon
+//! slice 2, auto-on default refs #839): behind the
+//! `desktop` Cargo feature, the daemon
 //! imports the vendored DeskDive crate
 //! (`crates/vendor/deskdive`) and shows the rtui phase on
 //! DeskDive's HUD pill + a phase label. Without the feature
@@ -62,6 +63,57 @@ pub fn phase_for(hc_live: bool, handover_held: bool) -> DesktopPhase {
     }
 }
 
+/// Whether the daemon tries the desktop HUD (refs #839):
+/// `Auto` is the default — plain `--headless` (and the
+/// TUI-spawned daemon) tries the HUD in desktop-feature
+/// builds; `--desktop` is explicit-on; `--no-desktop` is
+/// the opt-out. Last flag wins.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DesktopMode {
+    #[default]
+    Auto,
+    On,
+    Off,
+}
+
+/// What the daemon does at startup for a mode, given
+/// whether this build compiled the `desktop` feature.
+/// Pure, so every combination is testable without a
+/// display (refs #839).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DesktopDecision {
+    /// Try to start the HUD; no display = named log,
+    /// daemon keeps serving.
+    TryHud,
+    /// `--no-desktop`: off by user choice, named.
+    OffOptOut,
+    /// Auto on a no-feature build: off, and
+    /// `herdr.desktop.*` names this reason unavailable.
+    OffNoFeature(String),
+    /// Explicit `--desktop` on a no-feature build:
+    /// named hard error, never a silent no-op.
+    HardError(String),
+}
+
+pub const NO_FEATURE_REASON: &str = "desktop HUD unavailable: this build has no \
+     `desktop` feature (thin musl/Android build); use the \
+     glibc desktop build (dev x86_64 gnu, refs #839)";
+
+pub fn decide(mode: DesktopMode, feature_compiled: bool) -> DesktopDecision {
+    match (mode, feature_compiled) {
+        (DesktopMode::Off, _) => DesktopDecision::OffOptOut,
+        (DesktopMode::Auto, true) | (DesktopMode::On, true) => {
+            DesktopDecision::TryHud
+        }
+        (DesktopMode::Auto, false) => {
+            DesktopDecision::OffNoFeature(NO_FEATURE_REASON.into())
+        }
+        (DesktopMode::On, false) => {
+            DesktopDecision::HardError(NO_FEATURE_REASON.into())
+        }
+    }
+}
+
 /// Handle to the HUD thread. Cheap to clone; phase updates
 /// are fire-and-forget and deduplicated in the thread, so
 /// the daemon refresh loop can call `set_phase` every tick.
@@ -93,10 +145,7 @@ impl DesktopHud {
 /// must not die because a face is unavailable.
 #[cfg(not(feature = "desktop"))]
 pub fn start() -> Result<DesktopHud, String> {
-    Err("desktop HUD unavailable: this build has no \
-         `desktop` feature (thin musl build); use the \
-         glibc daemon build with --features desktop"
-        .into())
+    Err(NO_FEATURE_REASON.into())
 }
 
 #[cfg(feature = "desktop")]
@@ -182,6 +231,45 @@ mod tests {
         assert_eq!(phase_for(false, false), DesktopPhase::Blocked);
         assert_eq!(phase_for(true, true), DesktopPhase::Handover);
         assert_eq!(phase_for(false, true), DesktopPhase::Handover);
+    }
+
+    #[test]
+    fn decide_covers_auto_on_off_by_feature() {
+        // refs #839: HUD auto-on is the default in
+        // desktop-feature builds; explicit-on without
+        // the feature is a named hard error; auto
+        // without it is off + named unavailable;
+        // --no-desktop always wins.
+        assert_eq!(DesktopMode::default(), DesktopMode::Auto);
+        assert_eq!(
+            decide(DesktopMode::Auto, true),
+            DesktopDecision::TryHud
+        );
+        assert_eq!(
+            decide(DesktopMode::On, true),
+            DesktopDecision::TryHud
+        );
+        assert_eq!(
+            decide(DesktopMode::Off, true),
+            DesktopDecision::OffOptOut
+        );
+        assert_eq!(
+            decide(DesktopMode::Off, false),
+            DesktopDecision::OffOptOut
+        );
+        match decide(DesktopMode::Auto, false) {
+            DesktopDecision::OffNoFeature(reason) => {
+                assert!(reason.contains("no `desktop` feature"), "{reason}");
+                assert!(reason.contains("glibc desktop build"), "{reason}");
+            }
+            other => panic!("auto/no-feature: {other:?}"),
+        }
+        match decide(DesktopMode::On, false) {
+            DesktopDecision::HardError(reason) => {
+                assert!(reason.contains("desktop HUD unavailable"), "{reason}");
+            }
+            other => panic!("on/no-feature: {other:?}"),
+        }
     }
 
     #[test]
