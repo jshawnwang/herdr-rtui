@@ -5957,24 +5957,28 @@ mod tests {
                 || first == next_patch,
             "{before:?}"
         );
-        assert!(before[0].contains(crate::changelog::CURRENT_VERSION), "{before:?}");
-        assert!(
-            before[1].starts_with(&format!(
-                "current={} date=",
+        // Version switched ahead of release: current entry is
+        // Unreleased and the version has no changelog section yet.
+        let expected_current =
+            if crate::changelog::CHANGELOG_MD
+                .contains(&format!("## {}", crate::changelog::CURRENT_VERSION))
+            {
                 crate::changelog::CURRENT_VERSION
-            )),
+            } else {
+                "Unreleased"
+            };
+        assert!(before[0].contains(expected_current), "{before:?}");
+        assert!(
+            before[1].starts_with(&format!("current={expected_current} date=")),
             "{before:?}"
         );
         assert_eq!(before[3], format!("picked={first}"));
         // Named action dispatch (button click / mod hotkey path).
         assert!(w.click("pick_current"));
-        assert_eq!(
-            texts(&w)[3],
-            format!("picked={}", crate::changelog::CURRENT_VERSION)
-        );
+        assert_eq!(texts(&w)[3], format!("picked={expected_current}"));
         // Changelog survives a data refresh (set_data).
         assert!(w.set_data(HerdrData::default()));
-        assert!(texts(&w)[0].contains(crate::changelog::CURRENT_VERSION));
+        assert!(texts(&w)[0].contains(expected_current));
         std::fs::remove_dir_all(&dir).ok();
     }
 
