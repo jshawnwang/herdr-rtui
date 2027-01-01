@@ -215,6 +215,8 @@ mkdir -p herdr-rtui-dev &amp;&amp; tar xzf herdr-rtui-dev.tar.gz -C herdr-rtui-d
     <h3>修正</h3>
     <ul>
       <li>Guide/README 現在與真實 TUI 行為一致（refs #818）：<code>prefix+c</code> 是 new stacked pane，永遠不是 new tab；quit 用 <code>Ctrl+B q</code> 或 <code>≡</code> 選單，不是只在選單裡。僅文件，無行為變更。</li>
+      <li>Dev AlmaLinux leg 不再安裝 <code>coreutils</code>/<code>curl</code>（container 已含 coreutils-single + curl；coreutils 套件衝突並使首次 dev publish run 失敗）（refs #839）。</li>
+      <li>Windows dev leg：dir_mods <code>~</code> expand 測試改為預期 canonical identity（verbatim prefix）而非 lexical path；production matching 本來就兩邊 canonicalize（refs #839）。</li>
     </ul>
     <!-- END GENERATED whats-new -->
     <p class="muted">已發布條目在 <a href="https://github.com/jshawnwang/herdr-rtui/blob/main/CHANGELOG.md">CHANGELOG</a>（英文）；這份清單是下一個 release 從各 PR fragments 組裝的內容。</p>
