@@ -183,10 +183,10 @@ instructions for every feature: the
 [user guide's feature index](docs/user-guide.md#feature-index-by-issue)
 and [feature tour](docs/user-guide.md#feature-tour-step-by-step).
 
-**0.3.0 — desktop eyes and hands join (in development, not yet
+**0.3.0 — daemon brain, many faces (in development, not yet
 released; latest release is v0.2.15).** GUI is nice. But we're CLI
-people — so the terminal stays the first-class face, and the desktop
-comes to it: DeskDive is vendored as a crate
+people — the daemon is the brain, TUI / web / desktop are its faces,
+and the terminal stays the first-class face: DeskDive is vendored as a crate
 (`crates/vendor/deskdive/`, refs #811) and the headless daemon can
 show the rtui phase (COMMAND/HANDOVER/BLOCKED, from daemon state) on
 a desktop HUD with `--headless --desktop` (glibc daemon build;

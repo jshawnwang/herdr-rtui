@@ -161,9 +161,9 @@ socket 回應時，側邊欄資料是 demo 資料並會如此標示。每個功�
 逐步說明：[使用者指南的功能索引](docs/user-guide.md#feature-index-by-issue)
 與[功能導覽](docs/user-guide.md#feature-tour-step-by-step)。
 
-**0.3.0 — 桌面眼睛與雙手加入（開發中，尚未發布；最新正式版
-v0.2.15）。** GUI 很好，但我們是 CLI 派的 — 所以終端機仍是
-第一級介面，桌面來配合它：DeskDive 以 crate 形式 vendored
+**0.3.0 — daemon 是大腦，許多 face（開發中，尚未發布；最新正式版
+v0.2.15）。** GUI 很好，但我們是 CLI 派的 — daemon 是大腦，
+TUI / web / desktop 是它的 face，終端機仍是第一級 face：DeskDive 以 crate 形式 vendored
 （`crates/vendor/deskdive/`，refs #811），headless daemon 可用
 `--headless --desktop` 把 rtui 階段（COMMAND/HANDOVER/BLOCKED，
 來自 daemon 狀態）顯示在桌面 HUD 上（glibc daemon build；
