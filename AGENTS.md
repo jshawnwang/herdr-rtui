@@ -359,10 +359,14 @@ cargo run -p herdr-rtui -- --skill   # agent skill text (skills/herdr-rtui/SKILL
 
 ## Releases (invariants; mechanics in docs/release-checklist.md)
 
-- **Dev (default):** Linux musl only (x86_64 + aarch64 for the try
-  page; no Android APK, refs #415), auto-built on every merge to
-  `main`, published to the rolling `dev` prerelease. Never "Latest",
-  never npm, never all platforms for dev.
+- **Dev (default):** x86_64 glibc desktop build (AlmaLinux 8
+  container, GLIBC ≤2.28, desktop feature built in, HUD auto-on
+  with `--no-desktop` opt-out; refs #839) is the default dev
+  download, + aarch64 musl for the try page + Windows; Android
+  stays musl-based, desktop feature off, no dev APK (refs #415).
+  Auto-built on every merge to `main`, published to the rolling
+  `dev` prerelease. Never "Latest", never npm, never all
+  platforms for dev. Formal release matrix unchanged.
 - **Full (human-ready only):** all platforms only when a human says
   ready — manual full test matrix, then manual full release + tag,
   after the gate passes (real-hc verification, full CI green,
