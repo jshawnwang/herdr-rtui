@@ -1566,6 +1566,20 @@ Socket adapter 本身只連到既有 socket，讀取 timeout 800 ms。
 另外，TUI 啟動時若沒有 socket 回應，會自動啟動 `hc`（除非停用；
 `--check`／`--snapshot`／`--demo` 永遠不啟動）——見上方安裝章節。
 
+架構，從你坐的位置（Rio）往下 — 每個 block 左上角是誰的、
+做什麼寫在下面；底部 block 分開，face 可替換：
+
+```text
+Rio · 你坐的位置 — 你的終端機，打字永不被偷
+├─ ours · TUI face — 下面是 Ratatui，Zellij style 只在這裡
+├─ ours · web face — dashboard、declarative cards
+└─ DeskDive vendored · desktop face — HUD 階段，僅觀察
+ours · daemon 大腦 — 一個大腦，每個 face 渲染它
+   （QuickJS mods 移入 core：roadmap，尚未出貨）
+├─ upstream · herdr-core (hc) — live terminals + agents
+└─ roadmap · Pi built-in — agent 在 daemon QuickJS 內，尚未出貨
+```
+
 ## Roadmap
 
 見 [docs/roadmap.zh-TW.md](docs/roadmap.zh-TW.md) — 已出貨的 0.3.0 base、

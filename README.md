@@ -1781,6 +1781,21 @@ The socket adapter itself only connects to an existing socket, with an
 socket answers (unless disabled; `--check` / `--snapshot` / `--demo`
 never launch) — see the install section above.
 
+Architecture, from where you sit (Rio) down — name at each
+block's top-left is whose it is, what it does below; bottom
+blocks split, faces are replaceable:
+
+```text
+Rio · where you sit — your terminal, typing never stolen
+├─ ours · TUI face — Ratatui below, Zellij style here only
+├─ ours · web face — dashboard, declarative cards
+└─ DeskDive vendored · desktop face — HUD phase, observe only
+ours · daemon brain — one brain, every face renders it
+   (QuickJS mods into the core: roadmap, not shipped)
+├─ upstream · herdr-core (hc) — live terminals + agents
+└─ roadmap · Pi built-in — agent in daemon QuickJS, not shipped
+```
+
 ## Roadmap
 
 See [docs/roadmap.md](docs/roadmap.md) — shipped 0.3.0 base,
