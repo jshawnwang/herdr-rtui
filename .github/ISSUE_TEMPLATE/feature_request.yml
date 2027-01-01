@@ -1,0 +1,58 @@
+name: Feature / architecture discuss
+description: Propose a feature, or open an architecture discussion before building.
+title: "feat: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Architecture is discussed before an issue becomes a build
+        task when the design is open (new surface, protocol,
+        ownership/boundary, breaking change). This form covers both:
+        a settled small feature, and a discussion that needs a
+        maintainer judgement first. Please keep private or
+        company-specific details out of this public issue.
+  - type: dropdown
+    id: kind
+    attributes:
+      label: Kind
+      options:
+        - Feature (design looks settled)
+        - Architecture discuss (decision needed before building)
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem / need
+      description: What are you trying to do, and what gets in the way today?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposal
+      description: The shape you have in mind. Keys, config, UI surface, mod API — whatever applies.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Other shapes, and why not. "None yet" is a fine answer for a discuss.
+    validations:
+      required: false
+  - type: textarea
+    id: boundary
+    attributes:
+      label: Boundary / owner
+      description: Where should this live (TUI, daemon, mod, upstream herdr-app/hc)? Who would maintain it? Leave blank if unsure — that is part of the discuss.
+    validations:
+      required: false
+  - type: checkboxes
+    id: claim
+    attributes:
+      label: Building it
+      options:
+        - label: I would like to implement this myself (claim it in a comment before building)
+          required: false
