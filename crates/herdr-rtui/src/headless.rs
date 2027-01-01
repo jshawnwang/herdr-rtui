@@ -108,6 +108,11 @@ pub struct HeadlessOpts {
     /// a newer build names a stale daemon instead of
     /// silently using it.
     pub version: String,
+    /// `--desktop` (refs #811 slice 2): show the rtui
+    /// phase on the desktop HUD via the vendored
+    /// DeskDive crate. Needs the `desktop` Cargo
+    /// feature; named unavailable otherwise.
+    pub desktop: bool,
 }
 
 /// One universal mod on the wire (refs #673 slice A).
@@ -4456,6 +4461,7 @@ mod unix {
         panel: &PanelHost,
         brain: &Arc<crate::web::Brain>,
         opts: &HeadlessOpts,
+        hud: Option<&crate::desktop::DesktopHud>,
         first: bool,
     ) -> Option<PathBuf> {
         let mut snap = hc::snapshot_with(
@@ -4472,6 +4478,14 @@ mod unix {
         // broadcast panel.changed, which locks shared.
         panel.set_data(panel_herdr_data(&snap, &opts.panel_data));
         panel.set_live(snap.socket.clone(), snap.live);
+        // Desktop HUD phase (refs #811): daemon truth —
+        // handover held wins, else hc liveness.
+        if let Some(hud) = hud {
+            hud.set_phase(crate::desktop::phase_for(
+                snap.live,
+                handover.lock().unwrap().is_some(),
+            ));
+        }
         let socket = snap.socket.clone();
         // Project catalog (refs #686): key = pane cwds +
         // trust-file stamp, so a TUI trust decision or a
@@ -4563,6 +4577,7 @@ mod unix {
         panel: Arc<PanelHost>,
         brain: Arc<crate::web::Brain>,
         opts: HeadlessOpts,
+        hud: Option<crate::desktop::DesktopHud>,
     ) {
         let (tx, rx) = std::sync::mpsc::channel::<hc::LiveEvent>();
         let mut events_stop: Option<Arc<AtomicBool>> = None;
@@ -4574,7 +4589,7 @@ mod unix {
             if STOP.load(Ordering::SeqCst) {
                 break;
             }
-            let socket = refresh(&shared, &handover, &panel, &brain, &opts, first);
+            let socket = refresh(&shared, &handover, &panel, &brain, &opts, hud.as_ref(), first);
             first = false;
             if socket != events_socket {
                 if let Some(stop) = events_stop.take() {
@@ -5019,6 +5034,32 @@ mod unix {
             libc::signal(libc::SIGINT, on_signal as *const () as usize);
             libc::signal(libc::SIGTERM, on_signal as *const () as usize);
         }
+        // Desktop HUD face (refs #811): explicit
+        // --desktop on a build without the feature is a
+        // named hard error; with the feature but no
+        // reachable display, log named and keep serving.
+        let hud: Option<crate::desktop::DesktopHud> =
+            if opts.desktop {
+                match crate::desktop::start() {
+                    Ok(hud) => {
+                        println!(
+                            "herdr-rtui headless: desktop HUD on (phase from daemon state)"
+                        );
+                        Some(hud)
+                    }
+                    Err(e) => {
+                        #[cfg(not(feature = "desktop"))]
+                        return Err(e);
+                        #[cfg(feature = "desktop")]
+                        {
+                            eprintln!("herdr-rtui headless: {e}; serving without HUD");
+                            None
+                        }
+                    }
+                }
+            } else {
+                None
+            };
         let shared: SharedState = Arc::new(Mutex::new(Shared {
             snapshot: snapshot_value(
                 &hc::Snapshot {
@@ -5109,7 +5150,7 @@ mod unix {
         // First snapshot before announcing, so the first
         // client already sees real state (or honest
         // live:false), never a placeholder.
-        refresh(&shared, &handover, &panel, &brain, &opts, true);
+        refresh(&shared, &handover, &panel, &brain, &opts, hud.as_ref(), true);
         println!(
             "herdr-rtui headless: protocol v{PROTOCOL_VERSION} \
              commands, socket {}",
@@ -5129,8 +5170,9 @@ mod unix {
         }
         let panel2 = panel.clone();
         let brain2 = brain.clone();
+        let hud2 = hud.clone();
         let refresher = std::thread::spawn(move || {
-            refresh_loop(shared2, handover2, panel2, brain2, refresh_opts)
+            refresh_loop(shared2, handover2, panel2, brain2, refresh_opts, hud2)
         });
         let next_id = AtomicU64::new(1);
         let mut result = Ok(());
@@ -5174,6 +5216,9 @@ mod unix {
             }
         }
         STOP.store(true, Ordering::SeqCst);
+        if let Some(hud) = &hud {
+            hud.set_phase(crate::desktop::DesktopPhase::Stopped);
+        }
         let _ = refresher.join();
         // Clean up our socket file; a successor may bind
         // the same path immediately.
