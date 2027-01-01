@@ -68,7 +68,11 @@ Config `~/.config/herdr-rtui/desktop-applet.json`：
 `{"helper": "...", "state": "...", "deskdive": "...",
 "always_on_top": false, "x": 0, "y": 0}`——全部可選。
 
-Runtime 需求：`libxkbcommon.so.0`（winit dlopen；
+Runtime 需求（dlopen，永不出現在 `ldd`；`--doctor`
+`x11-libs` 逐一具名缺席者）：`libX11.so.6`、
+`libX11-xcb.so.1`、`libxcb.so.1`、`libXcursor.so.1`、
+`libXi.so.6`、`libxkbcommon.so.0`、
+`libxkbcommon-x11.so.0`（winit dlopen；
 缺席時 `--doctor` 具名）、display，以及 CJK 標籤用的
 CJK 字型（找不到時 doctor 警告）。`--fixture <phase>`
 顯示具名 fixture state 供截圖；不跑 helper。

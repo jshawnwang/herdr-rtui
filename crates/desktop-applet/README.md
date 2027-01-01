@@ -68,7 +68,11 @@ Config `~/.config/herdr-rtui/desktop-applet.json`:
 `{"helper": "...", "state": "...", "deskdive": "...",
 "always_on_top": false, "x": 0, "y": 0}` — all optional.
 
-Runtime needs: `libxkbcommon.so.0` (dlopened by winit;
+Runtime needs (dlopened, never in `ldd`; `--doctor`
+`x11-libs` names each missing one): `libX11.so.6`,
+`libX11-xcb.so.1`, `libxcb.so.1`, `libXcursor.so.1`,
+`libXi.so.6`, `libxkbcommon.so.0`,
+`libxkbcommon-x11.so.0` (dlopened by winit;
 `--doctor` names it when missing), a display, and a CJK
 font for CJK labels (doctor warns when none is found).
 `--fixture <phase>` shows labelled fixture state for
