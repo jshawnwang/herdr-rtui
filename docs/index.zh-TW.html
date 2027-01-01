@@ -204,6 +204,7 @@ mkdir -p herdr-rtui-dev &amp;&amp; tar xzf herdr-rtui-dev.tar.gz -C herdr-rtui-d
       <li>版本切換為 0.3.0 開發中，含新 README/roadmap/mainpage DeskDive story（refs #811）；最新正式版仍是 v0.2.15，尚無 0.3.0 tag/npm。UNVERIFIED：真實 desktop run、Wayland/COSMIC、IME。</li>
       <li>Android Brain 分頁（refs #817）：透過 local hc peer machine 以 Tailscale 連接 desktop brain（WhoIs allowlist，永不 plain TCP/Funnel）；LAN token 之後。UNVERIFIED：真 tailnet/手機。</li>
       <li>Daemon QuickJS mods 新增 <code>herdr.desktop.*</code>（refs #820）：observe/annotate/hud 免費，plan 僅 propose 含 plan id + SHA-256 hash，act 需 human 以 daemon <code>desktop-approve</code> verb approve 精確 id+hash（v1 steps annotate/hud/observe，其他 kind 具名拒絕）。Thin/Android build 具名 desktop unavailable。UNVERIFIED：真實桌面 annotation 渲染、Wayland/IME、Windows/macOS。</li>
+      <li>Roam Participant sub-slice 1a（refs #832）：tab/layout guest 現在可 mint 為 Participant（與 Viewer 並列）——在 pane 上 mark 一個附 note 的點、<code>?ask</code> 只送到 guest 自己的 bound agent（永不送 owner、永不送 host pane；owner socket 無法讀或回答 ask）、declared mod action 在 daemon 檢查 mod 已 included 且 action 已在 relayed panel 宣告後，才 queue 給 host-side QuickJS dispatch。Viewer 的 <code>?ask</code>/mark/mod-action、Participant typing、HANDOVER、以及未取得 separate grant 的 desktop 都具名拒絕；Editor invite 在 mint 時拒絕，不降級。Revoke 與 expiry 立即切斷 guest 並清除其 marks、ask thread 與 queued clicks；roster 列含 role 與 expiry。Guest Participant UI、UiNode action descriptors、Editor HANDOVER 與 desktop grant 為後續 sub-slices。UNVERIFIED：真實第二裝置 LAN/tailnet、Android/browser guest、Windows daemon。</li>
     </ul>
     <h3>變更</h3>
     <ul>
