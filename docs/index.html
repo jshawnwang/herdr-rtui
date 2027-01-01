@@ -216,6 +216,7 @@ mkdir -p herdr-rtui-dev &amp;&amp; tar xzf herdr-rtui-dev.tar.gz -C herdr-rtui-d
     <ul>
       <li>Guide/README now match real TUI behavior (refs #818): <code>prefix+c</code> is a new stacked pane, never a new tab, and quit is <code>Ctrl+B q</code> or the <code>≡</code> menu, not menu-only. Docs only, no behavior change.</li>
       <li>Dev AlmaLinux leg no longer installs <code>coreutils</code>/<code>curl</code> (container ships coreutils-single + curl; coreutils package conflicts and failed the first dev publish run) (refs #839).</li>
+      <li>Windows dev leg: dir_mods <code>~</code> expand test expects canonical identity (verbatim prefix) instead of lexical path; production matching already canonicalizes both sides (refs #839).</li>
     </ul>
     <!-- END GENERATED whats-new -->
     <p class="muted">Released entries live in the <a href="https://github.com/jshawnwang/herdr-rtui/blob/main/CHANGELOG.md">CHANGELOG</a>; this list is what the next release assembles from per-PR fragments.</p>
