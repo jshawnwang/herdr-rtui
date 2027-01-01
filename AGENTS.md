@@ -77,13 +77,48 @@ Do not start editing until 1–3 are true. Do not claim done until 4–9 are.
    (dry-run without `--write` first). Detail: `changelog.d/README.md`.
 
 Merge rule: **squash merge, CI green, PR references the issue**
-(`refs #N` in title or body). One PR = one commit on `main`.
+(`refs #N` in title or body) — small commits excepted, see
+Signoff v1 below. One PR = one commit on `main`.
 The squash title must end `(refs #issue) (#PR)` — check the
 title in the merge box before confirming merge (refs #751).
 A title ending only `(refs #issue)` loses the PR number the
 dev stamp is traced by; the workflow now resolves the PR from
 the commit as a safety net, but the title discipline is the
 first layer, not optional.
+
+### Signoff v1 — CI must not slow development
+
+CI is the safety net and the builder, not a gate that makes us
+wait. A **small commit** — docs, tests-only, or a single-module
+fix, with no config, protocol, mod-API, workflow, release, or
+platform change — merges on local evidence, without waiting for
+GitHub Actions:
+
+1. Run the relevant local targeted tests / checks for the change.
+2. Post the **local CI log** as a PR comment: exact commands,
+   head SHA (= PR head), test counts, exit code, duration,
+   `UNVERIFIED:` list, log tail collapsed in `<details>`.
+3. Post the **signoff block** with it, naming the small-commit
+   class and the head SHA it covers. A new head needs a new log
+   + signoff; signoff never covers a SHA it did not test.
+4. Squash-merge at the serial-queue turn. No human is needed
+   for signoff/CI handling.
+
+CI still runs on `main` after merge. **Main red** after a small
+commit means fix forward fast, or revert that commit — never
+leave `main` red while waiting. Normal/large changes are
+unchanged: CI green + -R PASS + serial merge queue, and a large
+surface still needs the human's explicit go to `main`. Keep a
+release candidate prepared so the human can say "release" more
+often and GitHub builds the downloadable version; the release
+decision itself stays human-only (STOP rule 7).
+
+V1 limit, stated plainly: posting a gh-signoff commit status is
+not wired yet (no logged-in `gh` / scoped credential on the
+agent VM), so the v1 signoff record is the signoff block in the
+PR comment linked to the local CI log. Do not claim a status
+was posted. Status posting is the next slice and needs a
+scoped credential decision.
 
 ## Flow: -R → human judges → -I → -R closes
 
@@ -92,7 +127,8 @@ first layer, not optional.
 -R   file issue (pick + rejected options + boundary/owner in body)
 -I   implement the picked design only, issue comment, PR
 -R   review, confirm PASS / BLOCK on the exact PR head
--I   merge at serial-queue turn, CI green, comment merge commit
+-I   merge at serial-queue turn (CI green, or Signoff v1 small
+     commit), comment merge commit
 -R   check in main + downloaded dev at exact stamp, PASS, close
 ```
 
@@ -139,7 +175,8 @@ For hr repo work, just run it — do not ask for approval first:
   Muse evidence / handoff conventions live in
   `docs/Agents/MUSE.md`.
 - **Browser mode, auto-run.** Apply changes, open PRs, watch CI,
-  and squash-merge when green — UI-visible changes only after
+  and squash-merge when green (or on Signoff v1 local evidence
+  for a small commit) — UI-visible changes only after
   review passes in R or human override (STOP rule 8) — without waiting
   for a yes. Ask only when a product decision is genuinely the
   owner's (scope, UX choice, release), not for routine repo
