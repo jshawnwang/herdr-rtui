@@ -511,13 +511,7 @@ class MainActivity : Activity(), TerminalSessionClient, TerminalViewClient {
         headerRow.addView(statusChip)
         root.addView(headerRow)
 
-        inboxView = placeholder(
-            "Inbox — needs-you list (later slice)",
-            "Approvals, blocked and done terminals as cards, sorted needs-you " +
-                "first, rendered by this layer from herdr-rtui state. Not wired " +
-                "yet; nothing here is live data. The herdr-rtui tab is the " +
-                "live front door.\n\n" + aboutText()
-        )
+        inboxView = buildBrainView()
         shellView = buildShellView()
 
         val content = LinearLayout(this).apply {
@@ -545,6 +539,60 @@ class MainActivity : Activity(), TerminalSessionClient, TerminalViewClient {
         }
         root.addView(tabs)
         return root
+    }
+
+
+    // Desktop brain over Tailscale (refs #817 slice 2, Tailscale
+    // first): local hc adds the desktop as a peer machine; WhoIs
+    // allowlist on the peer, never plain TCP/Funnel. LAN token is a
+    // later slice. Failure output is shown verbatim, never faked.
+    private fun buildBrainView(): View {
+        val column = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(18), dp(18), dp(18))
+        }
+        column.addView(TextView(this).apply {
+            text = "Brain — desktop over Tailscale"
+            setTextColor(fg); textSize = 17f; typeface = Typeface.MONOSPACE
+        })
+        column.addView(TextView(this).apply {
+            text = "Desktop machine runs the brain (QuickJS mods, panels, " +
+                "approve). This phone is a face + local hc. Both devices " +
+                "on the same tailnet; peer must allowlist this device."
+            setTextColor(muted); textSize = 14f; setPadding(0, dp(10), 0, dp(10))
+        })
+        val hostInput = EditText(this).apply {
+            hint = "desktop tailnet host (name or 100.x)"
+            setTextColor(fg); setHintTextColor(muted); setBackgroundColor(surface)
+            typeface = Typeface.MONOSPACE; isSingleLine = true
+            inputType = InputType.TYPE_CLASS_TEXT
+        }
+        column.addView(hostInput)
+        val status = TextView(this).apply {
+            setTextColor(muted); textSize = 13f; typeface = Typeface.MONOSPACE
+            setPadding(0, dp(10), 0, 0)
+        }
+        column.addView(button("Connect brain") {
+            val host = hostInput.text.toString().trim()
+            if (host.isEmpty()) { status.text = "enter the desktop tailnet host first"; return@button }
+            status.text = "connecting via local hc…"
+            Thread {
+                val (ok, out) = runHc(listOf("machine", "add", "--tailscale", host))
+                runOnUiThread {
+                    status.text = if (ok) {
+                        "brain peer added: $host\n$out\nOpen herdr-rtui tab; desktop spaces appear as a machine."
+                    } else {
+                        "brain connect FAILED (named, not faked):\n$out"
+                    }
+                }
+            }.start()
+        })
+        column.addView(status)
+        column.addView(TextView(this).apply {
+            text = "\n" + aboutText()
+            setTextColor(muted); textSize = 12f; setPadding(0, dp(14), 0, 0)
+        })
+        return ScrollView(this).apply { addView(column) }
     }
 
     private fun placeholder(title: String, body: String): View {
