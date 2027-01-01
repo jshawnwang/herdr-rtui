@@ -130,6 +130,12 @@ impl TabDescriptor {
     }
 
     pub fn validate(&self) -> Result<(), ShareError> {
+        check_guest_text("tab name", &self.name, false)
+            .map_err(|_| ShareError::BadDescriptor("tab name control characters".into()))?;
+        for m in &self.included_mods {
+            check_guest_text("mod name", &m.name, false)
+                .map_err(|_| ShareError::BadDescriptor("mod name control characters".into()))?;
+        }
         if self.tab_id.trim().is_empty() || self.tab_id.chars().count() > MAX_LABEL_CHARS {
             return Err(ShareError::BadDescriptor("tab id".into()));
         }
@@ -555,6 +561,24 @@ fn panel_declares_action(panel: &serde_json::Value, action: &str) -> bool {
     !action.is_empty() && walk(panel, action, 0)
 }
 
+/// Refuse terminal escape/control injection in guest-
+/// supplied text (refs #832 -R blocker): mark notes, ask
+/// text/answers, and guest labels are rendered in other
+/// people's terminals, so ESC/C0/C1/DEL never store.
+/// Ask text may keep newline/tab; nothing else.
+fn check_guest_text(what: &str, text: &str, allow_newline_tab: bool) -> Result<(), ShareError> {
+    let bad = text.chars().any(|c| {
+        (c.is_control() && !(allow_newline_tab && matches!(c, '\n' | '\t')))
+            || ('\u{80}'..='\u{9f}').contains(&c)
+    });
+    if bad {
+        return Err(ShareError::Refused(format!(
+            "refused: {what} contains terminal control characters"
+        )));
+    }
+    Ok(())
+}
+
 /// Pointer colours cycle per guest so two guests never
 /// share a colour while both are on the roster.
 const GUEST_COLORS: [&str; 6] = ["teal", "amber", "violet", "rose", "sky", "lime"];
@@ -798,6 +822,7 @@ impl ShareStore {
         if label.trim().is_empty() || label.chars().count() > MAX_LABEL_CHARS {
             return Err(ShareError::BadDescriptor("guest label".into()));
         }
+        check_guest_text("guest label", label, false)?;
         if ttl_ms == 0 {
             return Err(ShareError::BadDescriptor("guest ttl".into()));
         }
@@ -1030,6 +1055,9 @@ impl ShareStore {
         {
             return Err(ShareError::BadDescriptor("mark note too long".into()));
         }
+        if let Some(note) = note.as_deref() {
+            check_guest_text("mark note", note, false)?;
+        }
         let share = self
             .shares
             .get_mut(share_id)
@@ -1083,6 +1111,7 @@ impl ShareStore {
         if text.is_empty() || text.chars().count() > MAX_ASK_CHARS {
             return Err(ShareError::BadDescriptor("ask text".into()));
         }
+        check_guest_text("ask text", text, true)?;
         self.next_ask += 1;
         let id = format!("ask-{}", self.next_ask);
         let share = self
@@ -1142,6 +1171,7 @@ impl ShareStore {
         if text.is_empty() || text.chars().count() > MAX_ASK_CHARS {
             return Err(ShareError::BadDescriptor("answer text".into()));
         }
+        check_guest_text("answer text", text, true)?;
         let owner = auth.agent_for.as_deref().ok_or_else(|| {
             ShareError::Refused(GuestVerb::AskAnswer.refusal(auth.role, auth.kind))
         })?;
@@ -3421,7 +3451,15 @@ fn put_text(frame: &mut [Vec<char>], x: u16, y: u16, text: &str, max_w: u16) {
     for (i, ch) in text.chars().take(max_w as usize).enumerate() {
         let cx = x as usize + i;
         if cx < frame[y as usize].len() {
-            frame[y as usize][cx] = ch;
+            // Defense in depth (refs #832): guest frame is
+            // printed to a real terminal, so no control
+            // character from pane/panel/label text reaches
+            // it raw, whatever the source stored.
+            frame[y as usize][cx] = if ch.is_control() || ('\u{80}'..='\u{9f}').contains(&ch) {
+                '·'
+            } else {
+                ch
+            };
         }
     }
 }
@@ -4893,6 +4931,88 @@ mod participant_tests {
             now + 7,
         );
         assert_eq!(poll["result"]["asks"].as_array().unwrap().len(), 0);
+    }
+
+    #[test]
+    fn guest_text_escape_injection_refused_832() {
+        // OSC 52 clipboard payload + CSI, in every guest
+        // text surface that renders in another terminal.
+        let osc52 = "\u{1b}]52;c;aGVsbG8=\u{7}";
+        let csi = "\u{1b}[2J";
+        let mut store = ShareStore::new();
+        let share = store.create_share(descriptor()).unwrap();
+        let now = 3_000_000u64;
+        // Guest label at mint.
+        let bad_label = mint(
+            &mut store,
+            &share,
+            &format!("eve{osc52}"),
+            "human",
+            "participant",
+            None,
+            now,
+        );
+        assert_eq!(bad_label["ok"], false, "{bad_label}");
+        let alice = mint(&mut store, &share, "alice", "human", "participant", None, now);
+        let alice_id = alice["result"]["guest"].as_str().unwrap().to_string();
+        let alice_token = alice["result"]["token"].as_str().unwrap().to_string();
+        let agent = mint(
+            &mut store,
+            &share,
+            "alice-agent",
+            "agent",
+            "participant",
+            Some(&alice_id),
+            now,
+        );
+        let agent_token = agent["result"]["token"].as_str().unwrap().to_string();
+        let (mut alice_sess, _) = hello(&mut store, &alice_token, now);
+        let (mut agent_sess, _) = hello(&mut store, &agent_token, now);
+        // Mark note.
+        let marked = guest(
+            &mut store,
+            &mut alice_sess,
+            serde_json::json!({"id":2,"verb":"mark","pane":"a","x":0,"y":0,
+                               "note":format!("hi{osc52}")}),
+            now + 1,
+        );
+        assert_eq!(marked["ok"], false, "{marked}");
+        assert!(marked["error"].as_str().unwrap().contains("control"));
+        assert_eq!(store.marks(&share).len(), 0);
+        // Ask text (newline/tab still allowed).
+        let asked = guest(
+            &mut store,
+            &mut alice_sess,
+            serde_json::json!({"id":3,"verb":"ask","text":format!("hi{csi}")}),
+            now + 1,
+        );
+        assert_eq!(asked["ok"], false, "{asked}");
+        let asked = guest(
+            &mut store,
+            &mut alice_sess,
+            serde_json::json!({"id":4,"verb":"ask","text":"line one\n\tline two"}),
+            now + 1,
+        );
+        assert_eq!(asked["ok"], true, "{asked}");
+        let ask_id = asked["result"]["ask"].as_str().unwrap().to_string();
+        // Answer text.
+        let answered = guest(
+            &mut store,
+            &mut agent_sess,
+            serde_json::json!({"id":5,"verb":"ask.answer","ask":ask_id,
+                               "text":format!("ok{osc52}")}),
+            now + 2,
+        );
+        assert_eq!(answered["ok"], false, "{answered}");
+        // Stored thread carries no escape bytes at all.
+        let snap = guest(
+            &mut store,
+            &mut alice_sess,
+            serde_json::json!({"id":6,"verb":"snapshot"}),
+            now + 2,
+        );
+        assert!(!snap.to_string().contains("\\u001b"), "{snap}");
+        assert_eq!(snap["result"]["asks"][0]["answer"], serde_json::Value::Null);
     }
 
     #[test]
