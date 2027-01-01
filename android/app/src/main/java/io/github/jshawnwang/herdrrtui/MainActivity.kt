@@ -588,6 +588,31 @@ class MainActivity : Activity(), TerminalSessionClient, TerminalViewClient {
             }.start()
         })
         column.addView(status)
+        // Phase/panels/approve (refs #817): brain web is loopback+
+        // token only in v1, so panels over tailnet are named
+        // unavailable until the brain exposes a tailnet route.
+        // Phase here is real local-hc state, never invented.
+        val phase = TextView(this).apply {
+            setTextColor(fg); textSize = 14f; typeface = Typeface.MONOSPACE
+            setPadding(0, dp(12), 0, 0)
+            text = "phase: unknown — tap Refresh"
+        }
+        column.addView(button("Refresh phase") {
+            Thread {
+                val (ok, out) = runHc(listOf("ls"))
+                val live = out.split("\"state\":\"live\"").size - 1
+                val blocked = out.contains("blocked")
+                runOnUiThread {
+                    phase.text = when {
+                        !ok -> "phase: brain-offline / local hc unavailable\n$out"
+                        blocked -> "phase: BLOCKED · $live live terminal(s)\npanels/approve: unavailable (brain web loopback-only v1)"
+                        live > 0 -> "phase: COMMAND · $live live terminal(s)\npanels/approve: unavailable (brain web loopback-only v1)"
+                        else -> "phase: idle · no live terminals\npanels/approve: unavailable (brain web loopback-only v1)"
+                    }
+                }
+            }.start()
+        })
+        column.addView(phase)
         column.addView(TextView(this).apply {
             text = "\n" + aboutText()
             setTextColor(muted); textSize = 12f; setPadding(0, dp(14), 0, 0)
