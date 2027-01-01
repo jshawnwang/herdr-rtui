@@ -1,0 +1,11 @@
+[package]
+name = "desktop-applet-core"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Pure core for the standalone desktop applet (refs #809): state, events, effects, view model. No GUI types, no I/O."
+
+# Separate workspace on purpose: the rtui workspace stays
+# terminal-only (musl, no X11/Wayland/GPU). This crate is
+# excluded from it and built only by the applet shell / CI.
+[workspace]
