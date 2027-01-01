@@ -507,6 +507,10 @@ struct Share {
     /// by the host side (mod runs once host-side; guests
     /// only render). Keyed by mod name.
     mod_panels: std::collections::HashMap<String, serde_json::Value>,
+    /// Per-mod panel revision + declared action
+    /// descriptors extracted at push (refs #832 1b).
+    mod_panel_meta:
+        std::collections::HashMap<String, (u64, Vec<ActionDescriptor>)>,
     marks: Vec<Mark>,
     asks: Vec<Ask>,
     mod_clicks: Vec<ModClick>,
@@ -536,29 +540,177 @@ pub struct Authorized {
     pub agent_for: Option<String>,
 }
 
-/// Does a relayed declarative panel tree declare this
-/// action id (`on_click` or `action` string leaf,
-/// anywhere in the tree)? Bounded walk; the panel was
-/// already size-capped on push.
-fn panel_declares_action(panel: &serde_json::Value, action: &str) -> bool {
-    fn walk(value: &serde_json::Value, action: &str, depth: usize) -> bool {
+/// One declared action descriptor extracted from a
+/// relayed panel (refs #832 sub-slice 1b). The daemon
+/// checks role/effect/confirm from this stored descriptor
+/// before queueing a click for host QuickJS dispatch;
+/// a bare `on_click` string in data payloads declares
+/// nothing (1a core check replaced, -R blocker 3).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActionDescriptor {
+    pub id: String,
+    pub label: String,
+    pub role: String,
+    pub effect: String,
+    pub confirm: bool,
+}
+
+/// Annotate a relayed panel tree in place (refs #832):
+/// every node object gets a stable `id` (authored id
+/// kept, else tree path `mod:0.2.1`), and every node
+/// with an `on_click` dispatch name gets an `action`
+/// descriptor (authored descriptor kept with defaults
+/// filled, else synthesized participant/mod/no-confirm).
+/// Returns the descriptors. Bounded walk; panel was
+/// size-capped on push.
+fn annotate_panel(
+    panel: &mut serde_json::Value,
+    mod_name: &str,
+) -> Vec<ActionDescriptor> {
+    fn walk(
+        value: &mut serde_json::Value,
+        mod_name: &str,
+        path: &str,
+        depth: usize,
+        out: &mut Vec<ActionDescriptor>,
+    ) {
         if depth > 32 {
-            return false;
+            return;
         }
         match value {
             serde_json::Value::Object(map) => {
-                for key in ["on_click", "action"] {
-                    if map.get(key).and_then(|v| v.as_str()) == Some(action) {
-                        return true;
+                let is_node = map.contains_key("type");
+                if is_node {
+                    if !map.get("id").is_some_and(|v| v.is_string()) {
+                        map.insert(
+                            "id".into(),
+                            serde_json::json!(format!("{mod_name}:{path}")),
+                        );
+                    }
+                    let on_click = map
+                        .get("on_click")
+                        .and_then(|v| v.as_str())
+                        .map(str::to_string);
+                    if let Some(dispatch) = on_click {
+                        let label = map
+                            .get("text")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or(&dispatch)
+                            .to_string();
+                        let authored = map.get("action").and_then(|v| v.as_object()).cloned();
+                        let descriptor = match authored {
+                            Some(a) => ActionDescriptor {
+                                id: a
+                                    .get("id")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or(&dispatch)
+                                    .to_string(),
+                                label: a
+                                    .get("label")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or(&label)
+                                    .to_string(),
+                                role: a
+                                    .get("role")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("participant")
+                                    .to_string(),
+                                effect: a
+                                    .get("effect")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("mod")
+                                    .to_string(),
+                                confirm: a
+                                    .get("confirm")
+                                    .and_then(|v| v.as_bool())
+                                    .unwrap_or(false),
+                            },
+                            None => ActionDescriptor {
+                                id: dispatch.clone(),
+                                label,
+                                role: "participant".into(),
+                                effect: "mod".into(),
+                                confirm: false,
+                            },
+                        };
+                        map.insert(
+                            "action".into(),
+                            serde_json::json!({
+                                "id": descriptor.id,
+                                "label": descriptor.label,
+                                "role": descriptor.role,
+                                "effect": descriptor.effect,
+                                "confirm": descriptor.confirm,
+                            }),
+                        );
+                        out.push(descriptor);
                     }
                 }
-                map.values().any(|v| walk(v, action, depth + 1))
+                let keys: Vec<String> = map.keys().cloned().collect();
+                for (i, key) in keys.iter().enumerate() {
+                    if let Some(child) = map.get_mut(key) {
+                        walk(child, mod_name, &format!("{path}.{i}"), depth + 1, out);
+                    }
+                }
             }
-            serde_json::Value::Array(items) => items.iter().any(|v| walk(v, action, depth + 1)),
-            _ => false,
+            serde_json::Value::Array(items) => {
+                for (i, item) in items.iter_mut().enumerate() {
+                    walk(item, mod_name, &format!("{path}.{i}"), depth + 1, out);
+                }
+            }
+            _ => {}
         }
     }
-    !action.is_empty() && walk(panel, action, 0)
+    let mut out = Vec::new();
+    walk(panel, mod_name, "0", 0, &mut out);
+    out
+}
+
+/// Node kinds a text-grid guest face cannot paint fully:
+/// named degradation, never silently dropped (refs #832).
+fn panel_degraded(panel: &serde_json::Value) -> Vec<String> {
+    fn walk(value: &serde_json::Value, depth: usize, out: &mut Vec<String>) {
+        if depth > 32 {
+            return;
+        }
+        match value {
+            serde_json::Value::Object(map) => {
+                if let Some(kind) = map.get("type").and_then(|v| v.as_str()) {
+                    let note = match kind {
+                        "canvas" => Some("canvas: text fallback on guest face"),
+                        "pty_pane" => Some("pty_pane: text lines only on guest face"),
+                        "image" | "svg" => {
+                            Some("image/svg: fallback glyph on guest face")
+                        }
+                        "flowchart" => {
+                            Some("flowchart: text summary on guest face")
+                        }
+                        "input" | "textarea" => {
+                            Some("input: read-only on guest face")
+                        }
+                        _ => None,
+                    };
+                    if let Some(note) = note {
+                        if !out.iter().any(|n| n == note) {
+                            out.push(note.to_string());
+                        }
+                    }
+                }
+                for child in map.values() {
+                    walk(child, depth + 1, out);
+                }
+            }
+            serde_json::Value::Array(items) => {
+                for item in items {
+                    walk(item, depth + 1, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    walk(panel, 0, &mut out);
+    out
 }
 
 /// Refuse terminal escape/control injection in guest-
@@ -614,6 +766,7 @@ impl ShareStore {
                 revision: 1,
                 guests: Vec::new(),
                 mod_panels: std::collections::HashMap::new(),
+                mod_panel_meta: std::collections::HashMap::new(),
                 marks: Vec::new(),
                 asks: Vec::new(),
                 mod_clicks: Vec::new(),
@@ -943,8 +1096,8 @@ impl ShareStore {
         &mut self,
         share_id: &str,
         mod_name: &str,
-        panel: serde_json::Value,
-    ) -> Result<(), ShareError> {
+        mut panel: serde_json::Value,
+    ) -> Result<u64, ShareError> {
         let share = self
             .shares
             .get_mut(share_id)
@@ -962,8 +1115,48 @@ impl ShareStore {
         if panel.to_string().len() > 64 * 1024 {
             return Err(ShareError::BadDescriptor("mod panel too large".into()));
         }
+        let descriptors = annotate_panel(&mut panel, mod_name);
+        let revision = share
+            .mod_panel_meta
+            .get(mod_name)
+            .map(|(r, _)| r + 1)
+            .unwrap_or(1);
+        share
+            .mod_panel_meta
+            .insert(mod_name.to_string(), (revision, descriptors));
         share.mod_panels.insert(mod_name.to_string(), panel);
-        Ok(())
+        Ok(revision)
+    }
+
+    /// Relayed panels with revision + descriptors, for
+    /// snapshot/diff (refs #832): guests render the
+    /// annotated tree and know its revision; descriptors
+    /// say which actions exist and what they need.
+    pub fn mod_panels_wire(&self, share_id: &str) -> serde_json::Value {
+        let Some(share) = self.shares.get(share_id) else {
+            return serde_json::json!({});
+        };
+        let mut out = serde_json::Map::new();
+        for (name, tree) in &share.mod_panels {
+            let (revision, descriptors) = share
+                .mod_panel_meta
+                .get(name)
+                .cloned()
+                .unwrap_or((0, Vec::new()));
+            out.insert(
+                name.clone(),
+                serde_json::json!({
+                    "revision": revision,
+                    "tree": tree,
+                    "actions": descriptors.iter().map(|d| serde_json::json!({
+                        "id": d.id, "label": d.label, "role": d.role,
+                        "effect": d.effect, "confirm": d.confirm,
+                    })).collect::<Vec<_>>(),
+                    "degraded": panel_degraded(tree),
+                }),
+            );
+        }
+        serde_json::Value::Object(out)
     }
 
     pub fn mod_panels(
@@ -974,6 +1167,23 @@ impl ShareStore {
             .get(share_id)
             .map(|s| s.mod_panels.clone())
             .unwrap_or_default()
+    }
+
+    /// Named degradation notes for this share's panels
+    /// on a text-grid guest face (refs #832).
+    pub fn degraded_notes(&self, share_id: &str) -> Vec<String> {
+        let Some(share) = self.shares.get(share_id) else {
+            return Vec::new();
+        };
+        let mut out: Vec<String> = Vec::new();
+        for tree in share.mod_panels.values() {
+            for note in panel_degraded(tree) {
+                if !out.contains(&note) {
+                    out.push(note);
+                }
+            }
+        }
+        out
     }
 
     pub fn descriptor(&self, share_id: &str) -> Result<&TabDescriptor, ShareError> {
@@ -1189,17 +1399,23 @@ impl ShareStore {
     }
 
     /// Participant invokes a declared mod action. The
-    /// daemon checks, before any QuickJS handler can run
-    /// host-side: the mod is included in this share and
-    /// the action id is declared in its relayed panel
-    /// tree (`on_click` / `action` string leaf). Anything
-    /// else is refused by name and never queued.
+    /// daemon checks the stored action descriptor
+    /// (refs #832 1b) before queueing for host QuickJS
+    /// dispatch: mod included, descriptor declared,
+    /// descriptor role carried by this guest, effect
+    /// `mod` only (pane-input/desktop/owner/exec refused
+    /// by name), confirm satisfied. Guest code never
+    /// runs; dispatch wiring is the host-surface slice,
+    /// queued clicks drain via owner `mod.clicks`.
+    #[allow(clippy::too_many_arguments)]
     pub fn queue_mod_click(
         &mut self,
         share_id: &str,
         guest_id: &str,
+        role: GuestRole,
         mod_name: &str,
         action: &str,
+        confirmed: bool,
         now_ms: u64,
     ) -> Result<(), ShareError> {
         let share = self
@@ -1216,13 +1432,40 @@ impl ShareStore {
                 "refused: mod {mod_name} is not included in this share"
             )));
         }
-        let declared = share
-            .mod_panels
+        let descriptor = share
+            .mod_panel_meta
             .get(mod_name)
-            .is_some_and(|panel| panel_declares_action(panel, action));
-        if !declared {
+            .and_then(|(_, ds)| ds.iter().find(|d| d.id == action).cloned());
+        let Some(descriptor) = descriptor else {
             return Err(ShareError::Refused(format!(
                 "refused: action {action} is not declared by mod {mod_name}"
+            )));
+        };
+        let role_ok = match descriptor.role.as_str() {
+            "viewer" => true,
+            "participant" => role == GuestRole::Participant,
+            other => {
+                return Err(ShareError::Refused(format!(
+                    "refused: action {action} needs role {other}, not available to guests"
+                )))
+            }
+        };
+        if !role_ok {
+            return Err(ShareError::Refused(format!(
+                "refused: action {action} needs {} (you are {})",
+                descriptor.role,
+                role.name()
+            )));
+        }
+        if descriptor.effect != "mod" {
+            return Err(ShareError::Refused(format!(
+                "refused: action {action} effect {} is not guest-invokable (mod-local only)",
+                descriptor.effect
+            )));
+        }
+        if descriptor.confirm && !confirmed {
+            return Err(ShareError::Refused(format!(
+                "refused: action {action} needs confirm first"
             )));
         }
         if share.mod_clicks.len() >= MAX_MOD_CLICKS {
@@ -1946,8 +2189,11 @@ pub fn handle_owner_line(store: &mut ShareStore, line: &str, now_ms: u64) -> Str
                 .get("panel")
                 .cloned()
                 .ok_or_else(|| ShareError::BadDescriptor("panel".into()))?;
-            store.set_mod_panel(&share, &mod_name, panel)?;
-            Ok(serde_json::json!({"share": share, "mod": mod_name, "relayed": true}))
+            let revision = store.set_mod_panel(&share, &mod_name, panel)?;
+            Ok(serde_json::json!({
+                "share": share, "mod": mod_name,
+                "relayed": true, "revision": revision,
+            }))
         }
         "guest.invite" => {
             // Mint + package as an invite the guest can
@@ -2484,6 +2730,12 @@ pub struct GuestSession {
     guest_id: String,
     last_revision: u64,
     last_panes: std::collections::HashMap<String, Option<String>>,
+    /// Face capabilities declared at hello (refs #832):
+    /// e.g. point/mark/ask/actions/tone. Empty = legacy
+    /// face, everything allowed it could do before; a
+    /// declared list missing `actions` gets mod.click
+    /// refused by name (honest degradation).
+    capabilities: Vec<String>,
 }
 
 fn guest_err(id: &serde_json::Value) -> String {
@@ -2538,13 +2790,14 @@ fn snapshot_payload(
             "descriptor": descriptor.to_json(),
             "panes": panes,
             "roster": roster_json(&roster),
-            "mods": store.mod_panels(share_id),
+            "mods": store.mod_panels_wire(share_id),
             "marks": marks_json(&store.marks(share_id)),
             // Only this guest's own ?ask thread (or its
             // bound human's); empty for everyone else.
             "asks": asks_json(&store.asks_for(share_id, auth)),
             "role": auth.role.name(),
             "kind": auth.kind.name(),
+            "degraded": store.degraded_notes(share_id),
         }),
         sent,
     ))
@@ -2626,6 +2879,16 @@ pub fn handle_guest_line(
             .and_then(|v| v.as_str())
             .unwrap_or("")
             .to_string();
+        let capabilities: Vec<String> = req
+            .get("capabilities")
+            .and_then(|v| v.as_array())
+            .map(|rows| {
+                rows.iter()
+                    .filter_map(|r| r.as_str().map(str::to_string))
+                    .take(16)
+                    .collect()
+            })
+            .unwrap_or_default();
         return match store.authorize(&token, GuestVerb::Hello, None, now_ms) {
             Ok(auth) => {
                 *session = Some(GuestSession {
@@ -2634,6 +2897,7 @@ pub fn handle_guest_line(
                     guest_id: auth.guest_id.clone(),
                     last_revision: 0,
                     last_panes: std::collections::HashMap::new(),
+                    capabilities: capabilities.clone(),
                 });
                 owner_ok(
                     &id,
@@ -2644,6 +2908,11 @@ pub fn handle_guest_line(
                         "revision": auth.revision,
                         "role": auth.role.name(),
                         "kind": auth.kind.name(),
+                        // UiNode protocol (refs #832): what
+                        // this daemon/face pair can do, and
+                        // what degrades by name.
+                        "capabilities": capabilities,
+                        "degraded": store.degraded_notes(&auth.share_id),
                     }),
                 )
             }
@@ -2795,13 +3064,27 @@ pub fn handle_guest_line(
             }
         }
         GuestVerb::ModClick => {
+            if !sess.capabilities.is_empty()
+                && !sess.capabilities.iter().any(|c| c == "actions")
+            {
+                return guest_refused(
+                    &id,
+                    "refused: this face did not declare the actions capability",
+                );
+            }
             let mod_name = req.get("mod").and_then(|v| v.as_str()).unwrap_or("");
             let action = req.get("action").and_then(|v| v.as_str()).unwrap_or("");
+            let confirmed = req
+                .get("confirm")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
             match store.queue_mod_click(
                 &sess.share_id.clone(),
                 &sess.guest_id.clone(),
+                auth.role,
                 mod_name,
                 action,
+                confirmed,
                 now_ms,
             ) {
                 Ok(()) => owner_ok(
@@ -3545,7 +3828,7 @@ pub fn render_guest_frame(
         let mut row = height.saturating_sub(1);
         for name in names.iter().rev() {
             let mut texts = Vec::new();
-            collect_panel_text(&mods[*name], &mut texts);
+            collect_panel_text(&mods[*name]["tree"], &mut texts);
             if row == 0 {
                 break;
             }
@@ -3671,6 +3954,7 @@ impl GuestClient {
     fn hello(&mut self, token: &str) -> Result<(), String> {
         let hello = self.call(serde_json::json!({
             "verb": "hello", "version": TAB_SHARE_PROTOCOL_VERSION, "token": token,
+            "capabilities": ["point", "mark", "ask", "actions", "tone", "roster"],
         }))?;
         if hello["ok"] != true {
             return Err("join-tab: denied (bad, expired, revoked, or unaccepted token)".into());
@@ -5052,5 +5336,227 @@ mod participant_tests {
         assert_eq!(store.marks(&share).len(), 0);
         assert!(store.roster(&share, now + 2_000).unwrap().is_empty());
         let _ = guest_id;
+    }
+}
+
+// ---- Roam UiNode descriptors sub-slice 1b (refs #832) ----
+#[cfg(test)]
+mod uinode_tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    fn setup() -> (ShareStore, String, String) {
+        let mut store = ShareStore::new();
+        let descriptor = TabDescriptor {
+            tab_id: "tab-1".into(),
+            name: "work".into(),
+            tree: PaneTree::leaf("a"),
+            float_pane: None,
+            included_mods: vec![ModInclusion {
+                name: "clock".into(),
+                private: false,
+            }],
+            allow_private_mods: false,
+        };
+        let share = store.create_share(descriptor).unwrap();
+        let (_g, token) = store
+            .mint_guest_role(
+                &share,
+                "alice",
+                GuestKind::Human,
+                GuestRole::Participant,
+                None,
+                3_600_000,
+                0,
+                false,
+            )
+            .unwrap();
+        (store, share, token)
+    }
+
+    fn guest(
+        store: &mut ShareStore,
+        sess: &mut Option<GuestSession>,
+        req: serde_json::Value,
+        now: u64,
+    ) -> serde_json::Value {
+        let source: HashMap<String, String> = HashMap::new();
+        serde_json::from_str(&handle_guest_line(store, sess, &source, &req.to_string(), now))
+            .unwrap()
+    }
+
+    #[test]
+    fn descriptor_role_effect_confirm_checked_832() {
+        let (mut store, share, token) = setup();
+        // Panel with: confirm action, desktop-effect
+        // action, editor-role action, canvas degradation,
+        // and a data payload carrying on_click (declares
+        // nothing — 1a nested-string check replaced).
+        let revision = store
+            .set_mod_panel(
+                &share,
+                "clock",
+                serde_json::json!({
+                    "type": "v_flex",
+                    "children": [
+                        {"type": "button", "text": "Refresh", "on_click": "refresh",
+                         "action": {"id": "refresh", "label": "Refresh",
+                                    "role": "participant", "effect": "mod",
+                                    "confirm": true}},
+                        {"type": "button", "text": "Stop", "on_click": "stop",
+                         "action": {"id": "stop", "effect": "desktop"}},
+                        {"type": "button", "text": "Type", "on_click": "type_it",
+                         "action": {"id": "type_it", "role": "editor",
+                                     "effect": "pane-input"}},
+                        {"type": "canvas", "shapes": []},
+                        {"type": "text", "text": "data",
+                         "payload": {"on_click": "sneaky"}},
+                    ]
+                }),
+            )
+            .unwrap();
+        assert_eq!(revision, 1);
+        // Stable node ids assigned; authored kept.
+        let wire = store.mod_panels_wire(&share);
+        assert_eq!(wire["clock"]["revision"], 1);
+        assert_eq!(wire["clock"]["tree"]["id"], "clock:0");
+        assert_eq!(wire["clock"]["actions"].as_array().unwrap().len(), 3);
+        assert!(
+            wire["clock"]["degraded"]
+                .to_string()
+                .contains("canvas: text fallback"),
+            "{wire}"
+        );
+        // Second push bumps revision.
+        let revision = store
+            .set_mod_panel(
+                &share,
+                "clock",
+                serde_json::json!({"type": "text", "text": "12:00"}),
+            )
+            .unwrap();
+        assert_eq!(revision, 2);
+        // Restore action panel for click checks.
+        store
+            .set_mod_panel(
+                &share,
+                "clock",
+                serde_json::json!({
+                    "type": "v_flex",
+                    "children": [
+                        {"type": "button", "text": "Refresh", "on_click": "refresh",
+                         "action": {"id": "refresh", "confirm": true}},
+                        {"type": "button", "text": "Stop", "on_click": "stop",
+                         "action": {"id": "stop", "effect": "desktop"}},
+                        {"type": "button", "text": "Type", "on_click": "type_it",
+                         "action": {"id": "type_it", "role": "editor",
+                                     "effect": "pane-input"}},
+                        {"type": "text", "text": "data",
+                         "payload": {"on_click": "sneaky"}},
+                    ]
+                }),
+            )
+            .unwrap();
+
+        let mut sess = None;
+        let hello = guest(
+            &mut store,
+            &mut sess,
+            serde_json::json!({"id":1,"verb":"hello","version":1,"token":token,
+                               "capabilities":["point","mark","ask","actions","tone"]}),
+            10,
+        );
+        assert_eq!(hello["ok"], true, "{hello}");
+        // Confirm required first.
+        let reply = guest(
+            &mut store,
+            &mut sess,
+            serde_json::json!({"id":2,"verb":"mod.click","mod":"clock","action":"refresh"}),
+            11,
+        );
+        assert!(reply["error"].as_str().unwrap().contains("needs confirm"), "{reply}");
+        let reply = guest(
+            &mut store,
+            &mut sess,
+            serde_json::json!({"id":3,"verb":"mod.click","mod":"clock",
+                               "action":"refresh","confirm":true}),
+            11,
+        );
+        assert_eq!(reply["ok"], true, "{reply}");
+        // Desktop effect refused by name, never queued.
+        let reply = guest(
+            &mut store,
+            &mut sess,
+            serde_json::json!({"id":4,"verb":"mod.click","mod":"clock",
+                               "action":"stop","confirm":true}),
+            11,
+        );
+        assert!(
+            reply["error"].as_str().unwrap().contains("effect desktop"),
+            "{reply}"
+        );
+        // Editor-role descriptor refused by name.
+        let reply = guest(
+            &mut store,
+            &mut sess,
+            serde_json::json!({"id":5,"verb":"mod.click","mod":"clock",
+                               "action":"type_it","confirm":true}),
+            11,
+        );
+        assert!(
+            reply["error"].as_str().unwrap().contains("needs role editor"),
+            "{reply}"
+        );
+        // Data-payload on_click declares nothing.
+        let reply = guest(
+            &mut store,
+            &mut sess,
+            serde_json::json!({"id":6,"verb":"mod.click","mod":"clock",
+                               "action":"sneaky","confirm":true}),
+            11,
+        );
+        assert!(
+            reply["error"].as_str().unwrap().contains("not declared"),
+            "{reply}"
+        );
+        // Only the confirmed refresh queued.
+        let clicks = store.drain_mod_clicks(&share);
+        assert_eq!(clicks.len(), 1);
+        assert_eq!(clicks[0].action, "refresh");
+    }
+
+    #[test]
+    fn face_without_actions_capability_refused_by_name_832() {
+        let (mut store, share, token) = setup();
+        store
+            .set_mod_panel(
+                &share,
+                "clock",
+                serde_json::json!({"type": "button", "text": "Refresh",
+                                   "on_click": "refresh"}),
+            )
+            .unwrap();
+        let mut sess = None;
+        guest(
+            &mut store,
+            &mut sess,
+            serde_json::json!({"id":1,"verb":"hello","version":1,"token":token,
+                               "capabilities":["point","roster"]}),
+            10,
+        );
+        let reply = guest(
+            &mut store,
+            &mut sess,
+            serde_json::json!({"id":2,"verb":"mod.click","mod":"clock","action":"refresh"}),
+            11,
+        );
+        assert!(
+            reply["error"]
+                .as_str()
+                .unwrap()
+                .contains("did not declare the actions capability"),
+            "{reply}"
+        );
+        assert_eq!(store.drain_mod_clicks(&share).len(), 0);
     }
 }
