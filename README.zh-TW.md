@@ -165,10 +165,13 @@ socket 回應時，側邊欄資料是 demo 資料並會如此標示。每個功�
 v0.2.15）。** GUI 很好，但我們是 CLI 派的 — daemon 是大腦，
 TUI / web / desktop 是它的 face，終端機仍是第一級 face：DeskDive 以 crate 形式 vendored
 （`crates/vendor/deskdive/`，refs #811），headless daemon 可用
-`--headless --desktop` 把 rtui 階段（COMMAND/HANDOVER/BLOCKED，
-來自 daemon 狀態）顯示在桌面 HUD 上（glibc daemon build；
-僅觀察/階段，無操作）。thin TUI 維持 static musl binary、
-無 GUI stack。下一步見 [roadmap](docs/roadmap.zh-TW.md)：
+plain `--headless` 在 glibc desktop build 中自動嘗試把 rtui
+階段（COMMAND/HANDOVER/BLOCKED，來自 daemon 狀態）顯示在桌面
+HUD 上（`--desktop` 明確開啟、`--no-desktop` 關閉；僅觀察/階段，
+無操作）。滾動 dev x86_64 下載即該 glibc desktop build
+（GLIBC ≤2.28，refs #839）；aarch64 musl（try page）與 Android
+維持 musl、desktop feature 關閉，thin TUI 維持 static musl
+binary、無 GUI stack。下一步見 [roadmap](docs/roadmap.zh-TW.md)：
 QuickJS mods 移入 daemon core、thin TUI face、Pi built-in —
 標示為 roadmap，尚未出貨。UNVERIFIED：真實桌面執行、
 Wayland/COSMIC、IME、Windows/macOS/Android 桌面介面。
@@ -197,7 +200,7 @@ herdr-app 是我們的 upstream，相容是目標，所以共享的東西標示�
 | 診斷 | `herdr-app check` 會跑 mod `init()` | `--debug`/`--check`/`--snapshot`/`--list-mods`、DBG overlay、`--report-issue`、`--skill` |
 | Pinned/dir/project mods | repo 內的 upstream 文件沒有對應功能（GUI 未驗證） | pinned mods（最多 4 個、badge、隱藏時仍運行，#557）；dir mods 在 cd 進去時 badge（#576）；project mods 放在 `.herdr-mods/`、有 trust prompt、`"primary": true` 選 badge（#582/#598） |
 | DeskDive applet | repo 內的 upstream 文件沒有對應功能（GUI 未驗證） | ours：pinned dock mod 以 MCP 遙控獨立的 pinned DeskDive 程序，slice 1 僅 observe（狀態點 colour-wins、discovery config→PATH→rtui 旁、semantic-first observe、dashboard card；無 actuation）（#796） |
-| Desktop HUD（daemon） | repo 內的 upstream 文件沒有對應功能（GUI 未驗證） | ours：headless daemon `--desktop` 以 vendored DeskDive HUD 顯示 rtui phase（COMMAND/HANDOVER/BLOCKED），僅 glibc daemon build；daemon QuickJS mods 有 `herdr.desktop.*` observe/annotate/hud 免費、plan 僅 propose 含 id+hash、act 需 human approve 精確 id+hash（v1 steps annotate/hud/observe），thin/Android 具名 unavailable（#811/#820） |
+| Desktop HUD（daemon） | repo 內的 upstream 文件沒有對應功能（GUI 未驗證） | ours：glibc desktop build 中 headless daemon HUD 預設自動開啟（plain `--headless`／TUI 啟動的 daemon 會嘗試；`--desktop` 明確開啟、`--no-desktop` 關閉），以 vendored DeskDive HUD 顯示 rtui phase（COMMAND/HANDOVER/BLOCKED），dev x86_64 glibc（GLIBC ≤2.28）為預設 dev 下載；daemon QuickJS mods 有 `herdr.desktop.*` observe/annotate/hud 免費、plan 僅 propose 含 id+hash、act 需 human approve 精確 id+hash（v1 steps annotate/hud/observe），thin/Android（musl、desktop feature 關閉）具名 unavailable（#811/#820/#839） |
 | Headless protocol | repo 內的 upstream 文件沒有對應功能（GUI 未驗證） | `--headless` protocol v1 給其他 frontend：0600 Unix socket、JSON-lines `hello`/`snapshot`（machines/spaces/panes）+ `focus`/`ask`/`send`/`handover`/`space`/`open-terminal` commands + universal mods `mods[]` badge/state/commands + `mod` open/panel declarative tree，含 live data + background ticker + async host requests + read-only pty snapshot + backend-served panel.html escape hatch + static universal verdict（picker/`--list-mods`/install review/`--check`/`mods[]`；不執行 mod code、上限 Compatible、reasons 具名）（#617/#620/#626/#673/#686/#770/#772）；internal web dashboard（ours，#782）：daemon brain + browser face，127.0.0.1:47890 + token，Needs-you/Now/Spaces/Reports/System，publish-card/report/html + declared approve/choose callback，`"web": false` 可關閉；space pages（ours，#784）：local space working-dir 的 `pages/` 在 `/localhost/<slug>/`，dashboard Static pages 依 space 分組，token + jail，永不自動建立；agent detail（ours，#786）：Needs-you/Now 列連到 `/localhost/agent/<slug>/` — status/space/machine/age/blocked reason、對應的 cards/reports、pages 連結，只有 focus/ack + declared approve/choose; per-space config（ours，#787）：`<space>/.herdr/config.json` 只有 safe keys（`color`、`web.pages`、space 內的 `web.pages_dir`、`stack_default`、pinned installed mods），覆蓋 global `settings.json`，nearest-ancestor discovery 停在 `$HOME`，第一次 web save 前永不自動建立，dashboard Config Space tab 編輯器含每列 source badge + Reset，unknown/powerful keys 以具名 warning 忽略（dashboard + `--check`），此檔永不執行 env/command/code；Config Global tab（slice 2）編輯 `settings.json`——prefix press-to-capture（plain keys + Ctrl+g lock 具名拒絕、永不保存）、theme picker、`/config` scalar toggles——保留 unknown keys、invalid JSON 永不覆寫、每列 source badge + Reset、在已連線 TUI 即時套用（restart-labelled 列具名）；pinned-mods 的 TUI dock 套用為具名 remainder（僅 stored + validated）；；agent available + ask（ours，#789）：non-pane agent 用 CLI register/heartbeat（brain 戳 last-seen、TTL 後 stale、永不猜 done）與 pane agent 並列，space page `/localhost/<space>/` 是 front door — agent widget（`/agent.js`，注入 space pages，custom page 可 drop-in/API）經既有 ask routing 問 space master agent，答案在 page Q&A thread + dashboard card，no-agent/busy 排隊並具名 expiry，只有 declared actions，sandboxed published HTML 只讀；markdown pages（ours，#790）：每個 `pages/*.md` 都渲染成可讀頁面（`?raw=1` 為原始檔案、dashboard Static pages 也列 `.md`），GitHub-like 手寫子集（tables/task lists/anchors/TOC、無新 dependency），local-first links/images（external image click-to-open、永不自動載入），root `README.md` index fallback 只提供被引用的檔案（無 dotfiles/`.git`），`pages/*.md` raw HTML 如 `pages/*.html` 為 explicit publish，root README/reports 則為 safe subset + strict CSP，card body 只有 inline markdown |
 | Gallery mods | herdr-app mods 是相容目標；`convert-mod` 稽核移植 | 40 個內建 mods（39 個可跑 + converter fixture），每個都在 CI snapshot，並在 `mods/README.md` 標示 herdr-app 支援（yes = 程式碼相容、GUI 未驗證；no = rtui-only） |
 
@@ -489,15 +492,18 @@ macOS Apple Silicon + Intel、Windows x86_64。`convert-mod` 也會一併
 | Android arm64（Termux） | `herdr-rtui-<tag>-aarch64-linux-android.tar.gz` |
 | VS Code extension | `herdr-rtui-<version>.vsix`（版本與 release 一致；`code --install-extension`） |
 
-Dev 建置（僅 Linux x86_64 musl，每次合併到 `main` 自動重建，
-滾動式 `dev` prerelease——不是正式版，不需登入 GitHub）：
+Dev 建置（Linux x86_64 glibc desktop 預設，GLIBC ≤2.28、
+內建 desktop feature + HUD 自動開啟，refs #839；每次合併到
+`main` 自動重建，滾動式 `dev` prerelease——不是正式版，不需
+登入 GitHub）。aarch64 musl（try page）與 Windows dev 資產一併
+提供；Android 維持 musl、desktop feature 關閉、無 dev APK：
 
 ```sh
-wget https://github.com/jshawnwang/herdr-rtui/releases/download/dev/herdr-rtui-dev-x86_64-unknown-linux-musl.tar.gz
+wget https://github.com/jshawnwang/herdr-rtui/releases/download/dev/herdr-rtui-dev-x86_64-unknown-linux-gnu.tar.gz
 wget https://github.com/jshawnwang/herdr-rtui/releases/download/dev/herdr-rtui-0.2.16.vsix
 wget https://github.com/jshawnwang/herdr-rtui/releases/download/dev/SHA256SUMS.txt
 sha256sum -c SHA256SUMS.txt
-tar xzf herdr-rtui-dev-x86_64-unknown-linux-musl.tar.gz
+tar xzf herdr-rtui-dev-x86_64-unknown-linux-gnu.tar.gz
 ./herdr-rtui-v*/herdr-rtui --version   # 例如 herdr-rtui 0.2.16-prNNN-MMDDHHMM
 ```
 

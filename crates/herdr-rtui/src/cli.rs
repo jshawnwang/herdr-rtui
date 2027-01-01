@@ -157,14 +157,21 @@ RUN:
                     one-writer typing ownership. Unknown
                     verbs error. Same-machine only;
                     Windows named pipe later (UNVERIFIED)
-  --desktop         with --headless: show the rtui phase
-                    (COMMAND/HANDOVER/BLOCKED) on the
-                    desktop HUD via the vendored DeskDive
-                    crate (refs #811, rtui extension);
-                    needs the glibc daemon build with the
-                    desktop feature, named unavailable
-                    otherwise; daemon keeps serving if no
-                    display is reachable
+  --desktop         with --headless: explicitly show the
+                    rtui phase (COMMAND/HANDOVER/BLOCKED)
+                    on the desktop HUD via the vendored
+                    DeskDive crate (refs #811/#839, rtui
+                    extension). This is already the
+                    default in glibc desktop builds
+                    (plain --headless tries the HUD);
+                    explicit --desktop on a build
+                    without the desktop feature is a
+                    named hard error; daemon keeps
+                    serving if no display is reachable
+  --no-desktop      with --headless: never show the
+                    desktop HUD (opt out of the
+                    auto-on default, refs #839);
+                    herdr.desktop.* names it off
   --headless-socket <path>
                     headless socket path (default
                     $XDG_RUNTIME_DIR/herdr-rtui/<session>.sock,
@@ -541,8 +548,9 @@ pub(crate) struct Args {
     pub(crate) headless: bool,
     /// --headless-socket `<path>`: headless socket override.
     pub(crate) headless_socket: Option<PathBuf>,
-    /// --desktop: daemon HUD phase face (refs #811).
-    pub(crate) desktop: bool,
+    /// --desktop / --no-desktop: daemon HUD phase face
+    /// (refs #811, auto-on default refs #839).
+    pub(crate) desktop: crate::desktop::DesktopMode,
     /// --tab-share-daemon (refs #735).
     pub(crate) tab_share_daemon: bool,
     pub(crate) tab_share_listen: Option<std::net::SocketAddr>,
@@ -918,7 +926,7 @@ pub(crate) fn parse_args() -> Result<Option<Args>, String> {
         snapshot: false,
         headless: false,
         headless_socket: None,
-        desktop: false,
+        desktop: crate::desktop::DesktopMode::Auto,
         tab_share_daemon: false,
         tab_share_listen: None,
         join_tab: None,
@@ -980,7 +988,12 @@ pub(crate) fn parse_args() -> Result<Option<Args>, String> {
             "--debug" => a.debug = true,
             "--snapshot" => a.snapshot = true,
             "--headless" => a.headless = true,
-            "--desktop" => a.desktop = true,
+            "--desktop" => {
+                a.desktop = crate::desktop::DesktopMode::On
+            }
+            "--no-desktop" => {
+                a.desktop = crate::desktop::DesktopMode::Off
+            }
             "--headless-socket" => {
                 a.headless_socket = Some(PathBuf::from(
                     it.next().ok_or("--headless-socket needs a path")?,

@@ -1,11 +1,13 @@
 name: desktop-daemon
 
-# Glibc daemon build (refs #811 slice 2): herdr-rtui with the
-# `desktop` feature (vendored DeskDive HUD) built in an
-# AlmaLinux 8 container so glibc symbols stay <= 2.28 for
-# RHEL 8-class machines. The musl thin build never enables
-# this feature. Xvfb smoke is a fixture, labelled as such;
-# a real desktop run is the owner's verdict.
+# Glibc daemon build (refs #811 slice 2, dev default +
+# HUD auto-on refs #839): herdr-rtui with the `desktop`
+# feature (vendored DeskDive HUD) built in an AlmaLinux 8
+# container so glibc symbols stay <= 2.28 for RHEL 8-class
+# machines. This is the rolling dev x86_64 default build;
+# the musl thin/Android builds never enable this feature.
+# Xvfb smoke is a fixture, labelled as such; a real
+# desktop run is the owner's verdict.
 on:
   push:
     paths:
@@ -77,15 +79,17 @@ jobs:
             echo "- DT_NEEDED: $(readelf -d "$BIN" | sed -n 's/.*Shared library: \[\(.*\)\]/\1/p' | tr '\n' ' ')"
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Xvfb smoke (fixture) + idle RSS/CPU
+      - name: Xvfb smoke (fixture, HUD auto-on + --no-desktop) + idle RSS/CPU
         run: |
           BIN="$PWD/target/release/herdr-rtui"
           Xvfb :99 -screen 0 1280x800x24 &
           XVFB_PID=$!
           sleep 2
           mkdir -p "$RUNNER_TEMP/daemon-home"
+          # Plain --headless: HUD auto-on (refs #839), no
+          # --desktop flag needed in a desktop build.
           DISPLAY=:99 HOME="$RUNNER_TEMP/daemon-home" \
-            "$BIN" --headless --desktop \
+            "$BIN" --headless \
             --headless-socket "$RUNNER_TEMP/daemon.sock" \
             > "$RUNNER_TEMP/daemon.log" 2>&1 &
           APP_PID=$!
@@ -100,6 +104,34 @@ jobs:
             kill "$XVFB_PID" || true
             exit 1
           fi
+          grep -q 'desktop HUD on' "$RUNNER_TEMP/daemon.log" || {
+            echo "FAIL: plain --headless did not auto-start HUD"
+            kill "$APP_PID" "$XVFB_PID" || true
+            exit 1
+          }
           kill "$APP_PID" || true
+          sleep 1
+          # --no-desktop opt-out: daemon serves, HUD off named.
+          DISPLAY=:99 HOME="$RUNNER_TEMP/daemon-home" \
+            "$BIN" --headless --no-desktop \
+            --headless-socket "$RUNNER_TEMP/daemon2.sock" \
+            > "$RUNNER_TEMP/daemon2.log" 2>&1 &
+          APP2_PID=$!
+          sleep 4
+          cat "$RUNNER_TEMP/daemon2.log"
+          if kill -0 "$APP2_PID" 2>/dev/null; then
+            echo "daemon (--no-desktop) still running after 4s"
+          else
+            echo "FAIL: --no-desktop daemon exited"
+            kill "$XVFB_PID" || true
+            exit 1
+          fi
+          grep -q 'desktop HUD off (--no-desktop)' \
+            "$RUNNER_TEMP/daemon2.log" || {
+            echo "FAIL: --no-desktop off not named in log"
+            kill "$APP2_PID" "$XVFB_PID" || true
+            exit 1
+          }
+          kill "$APP2_PID" || true
           sleep 1
           kill "$XVFB_PID" || true
