@@ -274,6 +274,7 @@ fn main() {
             core: args.cfg.core.clone(),
             mods: headless::mod_catalog(&args.cfg),
             project_cfg: Some(args.cfg.clone()),
+            config_overrides: args.overrides.clone(),
             // Static panel-mod data (refs #686 slice 0):
             // same config truth the TUI's herdr_data
             // carries; live fields fill per hc snapshot.
