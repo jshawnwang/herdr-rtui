@@ -48,7 +48,7 @@ jobs:
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
 
       - name: Desktop phase tests
-        run: cargo test --locked -p herdr-rtui --features desktop desktop::
+        run: "cargo test --locked -p herdr-rtui --features desktop desktop::"
 
       - name: Release build (locked, desktop feature)
         run: |
