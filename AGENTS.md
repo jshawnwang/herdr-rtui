@@ -20,9 +20,17 @@ Do not start editing until 1–3 are true. Do not claim done until 4–9 are.
 5. **Evidence in the PR**, tiered by change type (below). No evidence,
    no claim.
 6. **Critic pass** in the PR: evidence per claim + `UNVERIFIED:` list.
-7. **Human closes.** Issue gets how/why + `ready-to-review`; a human
-   verifies and closes. Never self-close, never close by commit message
-   alone.
+7. **Human judges; -R closes.** The human judges picks, architecture,
+   trade-offs, breaking changes, real-device verdicts, -R/-I disputes,
+   large surfaces to `main`, and formal releases — not routine
+   paperwork. After merge, -I comments the merge commit; the issue
+   gets how/why + `ready-to-review` (merged, waiting for the -R
+   in-`main` + downloaded-dev final check; short-lived, not a parking
+   lot). -R posts the final PASS and closes; a human verdict can
+   reopen any issue. Waiting on the human instead? Label
+   `needs-judge` and name the exact decision or device verdict
+   needed. Never close by commit message alone, and never close
+   your own implementation without the -R final check.
 8. **Review pass in R (UI-visible changes).** Design/mock
    previews belong to the request/review side: options are
    explored and picked there, one at a time; implementation
@@ -69,7 +77,8 @@ Do not start editing until 1–3 are true. Do not claim done until 4–9 are.
    (dry-run without `--write` first). Detail: `changelog.d/README.md`.
 
 Merge rule: **squash merge, CI green, PR references the issue**
-(`refs #N` in title or body). One PR = one commit on `main`.
+(`refs #N` in title or body) — small commits excepted, see
+Signoff v1 below. One PR = one commit on `main`.
 The squash title must end `(refs #issue) (#PR)` — check the
 title in the merge box before confirming merge (refs #751).
 A title ending only `(refs #issue)` loses the PR number the
@@ -77,15 +86,84 @@ dev stamp is traced by; the workflow now resolves the PR from
 the commit as a safety net, but the title discipline is the
 first layer, not optional.
 
-Parallel topics: main Muse checks conflict risk before dispatching
-an implementation (-I) chat (files/hotspots vs active branches/PRs)
-and decides hold vs go. Implementation and testing never wait —
-parallel -I work is fine even on overlapping files — but merges go
-through a serial merge queue owned by main: one merge at a time,
-next in queue rebases onto the new `main`, re-runs its gate/CI, then
-merges. Every -I rebases onto latest `main` before opening its PR;
-a rebase conflict in R-reviewed code goes back to R for re-check
-before push.
+### Signoff v1 — CI must not slow development
+
+CI is the safety net and the builder, not a gate that makes us
+wait. A **small commit** — docs, tests-only, or a single-module
+fix, with no config, protocol, mod-API, workflow, release, or
+platform change — merges on local evidence, without waiting for
+GitHub Actions:
+
+1. Run the relevant local targeted tests / checks for the change.
+2. Post the **local CI log** as a PR comment: exact commands,
+   head SHA (= PR head), test counts, exit code, duration,
+   `UNVERIFIED:` list, log tail collapsed in `<details>`.
+3. Post the **signoff block** with it, naming the small-commit
+   class and the head SHA it covers. A new head needs a new log
+   + signoff; signoff never covers a SHA it did not test.
+4. Squash-merge at the serial-queue turn. No human is needed
+   for signoff/CI handling.
+
+CI still runs on `main` after merge. **Main red** after a small
+commit means fix forward fast, or revert that commit — never
+leave `main` red while waiting. Normal/large changes are
+unchanged: CI green + -R PASS + serial merge queue, and a large
+surface still needs the human's explicit go to `main`. Keep a
+release candidate prepared so the human can say "release" more
+often and GitHub builds the downloadable version; the release
+decision itself stays human-only (STOP rule 7).
+
+V1 limit, stated plainly: posting a gh-signoff commit status is
+not wired yet (no logged-in `gh` / scoped credential on the
+agent VM), so the v1 signoff record is the signoff block in the
+PR comment linked to the local CI log. Do not claim a status
+was posted. Status posting is the next slice and needs a
+scoped credential decision.
+
+## Flow: -R → human judges → -I → -R closes
+
+```text
+-R   ideas discuss + architecture discuss; human judges pick/scope
+-R   file issue (pick + rejected options + boundary/owner in body)
+-I   implement the picked design only, issue comment, PR
+-R   review, confirm PASS / BLOCK on the exact PR head
+-I   merge at serial-queue turn (CI green, or Signoff v1 small
+     commit), comment merge commit
+-R   check in main + downloaded dev at exact stamp, PASS, close
+```
+
+- **Architecture discuss is in -R, before the issue**, mandatory
+  when architecture is open (new surface, protocol,
+  ownership/boundary, public-vs-private, own-vs-upstream, breaking
+  change). A small fix inside settled architecture notes "settled
+  architecture" and skips it. -I never changes architecture quietly
+  in a PR: stop, back to -R, human judges, issue updated first.
+  Architecture changes update every surface stating it
+  (architecture, principles, README EN/zh-TW, guide, `--skill`)
+  in the same or a linked PR.
+- **As parallel as possible.** Architecture discuss,
+  implementation, testing, review, evidence, and backlog batches
+  run in parallel across topics; different repos are fully
+  parallel, merges included. Serial only for merging into the same
+  `main`: one at a time, next in queue rebases onto the new
+  `main`, re-runs gate/CI, then merges. A true dependency is named
+  in the issue; no silent queue. Judge picks are prepared in
+  parallel and shown one by one. Main checks conflict risk
+  (files/hotspots vs active branches/PRs) before dispatch; a
+  rebase conflict in R-reviewed code goes back to R.
+- **Other Muses are independent checkers only**: review, check,
+  find what is missing, find inconsistencies (principles vs
+  architecture vs README EN/zh-TW vs guide vs `--skill` vs
+  `--help` vs real behavior vs `main`; own-vs-upstream drift; one
+  vocabulary). Findings go to -R; -R verifies before filing. No
+  implementing, filing, merging, or closing by checker Muses, one
+  named batch each, and the main lane never waits for a reply.
+  Public project only; nothing private or company-specific.
+- **Roles**: users report and verify fixes on their machine;
+  developers (human or their Muse) claim an issue, implement, PR;
+  -R triages, architecture-discusses, confirms, checks in `main`,
+  closes; the maintainer judges architecture, breaking change,
+  dispute, and release.
 
 ## Working with the human
 
@@ -97,14 +175,17 @@ For hr repo work, just run it — do not ask for approval first:
   Muse evidence / handoff conventions live in
   `docs/Agents/MUSE.md`.
 - **Browser mode, auto-run.** Apply changes, open PRs, watch CI,
-  and squash-merge when green — UI-visible changes only after
+  and squash-merge when green (or on Signoff v1 local evidence
+  for a small commit) — UI-visible changes only after
   review passes in R or human override (STOP rule 8) — without waiting
   for a yes. Ask only when a product decision is genuinely the
   owner's (scope, UX choice, release), not for routine repo
   mechanics.
-- **Human closes.** Merging is not closing: comment how/why +
-  evidence on the issue, label `ready-to-review`, and leave the
-  close to the human (STOP rule 7).
+- **Human judges; -R closes.** Merging is not closing: comment
+  how/why + evidence + merge commit on the issue, label
+  `ready-to-review` for the -R in-`main`/dev final check, and -R
+  closes on PASS (STOP rule 7). Only a named decision or device
+  verdict goes to the human, labelled `needs-judge`.
 - **Evidence the human can read.** For TUI behavior, upload the
   asciinema cast to asciinema.org and link it in the PR/issue
   (with timestamp for the key moment). Do not hand over a raw
@@ -177,8 +258,20 @@ mods index present in `SKILL.md`.
   timestamp for UI bugs), acceptance criteria, limits/`UNVERIFIED:`.
 - Found a new problem while working? File its own issue; do not silently
   bundle the fix into the current PR, and do not ignore it.
+- **Labels separate the list**: `user-reported` (a real user report;
+  priority, answered first, reporter verifies the fix — never
+  batch-closed), `needs-judge` (exact human decision/device verdict
+  named in the issue), `agent-task` (internal agent work),
+  `ready-to-review` (merged, -R final check only; STOP rule 7),
+  plus `good first issue` / `help wanted` for contributor-ready
+  work. A user report must never drown in agent tasks.
+- **Claim before building**: comment on the issue (assignee when
+  possible) before starting, so parallel developers do not
+  duplicate work. A stale claim is released with a comment naming
+  the last activity; the next developer re-claims the same way.
 - Before closing: comment **how and why** it was done, with evidence
-  (tests, CI runs, snapshots). Partial fix = reopen or file the
+  (tests, CI runs, snapshots, merge commit, dev stamp or release)
+  and the reopen path. Partial fix = reopen or file the
   remainder; "closed" must mean verified, not merged.
 
 ## Pull requests
@@ -214,7 +307,7 @@ python3 scripts/self-review.py --build   # real run + nonsense checks
 
 `verify-real.sh` is the hard gate; any FAIL blocks the PR: no stub
 markers (`todo!`/`unimplemented!`/TODO/FIXME) in production code outside
-documented intentional stubs, `cargo test --workspace`,
+documented intentional stubs, `cargo test --workspace --exclude deskdive`,
 `cargo test --no-default-features` (no-QuickJS path),
 `HC_SOCKET=<missing> --check` exits nonzero and never passes on demo
 data, `--snapshot --demo` renders labelled demo, and self-review.py.
@@ -244,9 +337,10 @@ Then the critic pass, in the PR / how-why comment:
 ## Build / test / verify
 
 ```sh
-cargo build --workspace
-cargo test --workspace
-cargo test --workspace --no-default-features   # JSON-mod path, no C compiler
+cargo build --workspace --exclude deskdive
+cargo test --workspace --exclude deskdive
+cargo test --workspace --exclude deskdive --no-default-features   # JSON-mod path, no C compiler
+cargo check -p deskdive   # vendored desktop crate (refs #811); plain cargo build/test stays thin via default-members
 cargo run -p herdr-rtui -- --check --demo
 cargo run -p herdr-rtui -- --snapshot --demo
 cargo run -p herdr-rtui -- --help    # grouped help

@@ -37,6 +37,7 @@
 
 pub mod adapter;
 pub mod changelog;
+pub mod desktop;
 pub mod workspace;
 pub mod exec;
 pub mod flowchart;
@@ -1052,6 +1053,15 @@ pub struct HerdrData {
     /// a test/host did not supply one; never guessed.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub username: String,
+    /// Directory of the running herdr-rtui binary
+    /// (`herdr.exeDir()`, rtui extension refs #796; no
+    /// upstream equivalent). Pure info like `home`: real in
+    /// live, demo, --check, snapshot and headless alike.
+    /// Lets a mod find bundled siblings (`mods/<name>/…`)
+    /// and companion binaries placed beside rtui. Empty
+    /// when a test/host did not supply one.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub exe_dir: String,
     /// True only while `--check` loads the mod (upstream
     /// `herdr.checking()`): the mod runs for real there,
     /// `hc(args)` included, and may skip side effects.

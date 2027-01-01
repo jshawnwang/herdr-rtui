@@ -11,8 +11,14 @@ default = ["quickjs"]
 # compiler-free (JSON-tree mods only), not just root-package-deep.
 quickjs = ["ratatui-shell/quickjs"]
 bindgen = ["ratatui-shell/bindgen"]
+# Desktop HUD face (refs #811 slice 2): daemon imports the
+# vendored DeskDive crate. Off by default; the musl thin
+# build never compiles it. The glibc daemon build enables it.
+desktop = ["dep:deskdive", "dep:futures"]
 
 [dependencies]
+deskdive = { path = "../vendor/deskdive", optional = true }
+futures = { version = "0.3", default-features = false, features = ["executor"], optional = true }
 ratatui-shell = { path = "../ratatui-shell", default-features = false }
 ratatui.workspace = true
 crossterm.workspace = true

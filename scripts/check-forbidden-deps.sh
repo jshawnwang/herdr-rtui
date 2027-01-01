@@ -12,8 +12,10 @@
 # that arrives transitively.
 #
 # Checked, by default:
-#   1. root workspace   Cargo.toml (all workspace members,
-#                       default features)
+#   1. root workspace   Cargo.toml (thin TUI members, default
+#                       features; the vendored DeskDive desktop
+#                       crate, refs #811, is the one allowed
+#                       desktop stack and is excluded)
 #   2. vendored shell   vendor/herdr-shell/Cargo.toml, headless:
 #                       --no-default-features --features quickjs
 # Both with --edges normal,build,dev and --target all, so a
@@ -172,6 +174,12 @@ check_one() {
     fi
     if [ "$kind" = root ]; then
         set -- "$@" --workspace
+        # Vendored DeskDive (refs #811) is the desktop base and
+        # legitimately carries x11rb/wayland; the guard protects
+        # the thin TUI graph, so exclude that one package.
+        if [ -f "$repo_root/crates/vendor/deskdive/Cargo.toml" ]; then
+            set -- "$@" --exclude deskdive
+        fi
         if [ -n "$root_features" ]; then
             set -- "$@" --features "$root_features"
         fi

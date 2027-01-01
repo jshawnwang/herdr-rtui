@@ -221,7 +221,7 @@ jobs:
         # Full: gnu leg covers the suite, musl build-only.
         # Dev (musl only): the musl leg runs the suite.
         if: ${{ !matrix.android && !matrix.cross && (!matrix.musl || needs.setup.outputs.full == 'false') }}
-        run: cargo test --locked --workspace --target ${{ matrix.target }}
+        run: cargo test --locked --workspace --exclude deskdive --target ${{ matrix.target }}
 
       - name: Set up NDK clang (Android/Termux)
         if: matrix.android
@@ -264,11 +264,11 @@ jobs:
           HERDR_RTUI_BUILD_VERSION: ${{ needs.setup.outputs.version }}
         run: |
           if [ "${{ matrix.zigbuild }}" = "true" ]; then
-            cargo zigbuild --locked --release --workspace --target ${{ matrix.target }}
+            cargo zigbuild --locked --release --workspace --exclude deskdive --target ${{ matrix.target }}
           elif [ "${{ matrix.android }}" = "true" ]; then
-            cargo build --locked --release --workspace --no-default-features --target ${{ matrix.target }} # prebuilt Termux = JSON mods; full JS via install-termux.sh
+            cargo build --locked --release --workspace --exclude deskdive --no-default-features --target ${{ matrix.target }} # prebuilt Termux = JSON mods; full JS via install-termux.sh
           else
-            cargo build --locked --release --workspace --target ${{ matrix.target }}
+            cargo build --locked --release --workspace --exclude deskdive --target ${{ matrix.target }}
           fi
 
       - name: Smoke test native binary

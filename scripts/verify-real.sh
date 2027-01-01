@@ -10,7 +10,7 @@
 #   1. stubs        todo!/unimplemented!/TODO/FIXME left in
 #                   production code (known intentional stubs
 #                   are listed below, not silently allowed)
-#   2. tests        cargo test --workspace
+#   2. tests        cargo test --workspace --exclude deskdive
 #   3. no-quickjs   cargo test --no-default-features (the
 #                   JSON-mod / Termux-prebuilt path)
 #   4. missing hc   HC_SOCKET=<missing> --check must exit
@@ -71,14 +71,14 @@ else
 fi
 
 # --- 2. tests -------------------------------------------------
-cargo test --workspace
-gate "tests (cargo test --workspace)" $?
+cargo test --workspace --exclude deskdive
+gate "tests (cargo test --workspace --exclude deskdive)" $?
 
 BIN=target/debug/herdr-rtui
 # cargo test does not guarantee target/debug/herdr-rtui is
 # relinked; probing a stale binary is a fake pass. Build it.
-cargo build --workspace
-gate "build (cargo build --workspace, fresh binary)" $?
+cargo build --workspace --exclude deskdive
+gate "build (cargo build --workspace --exclude deskdive, fresh binary)" $?
 
 # --- 4. missing hc socket: no fake pass -----------------------
 # Run before the no-QuickJS build so $BIN is the QuickJS one.
@@ -119,7 +119,7 @@ gate "self-review (scripts/self-review.py)" $?
 # --- 8. module principles + rustdoc book (refs #672) -----
 python3 scripts/check-module-principles.py
 gate "module-principles (scripts/check-module-principles.py)" $?
-RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps \
+RUSTDOCFLAGS="-D warnings" cargo doc --workspace --exclude deskdive --no-deps \
     --document-private-items >/dev/null
 gate "rustdoc (cargo doc --document-private-items, -D warnings)" $?
 
@@ -136,7 +136,7 @@ gate "changelog (scripts/changelog.py check)" $?
 # --- 3. no-quickjs (separate target dir: must not overwrite
 #        the QuickJS binary the gates above just verified) ---
 CARGO_TARGET_DIR=target/verify-real-noquickjs \
-    cargo test --workspace --no-default-features
+    cargo test --workspace --exclude deskdive --no-default-features
 gate "no-quickjs (cargo test --no-default-features)" $?
 
 echo

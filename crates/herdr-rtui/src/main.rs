@@ -106,6 +106,7 @@ mod command;
 mod cli;
 mod chrome;
 mod config;
+mod desktop;
 mod draw;
 // Repo-space recognition (refs #553): git common-dir
 // identity + worktree group labels, cached per cwd.
@@ -237,7 +238,9 @@ fn main() {
             std::process::exit(2);
         }
     };
-    let result = if args.headless_socket.is_some() && !args.headless {
+    let result = if args.desktop && !args.headless {
+        Err("--desktop only applies with --headless".to_string())
+    } else if args.headless_socket.is_some() && !args.headless {
         Err("--headless-socket only applies with --headless".to_string())
     } else if args.headless
         && (args.demo
@@ -274,6 +277,7 @@ fn main() {
             core: args.cfg.core.clone(),
             mods: headless::mod_catalog(&args.cfg),
             project_cfg: Some(args.cfg.clone()),
+            config_overrides: args.overrides.clone(),
             // Static panel-mod data (refs #686 slice 0):
             // same config truth the TUI's herdr_data
             // carries; live fields fill per hc snapshot.
@@ -296,6 +300,9 @@ fn main() {
                     .to_string_lossy()
                     .into_owned(),
                 username: config::username(),
+                exe_dir: config::exe_dir()
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
                 prefix: prefix_spec(&args.cfg.prefix),
                 prefix_label: prefix_label(&args.cfg.prefix),
                 help_sections: help_sections(
@@ -308,6 +315,7 @@ fn main() {
             llm_config_path: llm_config_path(),
             web: args.cfg.web.clone(),
             version: VERSION.to_string(),
+            desktop: args.desktop,
         })
     } else if (args.force || args.dry_run) && args.install_mod.is_none() {
         Err("--force and --dry-run only apply to --install-mod".to_string())

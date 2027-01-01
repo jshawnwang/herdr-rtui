@@ -74,13 +74,13 @@ jobs:
       - name: Module principle headers + rustdoc
         run: |
           python3 scripts/check-module-principles.py
-          RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace --no-deps --document-private-items
+          RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace --exclude deskdive --no-deps --document-private-items
 
       - name: Build
-        run: cargo build --locked --workspace --target "$TARGET"
+        run: cargo build --locked --workspace --exclude deskdive --target "$TARGET"
 
       - name: Unit tests
-        run: cargo test --locked --workspace --target "$TARGET"
+        run: cargo test --locked --workspace --exclude deskdive --target "$TARGET"
 
       # Smoke BEFORE the no-QuickJS build below overwrites
       # target/.../debug: that binary cannot load the
@@ -110,8 +110,8 @@ jobs:
       # (this is the fallback for a machine without a C compiler).
       - name: Build + test without QuickJS
         run: |
-          cargo build --locked --workspace --no-default-features --target "$TARGET"
-          cargo test --locked --workspace --no-default-features --target "$TARGET"
+          cargo build --locked --workspace --exclude deskdive --no-default-features --target "$TARGET"
+          cargo test --locked --workspace --exclude deskdive --no-default-features --target "$TARGET"
 
       # No-QuickJS binary from the checkout root: default mod
       # on disk uses imports, so this proves the embedded
@@ -120,6 +120,28 @@ jobs:
         run: |
           "./target/$TARGET/debug/herdr-rtui" --check --demo --no-config
           "./target/$TARGET/debug/herdr-rtui" --version
+
+
+  # Vendored DeskDive desktop crate (refs #811): the one allowed
+  # desktop stack, excluded from the thin-workspace jobs above.
+  # Check only in slice 1; daemon wiring + glibc build proof are
+  # the next slice. Vendor path is outside our fmt/clippy gates
+  # (see crates/vendor/deskdive/UPSTREAM.md).
+  vendor-deskdive:
+    name: vendored deskdive (check)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install stable Rust
+        uses: dtolnay/rust-toolchain@stable
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: vendor-deskdive
+      - name: Check vendored crate
+        run: cargo check --locked -p deskdive
 
   # Catch Windows/macOS breakage before release: native build +
   # tests + demo smoke on each OS. QuickJS compiles C, so these
@@ -149,10 +171,10 @@ jobs:
           key: ${{ matrix.os }}
 
       - name: Build
-        run: cargo build --locked --workspace
+        run: cargo build --locked --workspace --exclude deskdive
 
       - name: Unit tests
-        run: cargo test --locked --workspace
+        run: cargo test --locked --workspace --exclude deskdive
 
       - name: Smoke check (demo, no TTY)
         shell: bash
@@ -209,7 +231,7 @@ jobs:
       # After smoke: the no-QuickJS build overwrites target/debug,
       # and its binary cannot load import-syntax mods.
       - name: Build without QuickJS
-        run: cargo build --locked --workspace --no-default-features
+        run: cargo build --locked --workspace --exclude deskdive --no-default-features
 
   # Termux (Android arm64): no Android runner exists, so this is a
   # cross *check* only. The no-QuickJS build needs no C compiler;
@@ -256,7 +278,7 @@ jobs:
 
       - name: Check without QuickJS
         run: |
-          cargo check --workspace --no-default-features --target aarch64-linux-android
+          cargo check --workspace --exclude deskdive --no-default-features --target aarch64-linux-android
           cargo check -p herdr-shell-headless --no-default-features --target aarch64-linux-android
 
       - name: Install libclang (bindgen)
@@ -271,4 +293,4 @@ jobs:
       # scripts/install-termux.sh.
       - name: Check with QuickJS (NDK clang + bindgen, informational)
         continue-on-error: true
-        run: cargo check --workspace --features herdr-rtui/bindgen,herdr-shell-headless/bindgen --target aarch64-linux-android
+        run: cargo check --workspace --exclude deskdive --features herdr-rtui/bindgen,herdr-shell-headless/bindgen --target aarch64-linux-android
