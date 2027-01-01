@@ -214,7 +214,7 @@ python3 scripts/self-review.py --build   # real run + nonsense checks
 
 `verify-real.sh` is the hard gate; any FAIL blocks the PR: no stub
 markers (`todo!`/`unimplemented!`/TODO/FIXME) in production code outside
-documented intentional stubs, `cargo test --workspace`,
+documented intentional stubs, `cargo test --workspace --exclude deskdive`,
 `cargo test --no-default-features` (no-QuickJS path),
 `HC_SOCKET=<missing> --check` exits nonzero and never passes on demo
 data, `--snapshot --demo` renders labelled demo, and self-review.py.
@@ -244,9 +244,10 @@ Then the critic pass, in the PR / how-why comment:
 ## Build / test / verify
 
 ```sh
-cargo build --workspace
-cargo test --workspace
-cargo test --workspace --no-default-features   # JSON-mod path, no C compiler
+cargo build --workspace --exclude deskdive
+cargo test --workspace --exclude deskdive
+cargo test --workspace --exclude deskdive --no-default-features   # JSON-mod path, no C compiler
+cargo check -p deskdive   # vendored desktop crate (refs #811); plain cargo build/test stays thin via default-members
 cargo run -p herdr-rtui -- --check --demo
 cargo run -p herdr-rtui -- --snapshot --demo
 cargo run -p herdr-rtui -- --help    # grouped help
