@@ -36,6 +36,7 @@ pub(crate) const API_CLASSES: &[(&str, &str)] = &[
     ("closeOverlay", "same"),
     ("commands", "approximated"),
     ("copyText", "rtui-only"),
+    ("exeDir", "rtui-only"),
     ("exec", "approximated"),
     ("feedbackAttachImages", "unsupported"),
     ("feedbackClearImages", "unsupported"),
