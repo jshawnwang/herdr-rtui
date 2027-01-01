@@ -600,11 +600,11 @@ fn annotate_panel(
                         let authored = map.get("action").and_then(|v| v.as_object()).cloned();
                         let descriptor = match authored {
                             Some(a) => ActionDescriptor {
-                                id: a
-                                    .get("id")
-                                    .and_then(|v| v.as_str())
-                                    .unwrap_or(&dispatch)
-                                    .to_string(),
+                                // Descriptor id is the dispatch
+                                // id (host handler lookup);
+                                // authored role/effect/confirm/
+                                // label are kept as restricted.
+                                id: dispatch.clone(),
                                 label: a
                                     .get("label")
                                     .and_then(|v| v.as_str())
@@ -1186,6 +1186,23 @@ impl ShareStore {
         out
     }
 
+    pub fn share_ids(&self) -> Vec<String> {
+        self.shares.keys().cloned().collect()
+    }
+
+    pub fn included_mod_names(&self, share_id: &str) -> Vec<String> {
+        self.shares
+            .get(share_id)
+            .map(|s| {
+                s.descriptor
+                    .included_mods
+                    .iter()
+                    .map(|m| m.name.clone())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     pub fn descriptor(&self, share_id: &str) -> Result<&TabDescriptor, ShareError> {
         self.shares
             .get(share_id)
@@ -1487,6 +1504,28 @@ impl ShareStore {
             .get_mut(share_id)
             .map(|s| std::mem::take(&mut s.mod_clicks))
             .unwrap_or_default()
+    }
+
+    /// Drain only one mod's queued clicks (dispatch loop
+    /// must never drop another mod's clicks).
+    pub fn drain_mod_clicks_for(
+        &mut self,
+        share_id: &str,
+        mod_name: &str,
+    ) -> Vec<ModClick> {
+        let Some(share) = self.shares.get_mut(share_id) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        share.mod_clicks.retain(|click| {
+            if click.mod_name == mod_name {
+                out.push(click.clone());
+                false
+            } else {
+                true
+            }
+        });
+        out
     }
 
     /// Guest hello version gate, kept beside authorize so
@@ -3397,6 +3436,139 @@ impl PaneSource for HcPaneSource {
     }
 }
 
+/// Convert headless panel rows (PanelHost wire shape)
+/// into a declarative UiNode tree for guest relay
+/// (refs #832 1d). Buttons keep dispatch id + label;
+/// authored descriptor role/effect/confirm is not
+/// carried through panel rows yet, so synthesized
+/// descriptors stay participant/mod (named remainder).
+pub fn panel_rows_to_tree(rows: &serde_json::Value) -> serde_json::Value {
+    fn convert(row: &serde_json::Value) -> Option<serde_json::Value> {
+        match row["kind"].as_str() {
+            Some("button") => Some(serde_json::json!({
+                "type": "button",
+                "text": row["label"].as_str().unwrap_or("button"),
+                "on_click": row["id"].as_str().unwrap_or(""),
+                "id": row["node_id"],
+                "tone": row["tone"],
+                // Authored descriptor carried through
+                // PanelHost rows (refs #832): an editor/
+                // desktop action stays restricted, never
+                // synthesized down to participant/mod.
+                "action": row["action"],
+            })),
+            Some("text") => Some(serde_json::json!({
+                "type": "text",
+                "text": row["text"].as_str().unwrap_or(""),
+            })),
+            Some("group") => {
+                let children: Vec<serde_json::Value> = row["rows"]
+                    .as_array()
+                    .map(|rows| rows.iter().filter_map(convert).collect())
+                    .unwrap_or_default();
+                Some(serde_json::json!({
+                    "type": "div",
+                    "title": row["label"],
+                    "children": children,
+                }))
+            }
+            Some(kind) => Some(serde_json::json!({
+                "type": "text",
+                "text": format!("({kind}: guest text fallback)"),
+            })),
+            None => None,
+        }
+    }
+    let children: Vec<serde_json::Value> = rows
+        .as_array()
+        .map(|rows| rows.iter().filter_map(convert).collect())
+        .unwrap_or_default();
+    serde_json::json!({"type": "v_flex", "children": children})
+}
+
+/// Host dispatch loop (refs #832 1d): the tab-share
+/// daemon hosts included mods once via PanelHost
+/// (QuickJS host-side, never guest-side), relays their
+/// panels, and dispatches queued participant clicks to
+/// the mod handler after the daemon descriptor check
+/// already ran at queue time. Mods not in the catalog
+/// are named in the daemon log, never silently skipped.
+#[cfg(unix)]
+fn spawn_mod_dispatch(
+    store: std::sync::Arc<std::sync::Mutex<ShareStore>>,
+    session: Option<String>,
+) {
+    std::thread::spawn(move || {
+        let cfg = crate::config::Config::load(&crate::config::Overrides {
+            session,
+            ..Default::default()
+        });
+        let catalog = crate::headless::mod_catalog(&cfg);
+        let host = crate::headless::PanelHost::new();
+        let mut announced: std::collections::HashSet<String> =
+            std::collections::HashSet::new();
+        loop {
+            std::thread::sleep(std::time::Duration::from_millis(250));
+            let shares = store.lock().unwrap().share_ids();
+            for share in shares {
+                let mods = store.lock().unwrap().included_mod_names(&share);
+                for mod_name in mods {
+                    let Some(entry) =
+                        catalog.iter().find(|e| e.name == mod_name)
+                    else {
+                        if announced.insert(format!("{share}/{mod_name}")) {
+                            eprintln!(
+                                "tab-share: mod {mod_name} not in catalog; panel/dispatch unavailable for share {share}"
+                            );
+                        }
+                        continue;
+                    };
+                    // Drain queued clicks for this mod.
+                    let clicks: Vec<ModClick> = store
+                        .lock()
+                        .unwrap()
+                        .drain_mod_clicks_for(&share, &mod_name);
+                    let mut outcome = None;
+                    for click in &clicks {
+                        match host.action(entry, &click.action) {
+                            Ok(o) => outcome = Some(o),
+                            Err(e) => eprintln!(
+                                "tab-share: dispatch {mod_name}:{} failed: {e}",
+                                click.action
+                            ),
+                        }
+                    }
+                    if outcome.is_none() {
+                        match host.panel(entry) {
+                            Ok(o) => outcome = Some(o),
+                            Err(e) => {
+                                if announced
+                                    .insert(format!("panel/{share}/{mod_name}"))
+                                {
+                                    eprintln!(
+                                        "tab-share: panel {mod_name} unavailable: {e}"
+                                    );
+                                }
+                                continue;
+                            }
+                        }
+                    }
+                    if let Some(outcome) = outcome {
+                        if outcome.changed || !clicks.is_empty() {
+                            let tree =
+                                panel_rows_to_tree(&outcome.tree["rows"]);
+                            let _ = store
+                                .lock()
+                                .unwrap()
+                                .set_mod_panel(&share, &mod_name, tree);
+                        }
+                    }
+                }
+            }
+        }
+    });
+}
+
 #[cfg(unix)]
 pub fn run_daemon(
     session: &Option<String>,
@@ -3431,6 +3603,7 @@ pub fn run_daemon(
             let _ = serve_guest_tls(listener, endpoint, lan_store, lan_source);
         });
     }
+    spawn_mod_dispatch(Arc::clone(&store), session.clone());
     let guest_store = Arc::clone(&store);
     std::thread::spawn(move || {
         let _ = guest_socket::serve_guest(guest_listener, guest_store, source);
@@ -5181,6 +5354,112 @@ pub fn host_share_tab(
     Ok((invite, qr))
 }
 
+/// Owner-client call helper (refs #832 1d host surface):
+/// one verb over the daemon owner socket, honest error
+/// when the daemon is absent.
+#[cfg(unix)]
+fn owner_call(
+    session: Option<&str>,
+    req: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    use std::io::{BufRead, BufReader, Write};
+    let owner_path = default_owner_socket_path(session)?;
+    let mut stream = std::os::unix::net::UnixStream::connect(&owner_path).map_err(|_| {
+        "tab share daemon not running — start: herdr-rtui --tab-share-daemon".to_string()
+    })?;
+    let mut reader = BufReader::new(
+        stream
+            .try_clone()
+            .map_err(|e| format!("tab share: {e}"))?,
+    );
+    writeln!(stream, "{req}").map_err(|e| format!("tab share: {e}"))?;
+    let mut line = String::new();
+    reader
+        .read_line(&mut line)
+        .map_err(|e| format!("tab share: {e}"))?;
+    let v: serde_json::Value =
+        serde_json::from_str(&line).map_err(|e| format!("tab share: {e}"))?;
+    if v["ok"] == true {
+        Ok(v["result"].clone())
+    } else {
+        Err(format!(
+            "tab share: {}",
+            v["error"].as_str().unwrap_or("daemon error")
+        ))
+    }
+}
+
+/// Host roster for one share: guests with role/expiry,
+/// marks (refs #832).
+#[cfg(unix)]
+pub fn host_roster(
+    session: Option<&str>,
+    share: &str,
+) -> Result<serde_json::Value, String> {
+    owner_call(
+        session,
+        serde_json::json!({"id": 1, "verb": "share.roster", "share": share}),
+    )
+}
+
+/// Host revokes one guest immediately (marks/asks/clicks
+/// cleared daemon-side, guest frame shows access-ended).
+#[cfg(unix)]
+pub fn host_revoke_guest(
+    session: Option<&str>,
+    share: &str,
+    guest: &str,
+) -> Result<serde_json::Value, String> {
+    owner_call(
+        session,
+        serde_json::json!({
+            "id": 1, "verb": "guest.revoke",
+            "share": share, "guest": guest,
+        }),
+    )
+}
+
+/// Host invites a Participant (and optionally their bound
+/// agent guest for ?ask) — returns (participant invite,
+/// agent token when requested). Editor invites are
+/// refused by the daemon by name, never downgraded.
+#[cfg(unix)]
+pub fn host_invite_participant(
+    session: Option<&str>,
+    share: &str,
+    label: &str,
+    with_agent: bool,
+) -> Result<(String, Option<String>), String> {
+    let guest_path = default_guest_socket_path(session)?;
+    let invited = owner_call(
+        session,
+        serde_json::json!({
+            "id": 1, "verb": "guest.invite", "share": share,
+            "label": label, "role": "participant",
+            "socket": guest_path.to_string_lossy(),
+        }),
+    )?;
+    let invite = invited["invite"]
+        .as_str()
+        .ok_or("tab share: daemon returned no invite")?
+        .to_string();
+    let participant = invited["guest"].as_str().unwrap_or("").to_string();
+    let agent_token = if with_agent && !participant.is_empty() {
+        let minted = owner_call(
+            session,
+            serde_json::json!({
+                "id": 2, "verb": "guest.mint", "share": share,
+                "label": format!("{label}-agent"), "kind": "agent",
+                "role": "participant", "agent_for": participant,
+            }),
+        )?;
+        minted["token"].as_str().map(str::to_string)
+    } else {
+        None
+    };
+    Ok((invite, agent_token))
+}
+
 #[cfg(test)]
 mod host_flow_tests {
     use super::*;
@@ -6057,5 +6336,161 @@ mod guest_ui_tests {
         let joined = frame.join("\n");
         assert!(!joined.contains("[1 clock:Refresh]"), "{joined}");
         assert!(frame[9].starts_with("viewer: point only"), "{frame:?}");
+    }
+}
+
+// ---- Host surface + dispatch sub-slice 1d (refs #832) ----
+#[cfg(test)]
+mod host_dispatch_tests {
+    use super::*;
+
+    #[test]
+    fn panel_rows_to_tree_832() {
+        let tree = panel_rows_to_tree(&serde_json::json!([
+            {"kind": "text", "text": "12:00"},
+            {"kind": "button", "id": "refresh", "label": "Refresh"},
+            {"kind": "group", "label": "More", "rows": [
+                {"kind": "button", "id": "stop", "label": "Stop"}
+            ]},
+            {"kind": "canvas"},
+        ]));
+        assert_eq!(tree["type"], "v_flex");
+        assert_eq!(tree["children"][1]["type"], "button");
+        assert_eq!(tree["children"][1]["on_click"], "refresh");
+        assert_eq!(tree["children"][2]["children"][0]["on_click"], "stop");
+        assert!(
+            tree["children"][3]["text"]
+                .as_str()
+                .unwrap()
+                .contains("canvas"),
+            "{tree}"
+        );
+    }
+
+    #[test]
+    fn drain_clicks_for_one_mod_keeps_others_832() {
+        let mut store = ShareStore::new();
+        let descriptor = TabDescriptor {
+            tab_id: "tab-1".into(),
+            name: "work".into(),
+            tree: PaneTree::leaf("a"),
+            float_pane: None,
+            included_mods: vec![
+                ModInclusion {
+                    name: "clock".into(),
+                    private: false,
+                },
+                ModInclusion {
+                    name: "counter".into(),
+                    private: false,
+                },
+            ],
+            allow_private_mods: false,
+        };
+        let share = store.create_share(descriptor).unwrap();
+        for (mod_name, action) in [("clock", "refresh"), ("counter", "inc")] {
+            store
+                .set_mod_panel(
+                    &share,
+                    mod_name,
+                    serde_json::json!({"type": "button", "text": action,
+                                       "on_click": action}),
+                )
+                .unwrap();
+            store
+                .queue_mod_click(
+                    &share,
+                    "guest-1",
+                    GuestRole::Participant,
+                    mod_name,
+                    action,
+                    false,
+                    1,
+                )
+                .unwrap();
+        }
+        let drained = store.drain_mod_clicks_for(&share, "clock");
+        assert_eq!(drained.len(), 1);
+        assert_eq!(drained[0].action, "refresh");
+        let rest = store.drain_mod_clicks(&share);
+        assert_eq!(rest.len(), 1);
+        assert_eq!(rest[0].mod_name, "counter");
+    }
+}
+
+// ---- Authored descriptor through PanelHost (refs #832) ----
+#[cfg(test)]
+mod authored_descriptor_tests {
+    use super::*;
+
+    #[test]
+    fn authored_editor_desktop_refused_participant_dispatches_832() {
+        // PanelHost rows as headless panel_rows emits them
+        // for authored descriptors: editor-role and
+        // desktop-effect actions must stay restricted for
+        // a Participant; participant/mod still queues.
+        let rows = serde_json::json!([
+            {"kind": "button", "id": "refresh", "label": "Refresh",
+             "action": {"id": "refresh", "label": "Refresh",
+                        "role": "participant", "effect": "mod",
+                        "confirm": false}},
+            {"kind": "button", "id": "type_it", "label": "Type",
+             "action": {"id": "type_it", "label": "Type",
+                        "role": "editor", "effect": "pane-input",
+                        "confirm": false}},
+            {"kind": "button", "id": "stop", "label": "Stop",
+             "action": {"id": "stop", "label": "Stop",
+                        "role": "participant", "effect": "desktop",
+                        "confirm": false}},
+        ]);
+        let tree = panel_rows_to_tree(&rows);
+        let mut store = ShareStore::new();
+        let descriptor = TabDescriptor {
+            tab_id: "tab-1".into(),
+            name: "work".into(),
+            tree: PaneTree::leaf("a"),
+            float_pane: None,
+            included_mods: vec![ModInclusion {
+                name: "clock".into(),
+                private: false,
+            }],
+            allow_private_mods: false,
+        };
+        let share = store.create_share(descriptor).unwrap();
+        store.set_mod_panel(&share, "clock", tree).unwrap();
+        for (action, needle) in [
+            ("type_it", "needs role editor"),
+            ("stop", "effect desktop"),
+        ] {
+            let err = store
+                .queue_mod_click(
+                    &share,
+                    "guest-1",
+                    GuestRole::Participant,
+                    "clock",
+                    action,
+                    true,
+                    1,
+                )
+                .unwrap_err();
+            assert!(
+                format!("{err:?}").contains(needle),
+                "{action}: {err:?}"
+            );
+        }
+        store
+            .queue_mod_click(
+                &share,
+                "guest-1",
+                GuestRole::Participant,
+                "clock",
+                "refresh",
+                false,
+                1,
+            )
+            .unwrap();
+        let clicks = store.drain_mod_clicks(&share);
+        assert_eq!(clicks.len(), 1);
+        assert_eq!(clicks[0].action, "refresh");
     }
 }
