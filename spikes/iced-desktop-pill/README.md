@@ -30,8 +30,10 @@ you unpacked into. It needs an X11 display (`$DISPLAY`).
 
 ## Runtime needs
 
-Directly linked (`DT_NEEDED`, verified in CI): libc, libm, libgcc_s —
-the base system libraries any RHEL 8 machine already has.
+Directly linked (`DT_NEEDED`, verified in CI): `libc.so.6`,
+`libm.so.6`, `libdl.so.2`, `libpthread.so.0`, `libgcc_s.so.1` and
+`ld-linux-x86-64.so.2` — the base glibc system libraries any RHEL 8
+machine already has.
 
 Loaded at runtime via `dlopen` (not in `DT_NEEDED`, so `ldd` will not
 show them): winit's keyboard handling loads `libxkbcommon.so.0` and
