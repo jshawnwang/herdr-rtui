@@ -74,7 +74,7 @@ agent skill：`herdr-rtui --skill`
 （[skills/herdr-rtui/SKILL.md](skills/herdr-rtui/SKILL.md)）·
 `herdr-rtui --help` 可看分組旗標與範例。
 
-狀態：**v0.2.15。** 預設側邊欄 + 終端機（啟用 mod 前不顯示 mod 面板；
+狀態：**v0.3.0 開發中**（最新正式版 v0.2.15；尚無 0.3.0 tag/npm）。 預設側邊欄 + 終端機（啟用 mod 前不顯示 mod 面板；
 啟用後依 manifest `place`/`size` dock 在右側，#195），採 Zellij 風格的連通邊框、
 分頁列與狀態列；mods 支援 ES module imports、PTY pane、async mods、
 透過 `events.subscribe` 的即時更新、給 herdr-app 風格 mods 的
@@ -160,6 +160,18 @@ pane 中顯示 `terminal.read` 輸出、從聚焦的 pane 執行
 socket 回應時，側邊欄資料是 demo 資料並會如此標示。每個功能的
 逐步說明：[使用者指南的功能索引](docs/user-guide.md#feature-index-by-issue)
 與[功能導覽](docs/user-guide.md#feature-tour-step-by-step)。
+
+**0.3.0 — daemon 是大腦，許多 face（開發中，尚未發布；最新正式版
+v0.2.15）。** GUI 很好，但我們是 CLI 派的 — daemon 是大腦，
+TUI / web / desktop 是它的 face，終端機仍是第一級 face：DeskDive 以 crate 形式 vendored
+（`crates/vendor/deskdive/`，refs #811），headless daemon 可用
+`--headless --desktop` 把 rtui 階段（COMMAND/HANDOVER/BLOCKED，
+來自 daemon 狀態）顯示在桌面 HUD 上（glibc daemon build；
+僅觀察/階段，無操作）。thin TUI 維持 static musl binary、
+無 GUI stack。下一步見 [roadmap](docs/roadmap.zh-TW.md)：
+QuickJS mods 移入 daemon core、thin TUI face、Pi built-in —
+標示為 roadmap，尚未出貨。UNVERIFIED：真實桌面執行、
+Wayland/COSMIC、IME、Windows/macOS/Android 桌面介面。
 
 ## 我們自己的功能，對照 upstream
 
@@ -1553,6 +1565,26 @@ pickers、resize、settings、scrollback、copy mode）列在 mod
 Socket adapter 本身只連到既有 socket，讀取 timeout 800 ms。
 另外，TUI 啟動時若沒有 socket 回應，會自動啟動 `hc`（除非停用；
 `--check`／`--snapshot`／`--demo` 永遠不啟動）——見上方安裝章節。
+
+架構，從你坐的位置（Rio）往下 — 每個 block 左上角是誰的、
+做什麼寫在下面；底部 block 分開，face 可替換：
+
+```text
+Rio · 你坐的位置 — 你的終端機，打字永不被偷
+├─ ours · TUI face — 下面是 Ratatui，Zellij style 只在這裡
+├─ ours · web face — dashboard、declarative cards
+└─ DeskDive vendored · desktop face — HUD 階段，僅觀察
+ours · daemon 大腦 — 一個大腦，每個 face 渲染它
+   （QuickJS mods 移入 core：roadmap，尚未出貨）
+├─ upstream · herdr-core (hc) — live terminals + agents
+└─ roadmap · Pi built-in — agent 在 daemon QuickJS 內，尚未出貨
+```
+
+## Roadmap
+
+見 [docs/roadmap.zh-TW.md](docs/roadmap.zh-TW.md) — 已出貨的 0.3.0 base、
+下一步 slices（QuickJS 移入 daemon core、thin TUI、Pi built-in）、
+以及真實執行證明前保持 UNVERIFIED 的項目。
 
 ## 下一步
 

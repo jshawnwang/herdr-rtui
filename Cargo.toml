@@ -11,7 +11,7 @@ exclude = ["vendor/herdr-shell", "vendor/herdr-shell/rquickjs-compat"]
 [workspace.package]
 edition = "2021"
 license = "Apache-2.0"
-version = "0.2.15"
+version = "0.3.0"
 
 [workspace.dependencies]
 ratatui = "0.30"

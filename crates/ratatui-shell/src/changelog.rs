@@ -107,6 +107,17 @@ fn parse_changelog_for(md: &str, current_version: &str) -> Vec<ChangelogEntry> {
         }
     }
     flush(&mut entries, &mut body_lines);
+    // In-development version ahead of the changelog (e.g. 0.3.0
+    // switched before its release assembles): the Unreleased
+    // entry is this build's current entry, never a past release
+    // dressed as current.
+    if !entries.iter().any(|e| e.current) {
+        if let Some(unreleased) =
+            entries.iter_mut().find(|e| e.version == "Unreleased")
+        {
+            unreleased.current = true;
+        }
+    }
     entries
 }
 
@@ -243,19 +254,27 @@ First release notes.
     }
 
     #[test]
+    fn version_ahead_of_changelog_marks_unreleased_current() {
+        let entries = parse_changelog_for(FIXTURE, "9.9.9");
+        assert!(entries[0].current);
+        assert_eq!(entries.iter().filter(|e| e.current).count(), 1);
+    }
+
+    #[test]
     fn embedded_changelog_has_current_release() {
         let entries = entries();
         assert!(entries.len() >= 2, "{entries:?}");
-        // An Unreleased section may sit above the current
-        // release; it is never the current entry.
-        if entries[0].version == "Unreleased" {
-            assert!(!entries[0].current);
-            assert!(entries[0].date.is_none());
-        }
         let current: Vec<_> = entries.iter().filter(|e| e.current).collect();
         assert_eq!(current.len(), 1, "exactly one current entry");
-        assert_eq!(current[0].version, CURRENT_VERSION);
-        assert!(current[0].date.is_some());
+        if CHANGELOG_MD.contains(&format!("## {CURRENT_VERSION}")) {
+            assert_eq!(current[0].version, CURRENT_VERSION);
+            assert!(current[0].date.is_some());
+        } else {
+            // Version switched ahead of release: Unreleased is
+            // current, no date claimed.
+            assert_eq!(current[0].version, "Unreleased");
+            assert!(current[0].date.is_none());
+        }
         assert!(CHANGELOG_MD.starts_with("# Changelog"));
     }
 

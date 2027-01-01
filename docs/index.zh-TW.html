@@ -96,12 +96,13 @@ footer{color:var(--muted);font-size:.88rem;margin-top:2rem}
     <button data-space="download" aria-current="false"><span class="dot" style="color:#c792ea">●</span>下載</button>
     <button data-space="whats-new" aria-current="false"><span class="dot" style="color:#7ee787">●</span>最新消息</button>
     <button data-space="mods" aria-current="false"><span class="dot" style="color:#ff5555">●</span>mods</button>
+    <button data-space="architecture" aria-current="false"><span class="dot" style="color:#ffc440">●</span>架構</button>
     <button data-space="story" aria-current="false"><span class="dot" style="color:#8fa3bf">●</span>故事</button>
   </nav>
   <main>
   <section id="home" data-pane="home" class="on">
-    <h1 class="slogan">快速的 Ratatui client，<br>為 CLI 愛好者而做。</h1>
-    <p class="subslogan">我們愛 shell — 而 QuickJS 是 AI 的新 shell。</p>
+    <h1 class="slogan">終端機優先，桌面感知。</h1>
+    <p class="subslogan">GUI 很好，但我們是 CLI 派的 — 現在加上桌面 HUD 階段、QuickJS 移入 core、thin TUI 即將到來（roadmap）。</p>
     <div class="shiny">
       <a class="c1" href="#try" data-goto="try">✦ 瀏覽器裡的真 Linux</a>
       <a class="c3" href="#story" data-goto="story">📱 Android app · dev</a>
@@ -111,6 +112,7 @@ footer{color:var(--muted);font-size:.88rem;margin-top:2rem}
       <a class="c7" href="#mods" data-goto="mods">🧩 JS mods，hot reload</a>
       <a class="c8" href="#story" data-goto="story">🐶 Dogfood：同一個 agent、同一個 pane</a>
     </div>
+    <p><strong>0.3.0 開發中 — daemon 是大腦，許多 face。</strong>GUI 很好，但我們是 CLI 派的：daemon 是大腦，TUI / web / desktop 是它的 face。DeskDive 以 crate 形式 vendored，daemon 可用 <code>--headless --desktop</code> 把 rtui 階段（COMMAND/HANDOVER/BLOCKED）顯示在桌面 HUD 上（僅觀察/階段）；終端機仍是第一級 face。最新正式版仍是 v0.2.15 — 尚無 0.3.0 tag/npm。Roadmap：QuickJS mods 移入 daemon core、thin TUI、Pi built-in（標示為 roadmap，尚未出貨）。</p>
     <p>剛開始自己 dogfood — 真的很喜歡。Static musl binary、內建 hc、內建 JS mods（也能自己寫）、split panes、鍵盤優先 + 滑鼠友善。不用安裝，在瀏覽器裡試真的 hc + 真的 shell。</p>
     <div class="buttons">
       <a href="try.html">▶ 在瀏覽器試真的 hc + shell</a>
@@ -146,6 +148,7 @@ footer{color:var(--muted);font-size:.88rem;margin-top:2rem}
     <div class="card"><h3>即時事件</h3><p>真實的 <code>events.subscribe</code> 訂閱，含 heartbeat 與重連。</p></div>
     <div class="card"><h3>點擊派發</h3><p>按鈕可點擊；鍵盤與滑鼠都能用。</p></div>
     <div class="card"><h3>Headless protocol</h3><p><code>--headless</code> 服務其他 frontend（0600 Unix socket、JSON-lines snapshot + focus/ask/send/handover commands + universal mods badge/state/commands + declarative panel tree（button/input/image/group/canvas/pty snapshot，含 live data + background ticker + async hc/exec/llm、project mods trust-gated））——VS Code extension 在 <code>vscode/</code>。</p></div>
+    <div class="card"><h3>Desktop HUD（0.3.0 dev）</h3><p>Vendored DeskDive crate 在 daemon 內：<code>--headless --desktop</code> 顯示來自 daemon 狀態的 COMMAND/HANDOVER/BLOCKED。Thin TUI 維持 static musl、無 GUI stack。真實桌面/Wayland/IME UNVERIFIED。</p></div>
     <div class="card"><h3>Snapshot CI</h3><p>GitHub Actions 每次 push 渲染文字 snapshot 並錄製 asciinema cast。</p></div>
     </div>
   </section>
@@ -196,8 +199,9 @@ mkdir -p herdr-rtui-dev &amp;&amp; tar xzf herdr-rtui-dev.tar.gz -C herdr-rtui-d
     <ul>
       <li>Global config 編輯器（refs #787 slice 2）：dashboard Config <strong>Global</strong> tab 編輯 global <code>settings.json</code>——prefix press-to-capture（點一下、按下 chord；plain keys 與 <code>ctrl+g</code> lock 具名拒絕、永不保存；也可打字輸入 chord）、theme picker 與 <code>/config</code> scalar toggles——每列 source badge（<code>settings.json</code>/<code>default</code>/<code>CLI</code>）+ Reset（Reset 只移除該 key），保留 unknown keys、invalid existing JSON 拒絕且永不覆寫、atomic writes、在已連線 TUI 即時套用（restart-labelled 列具名，如 <code>start_mode</code>）。TUI 裡 <code>/config prefix ctrl+a</code> 用同一 validator。Complex keys 與 keys editor 仍為後續；pinned-mods 的 TUI dock 套用仍為具名 remainder。UNVERIFIED：Windows/macOS/Android/GUI/LAN/phone，browser-reserved chords（如 ctrl+t）無法 capture——改打字輸入。</li>
       <li>DeskDive applet mod slice 1，僅 observe（refs #796）：pin <code>&quot;deskdive&quot;</code> 以 MCP 遙控獨立的 pinned DeskDive 程序（永不嵌入）——狀態點 colour-wins（idle dim / watching / acting+step 顯示 / blocked amber / handover / error red 具名）、discovery config → PATH → herdr-rtui 旁且缺 binary 時為具名 unavailable 狀態 + next action、health/version/start/stop、panel workspace/target/last observe、semantic-first observe（ROI 未變 = 無 image，ROI 改變 = crop），並透過既有 <code>publish-card</code> bridge 發佈相同狀態的 dashboard card（web face 關閉時具名 gap）。Slice 1 無 actuation；overlay pointing 為 X11 first、Wayland later。新 pure-info host binding <code>herdr.exeDir()</code>（rtui extension）讓 mod 找到 rtui 旁的 bundled siblings/companion binaries。UNVERIFIED：真實 DeskDive binary 於 live desktop、Windows/macOS/Android、Wayland overlay。</li>
-      <li>DeskDive base slice 1，僅在獨立的 <code>deskdive</code> branch（refs #811）：DeskDive v0.5.2 vendored 於 <code>crates/vendor/deskdive/</code>，含 pin/sync log、編號 local patches 與 licenses，workspace wiring 保持 thin TUI 為 <code>default-members</code>，並升級 Ratatui 0.30 + crossterm 0.29。不在 <code>main</code> 或 dev builds；尚未接上 desktop face，現有 TUI 不變。UNVERIFIED：真實 desktop run、Wayland/COSMIC、IME、Windows/macOS/Android faces。</li>
-      <li>DeskDive base slice 2，同一 branch（refs #811）：headless daemon 以 <code>desktop</code> Cargo feature import vendored DeskDive crate；<code>--headless --desktop</code> 以 DeskDive HUD 顯示 rtui phase（COMMAND/HANDOVER/BLOCKED，來自 daemon state），CI 含 AlmaLinux 8 glibc ≤2.28 daemon build proof。musl thin build 不變，並具名 feature unavailable。UNVERIFIED：真實 desktop run、Wayland/COSMIC、IME、Windows/macOS/Android faces。</li>
+      <li>DeskDive base slice 1，經獨立的 <code>deskdive</code> branch 合併進 <code>main</code>，作為 0.3.0（開發中，尚未發布）（refs #811）：DeskDive v0.5.2 vendored 於 <code>crates/vendor/deskdive/</code>，含 pin/sync log、編號 local patches 與 licenses，workspace wiring 保持 thin TUI 為 <code>default-members</code>，並升級 Ratatui 0.30 + crossterm 0.29。現有 TUI 不變，維持 static musl。UNVERIFIED：真實 desktop run、Wayland/COSMIC、IME、Windows/macOS/Android faces。</li>
+      <li>DeskDive base slice 2（refs #811）：headless daemon 以 <code>desktop</code> Cargo feature import vendored DeskDive crate；<code>--headless --desktop</code> 以 DeskDive HUD 顯示 rtui phase（COMMAND/HANDOVER/BLOCKED，來自 daemon state），CI 含 AlmaLinux 8 glibc ≤2.28 daemon build proof。musl thin build 不變，並具名 feature unavailable。UNVERIFIED：真實 desktop run、Wayland/COSMIC、IME、Windows/macOS/Android faces。</li>
+      <li>版本切換為 0.3.0 開發中，含新 README/roadmap/mainpage DeskDive story（refs #811）；最新正式版仍是 v0.2.15，尚無 0.3.0 tag/npm。UNVERIFIED：真實 desktop run、Wayland/COSMIC、IME。</li>
     </ul>
     <!-- END GENERATED whats-new -->
     <p class="muted">已發布條目在 <a href="https://github.com/jshawnwang/herdr-rtui/blob/main/CHANGELOG.md">CHANGELOG</a>（英文）；這份清單是下一個 release 從各 PR fragments 組裝的內容。</p>
@@ -219,6 +223,24 @@ export default v_flex(
       <a class="alt" href="gallery.html">Mod 畫廊（英文）</a>
       <a class="alt" href="https://github.com/jshawnwang/herdr-rtui/blob/main/docs/user-guide.md">使用者指南（英文）</a>
     </div>
+  </section>
+  <section id="architecture" data-pane="architecture">
+    <h2>架構 — daemon 是大腦，許多 face</h2>
+    <p>從你坐的位置開始：<strong>Rio</strong>，你的終端機。下面 face 分開 — 顏色就是意義，每個 block 左上角的名字說它是誰的，做什麼寫在下面。</p>
+    <div style="display:grid;gap:.5rem;max-width:760px">
+      <div style="border:2px solid #8fa3bf;border-radius:10px;padding:.5rem .8rem"><small style="color:#8fa3bf">Rio · 你坐的位置</small><br><strong>你的終端機</strong> — 鍵盤優先，打字永不被偷</div>
+      <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:.5rem">
+        <div style="border:2px solid #39ff14;border-radius:10px;padding:.5rem .8rem"><small style="color:#39ff14">ours · TUI face</small><br><strong>下面是 Ratatui</strong><br>Zellij style 只在這裡：panes、tabs、stack、sidebar</div>
+        <div style="border:2px solid #00d4ff;border-radius:10px;padding:.5rem .8rem"><small style="color:#00d4ff">ours · web face</small><br><strong>Dashboard</strong><br>本機 web face、declarative cards、approve/choose</div>
+        <div style="border:2px solid #c792ea;border-radius:10px;padding:.5rem .8rem"><small style="color:#c792ea">DeskDive vendored · desktop face</small><br><strong>Desktop HUD</strong><br>階段 COMMAND/HANDOVER/BLOCKED，僅觀察（0.3.0 dev）</div>
+      </div>
+      <div style="border:2px solid #ffc440;border-radius:10px;padding:.5rem .8rem"><small style="color:#ffc440">ours · daemon 大腦</small><br><strong>Headless daemon</strong> — 一個大腦，每個 face 渲染它；QuickJS mods 移入 core 是 roadmap，尚未出貨</div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:.5rem">
+        <div style="border:2px solid #8fa3bf;border-radius:10px;padding:.5rem .8rem"><small style="color:#8fa3bf">upstream · herdr-core (hc)</small><br><strong>Live terminals + agents</strong><br>狀態留在這裡，face 保持 thin</div>
+        <div style="border:2px dashed #8fa3bf;border-radius:10px;padding:.5rem .8rem"><small style="color:#8fa3bf">roadmap · Pi built-in</small><br><strong>Agent 在 daemon QuickJS 內</strong><br>標示為 roadmap，尚未出貨</div>
+      </div>
+    </div>
+    <p class="muted">底部 block 刻意分開：face 可替換，大腦和 hc 不行。UNVERIFIED：真實桌面/Wayland/IME。</p>
   </section>
   <section id="story" data-pane="story">
     <h2>這是怎麼做出來的</h2>
