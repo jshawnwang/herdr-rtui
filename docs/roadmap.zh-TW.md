@@ -32,6 +32,20 @@ UNVERIFIED：真實桌面執行、Wayland/COSMIC portal、IME、
 Windows/macOS/Android 桌面介面、真實顯示器上的 HUD label
 位置、daemon tarball 打包。
 
+架構，從你坐的位置（Rio）往下 — 每個 block 左上角是誰的、
+做什麼寫在下面；底部 block 分開，face 可替換：
+
+```text
+Rio · 你坐的位置 — 你的終端機，打字永不被偷
+├─ ours · TUI face — 下面是 Ratatui，Zellij style 只在這裡
+├─ ours · web face — dashboard、declarative cards
+└─ DeskDive vendored · desktop face — HUD 階段，僅觀察
+ours · daemon 大腦 — 一個大腦，每個 face 渲染它
+   （QuickJS mods 移入 core：roadmap，尚未出貨）
+├─ upstream · herdr-core (hc) — live terminals + agents
+└─ roadmap · Pi built-in — agent 在 daemon QuickJS 內，尚未出貨
+```
+
 ## 下一步（roadmap，尚未出貨）
 
 1. **QuickJS 移入 daemon core。** Mods 在 daemon 端執行；

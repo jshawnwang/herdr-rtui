@@ -96,6 +96,7 @@ footer{color:var(--muted);font-size:.88rem;margin-top:2rem}
     <button data-space="download" aria-current="false"><span class="dot" style="color:#c792ea">●</span>download</button>
     <button data-space="whats-new" aria-current="false"><span class="dot" style="color:#7ee787">●</span>what's new</button>
     <button data-space="mods" aria-current="false"><span class="dot" style="color:#ff5555">●</span>mods</button>
+    <button data-space="architecture" aria-current="false"><span class="dot" style="color:#ffc440">●</span>architecture</button>
     <button data-space="story" aria-current="false"><span class="dot" style="color:#8fa3bf">●</span>story</button>
   </nav>
   <main>
@@ -222,6 +223,24 @@ export default v_flex(
       <a class="alt" href="gallery.html">Mod gallery</a>
       <a class="alt" href="https://github.com/jshawnwang/herdr-rtui/blob/main/docs/user-guide.md">User guide</a>
     </div>
+  </section>
+  <section id="architecture" data-pane="architecture">
+    <h2>Architecture — daemon brain, many faces</h2>
+    <p>Start where you sit: <strong>Rio</strong>, your terminal. Below it the faces split — colour is meaning, the name at each block's top-left says whose it is, and what it does sits below.</p>
+    <div style="display:grid;gap:.5rem;max-width:760px">
+      <div style="border:2px solid #8fa3bf;border-radius:10px;padding:.5rem .8rem"><small style="color:#8fa3bf">Rio · where you sit</small><br><strong>Your terminal</strong> — keyboard first, typing never stolen</div>
+      <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:.5rem">
+        <div style="border:2px solid #39ff14;border-radius:10px;padding:.5rem .8rem"><small style="color:#39ff14">ours · TUI face</small><br><strong>Ratatui below</strong><br>Zellij style lives here only: panes, tabs, stack, sidebar</div>
+        <div style="border:2px solid #00d4ff;border-radius:10px;padding:.5rem .8rem"><small style="color:#00d4ff">ours · web face</small><br><strong>Dashboard</strong><br>Local web face, declarative cards, approve/choose</div>
+        <div style="border:2px solid #c792ea;border-radius:10px;padding:.5rem .8rem"><small style="color:#c792ea">DeskDive vendored · desktop face</small><br><strong>Desktop HUD</strong><br>Phase COMMAND/HANDOVER/BLOCKED, observe only (0.3.0 dev)</div>
+      </div>
+      <div style="border:2px solid #ffc440;border-radius:10px;padding:.5rem .8rem"><small style="color:#ffc440">ours · daemon brain</small><br><strong>Headless daemon</strong> — one brain, every face renders it; QuickJS mods into the core is roadmap, not shipped</div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:.5rem">
+        <div style="border:2px solid #8fa3bf;border-radius:10px;padding:.5rem .8rem"><small style="color:#8fa3bf">upstream · herdr-core (hc)</small><br><strong>Live terminals + agents</strong><br>State stays here, faces stay thin</div>
+        <div style="border:2px dashed #8fa3bf;border-radius:10px;padding:.5rem .8rem"><small style="color:#8fa3bf">roadmap · Pi built-in</small><br><strong>Agent in daemon QuickJS</strong><br>Labelled roadmap, not shipped</div>
+      </div>
+    </div>
+    <p class="muted">Bottom blocks split on purpose: faces are replaceable, the brain and hc are not. UNVERIFIED: real desktop/Wayland/IME.</p>
   </section>
   <section id="story" data-pane="story">
     <h2>How this was built</h2>

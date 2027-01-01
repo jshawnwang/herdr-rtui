@@ -96,6 +96,7 @@ footer{color:var(--muted);font-size:.88rem;margin-top:2rem}
     <button data-space="download" aria-current="false"><span class="dot" style="color:#c792ea">●</span>下載</button>
     <button data-space="whats-new" aria-current="false"><span class="dot" style="color:#7ee787">●</span>最新消息</button>
     <button data-space="mods" aria-current="false"><span class="dot" style="color:#ff5555">●</span>mods</button>
+    <button data-space="architecture" aria-current="false"><span class="dot" style="color:#ffc440">●</span>架構</button>
     <button data-space="story" aria-current="false"><span class="dot" style="color:#8fa3bf">●</span>故事</button>
   </nav>
   <main>
@@ -222,6 +223,24 @@ export default v_flex(
       <a class="alt" href="gallery.html">Mod 畫廊（英文）</a>
       <a class="alt" href="https://github.com/jshawnwang/herdr-rtui/blob/main/docs/user-guide.md">使用者指南（英文）</a>
     </div>
+  </section>
+  <section id="architecture" data-pane="architecture">
+    <h2>架構 — daemon 是大腦，許多 face</h2>
+    <p>從你坐的位置開始：<strong>Rio</strong>，你的終端機。下面 face 分開 — 顏色就是意義，每個 block 左上角的名字說它是誰的，做什麼寫在下面。</p>
+    <div style="display:grid;gap:.5rem;max-width:760px">
+      <div style="border:2px solid #8fa3bf;border-radius:10px;padding:.5rem .8rem"><small style="color:#8fa3bf">Rio · 你坐的位置</small><br><strong>你的終端機</strong> — 鍵盤優先，打字永不被偷</div>
+      <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:.5rem">
+        <div style="border:2px solid #39ff14;border-radius:10px;padding:.5rem .8rem"><small style="color:#39ff14">ours · TUI face</small><br><strong>下面是 Ratatui</strong><br>Zellij style 只在這裡：panes、tabs、stack、sidebar</div>
+        <div style="border:2px solid #00d4ff;border-radius:10px;padding:.5rem .8rem"><small style="color:#00d4ff">ours · web face</small><br><strong>Dashboard</strong><br>本機 web face、declarative cards、approve/choose</div>
+        <div style="border:2px solid #c792ea;border-radius:10px;padding:.5rem .8rem"><small style="color:#c792ea">DeskDive vendored · desktop face</small><br><strong>Desktop HUD</strong><br>階段 COMMAND/HANDOVER/BLOCKED，僅觀察（0.3.0 dev）</div>
+      </div>
+      <div style="border:2px solid #ffc440;border-radius:10px;padding:.5rem .8rem"><small style="color:#ffc440">ours · daemon 大腦</small><br><strong>Headless daemon</strong> — 一個大腦，每個 face 渲染它；QuickJS mods 移入 core 是 roadmap，尚未出貨</div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:.5rem">
+        <div style="border:2px solid #8fa3bf;border-radius:10px;padding:.5rem .8rem"><small style="color:#8fa3bf">upstream · herdr-core (hc)</small><br><strong>Live terminals + agents</strong><br>狀態留在這裡，face 保持 thin</div>
+        <div style="border:2px dashed #8fa3bf;border-radius:10px;padding:.5rem .8rem"><small style="color:#8fa3bf">roadmap · Pi built-in</small><br><strong>Agent 在 daemon QuickJS 內</strong><br>標示為 roadmap，尚未出貨</div>
+      </div>
+    </div>
+    <p class="muted">底部 block 刻意分開：face 可替換，大腦和 hc 不行。UNVERIFIED：真實桌面/Wayland/IME。</p>
   </section>
   <section id="story" data-pane="story">
     <h2>這是怎麼做出來的</h2>

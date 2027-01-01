@@ -33,6 +33,21 @@ UNVERIFIED: real desktop run, Wayland/COSMIC portal, IME,
 Windows/macOS/Android desktop faces, HUD label placement on a
 real display, daemon tarball packaging.
 
+Architecture, from where you sit (Rio) down — name at each
+block's top-left is whose it is, what it does below; bottom
+blocks split, faces are replaceable:
+
+```text
+Rio · where you sit — your terminal, typing never stolen
+├─ ours · TUI face — Ratatui below, Zellij style here only
+├─ ours · web face — dashboard, declarative cards
+└─ DeskDive vendored · desktop face — HUD phase, observe only
+ours · daemon brain — one brain, every face renders it
+   (QuickJS mods into the core: roadmap, not shipped)
+├─ upstream · herdr-core (hc) — live terminals + agents
+└─ roadmap · Pi built-in — agent in daemon QuickJS, not shipped
+```
+
 ## Next (roadmap, not shipped)
 
 1. **QuickJS into the daemon core.** Mods run daemon-side;
