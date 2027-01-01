@@ -328,7 +328,7 @@ Config flags: `--config <file>`, `--app-home <path>`, `--theme <name>`,
 `--click-bar <full|compact|off>`, `--space-color <auto|off>`,
 `--pinned-mod <name|path>` (repeatable), `--no-tab-bar`,
 `--no-status-bar`, `--no-sidebar`, `--show-sidebar`, `--no-config`.
-Current release: v0.2.15 (`herdr-rtui --version`; dev builds stamp
+Current release: v0.2.15; 0.3.0 in development (DeskDive base refs #811, no tag/npm yet; roadmap docs/roadmap.md) (`herdr-rtui --version`; dev builds stamp
 `0.2.16-pr<PR>-MMDDHHMM`).
 Exit codes: herdr-rtui `0` ok, `1` runtime/mod error, `2` bad argument.
 convert-mod `0` nothing unsupported, `2` unsupported findings, `1` error.
