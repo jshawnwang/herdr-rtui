@@ -120,7 +120,8 @@ herdr-rtui --snapshot --demo --mod <name>
 
 Snapshot every installed mod (gallery rule). For a PR: issue
 first, small PR, cast + screenshot evidence, how/why comment,
-`ready-to-review` label — do not close the issue yourself.
+`ready-to-review` label — -R verifies in `main` + dev build and
+closes on PASS; do not close your own work without that check.
 
 ## 7. Report template
 
