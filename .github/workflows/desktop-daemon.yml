@@ -1,0 +1,105 @@
+name: desktop-daemon
+
+# Glibc daemon build (refs #811 slice 2): herdr-rtui with the
+# `desktop` feature (vendored DeskDive HUD) built in an
+# AlmaLinux 8 container so glibc symbols stay <= 2.28 for
+# RHEL 8-class machines. The musl thin build never enables
+# this feature. Xvfb smoke is a fixture, labelled as such;
+# a real desktop run is the owner's verdict.
+on:
+  push:
+    paths:
+      - "crates/herdr-rtui/**"
+      - "crates/vendor/deskdive/**"
+      - ".github/workflows/desktop-daemon.yml"
+  pull_request:
+    paths:
+      - "crates/herdr-rtui/**"
+      - "crates/vendor/deskdive/**"
+      - ".github/workflows/desktop-daemon.yml"
+  workflow_dispatch:
+
+jobs:
+  daemon:
+    name: desktop daemon (AlmaLinux 8 container)
+    runs-on: ubuntu-latest
+    container: almalinux:8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install build deps (AlmaLinux 8)
+        run: |
+          dnf install -y --setopt=install_weak_deps=False \
+            gcc gcc-c++ make cmake perl pkgconfig \
+            binutils file tar gzip procps-ng \
+            xorg-x11-server-Xvfb fontconfig \
+            dejavu-sans-fonts google-noto-sans-cjk-ttc-fonts || \
+          dnf install -y --setopt=install_weak_deps=False \
+            gcc gcc-c++ make cmake perl pkgconfig \
+            binutils file tar gzip procps-ng \
+            xorg-x11-server-Xvfb fontconfig \
+            dejavu-sans-fonts
+
+      - name: Install Rust (stable, minimal)
+        run: |
+          curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - name: Desktop phase tests
+        run: cargo test --locked -p herdr-rtui --features desktop desktop::
+
+      - name: Release build (locked, desktop feature)
+        run: |
+          cargo build --locked --release -p herdr-rtui --features desktop
+          target/release/herdr-rtui --version
+          target/release/herdr-rtui --help | grep -A2 -- --desktop
+
+      - name: Verify glibc ceiling, DT_NEEDED, size
+        run: |
+          BIN=target/release/herdr-rtui
+          file "$BIN"
+          ls -lh "$BIN"
+          echo "--- DT_NEEDED ---"
+          readelf -d "$BIN" | grep NEEDED || true
+          echo "--- max GLIBC symbol ---"
+          MAX=$(objdump -T "$BIN" | grep -o 'GLIBC_[0-9.]*' | sort -Vu | tail -1)
+          echo "max $MAX (ceiling GLIBC_2.28)"
+          case "$MAX" in
+            GLIBC_2.28|GLIBC_2.2[0-7]|GLIBC_2.[0-9]|GLIBC_2.1[0-9]) ;;
+            *) echo "FAIL: glibc symbol above 2.28: $MAX"; exit 1 ;;
+          esac
+          {
+            echo "## desktop daemon — AlmaLinux 8 build (refs #811)"
+            echo "- Binary size: $(stat -c%s "$BIN") bytes"
+            echo "- Max GLIBC: $MAX"
+            echo "- DT_NEEDED: $(readelf -d "$BIN" | sed -n 's/.*Shared library: \[\(.*\)\]/\1/p' | tr '\n' ' ')"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Xvfb smoke (fixture) + idle RSS/CPU
+        run: |
+          BIN="$PWD/target/release/herdr-rtui"
+          Xvfb :99 -screen 0 1280x800x24 &
+          XVFB_PID=$!
+          sleep 2
+          mkdir -p "$RUNNER_TEMP/daemon-home"
+          DISPLAY=:99 HOME="$RUNNER_TEMP/daemon-home" \
+            "$BIN" --headless --desktop \
+            --headless-socket "$RUNNER_TEMP/daemon.sock" \
+            > "$RUNNER_TEMP/daemon.log" 2>&1 &
+          APP_PID=$!
+          sleep 6
+          cat "$RUNNER_TEMP/daemon.log"
+          if kill -0 "$APP_PID" 2>/dev/null; then
+            echo "daemon still running after 6s (pid $APP_PID)"
+            grep -E 'VmRSS|Threads' "/proc/$APP_PID/status" || true
+            ps -o pid,rss,vsz,%cpu,etime,comm -p "$APP_PID" || true
+          else
+            echo "FAIL: daemon exited during Xvfb smoke"
+            kill "$XVFB_PID" || true
+            exit 1
+          fi
+          kill "$APP_PID" || true
+          sleep 1
+          kill "$XVFB_PID" || true
