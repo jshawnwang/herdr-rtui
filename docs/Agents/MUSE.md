@@ -29,10 +29,18 @@ beyond that. Separate 1:1 threads, each with its own context.
   spawned the work or a decision is needed): PR link, CI, merge
   commit, evidence, `UNVERIFIED:`, next human action. Silent
   completion is a lost result.
-- **Topic flow R → I → R:** one topic = **R** (request chat) →
-  **I** (implementation chat) → review in R → (problem → I → R) →
-  human review in R → human closes the related issue → archive
-  both chats. Titles: `Title -R` / `Title -I`. Request and review
+- **Topic flow R → I → R:** one topic = **R** (ideas +
+  architecture discuss; human judges pick/scope) → R files the
+  issue → **I** (implementation chat) implements the picked
+  design only, issue comment, PR → review confirm PASS/BLOCK in
+  R on the exact PR head → (problem → I → R) → I merges at its
+  serial-queue turn, CI green, comments the merge commit → R
+  checks in `main` + downloaded dev at exact stamp, posts final
+  PASS, closes the issue → archive both chats. Human is the
+  judge, not the clerk (AGENTS.md STOP rule 7): only picks,
+  architecture, breaking changes, real-device verdicts, disputes,
+  large surfaces, and releases need the human, labelled
+  `needs-judge` with the exact decision named. Titles: `Title -R` / `Title -I`. Request and review
   live in the same chat R; that is fine. What matters is
   implementation independence: I is a dedicated chat per topic
   (never put everything into one implementation chat), builds
@@ -41,15 +49,23 @@ beyond that. Separate 1:1 threads, each with its own context.
   does not write I's code. Design/mock previews are R's
   job: R explores options with the human one by one and
   picks; I receives only the picked design to build/ship
-  for real (no preview variants in I). Human review in R
-  is the close gate (this refines `ready-to-review`). A separate Reviewer chat
+  for real (no preview variants in I). `ready-to-review` means
+  merged, waiting for the R in-`main`/dev final check —
+  short-lived, not a parking lot. Architecture discuss is in R
+  before the issue when architecture is open; I never changes
+  architecture quietly in a PR. Work is as parallel as possible
+  across topics/repos; serial only for merging into the same
+  `main`. Other Muses are independent checkers only (review /
+  check / missing / inconsistent, findings to R, R verifies
+  before filing; no implementing, filing, merging, or closing;
+  the main lane never waits for a reply). A separate Reviewer chat
   remains an option for risky core work, not the default.
   See "Review in R: handoff + dev re-check".
 - **Lifecycle:** a topic's chats end when the topic does. Before
   archiving, leave enough on GitHub to reconstruct the work
   without the chats: issue how/why + evidence + `UNVERIFIED:`,
   PR link/merge commit, follow-up issues for anything still
-  open. Once the human has reviewed in R, closed the issue, and
+  open. Once R has posted the final PASS, closed the issue, and
   that record is complete, archive both chats; never let a chat
   be the only place a decision lives.
 
@@ -93,8 +109,9 @@ release, unclear tradeoff).
 Browser does GitHub end to end: issues, branches, web-editor
 edits, PRs, CI watching, squash-merge when green — for
 UI-visible changes only after review passes in R (below) or a
-human override — issue how/why comment, `ready-to-review`;
-human reviews in R and closes. Verify live surfaces after merge (Pages EN/中文, try
+human override — issue how/why comment + merge commit,
+`ready-to-review` for the R in-`main`/dev final check; R closes
+on PASS (human judges only `needs-judge` items). Verify live surfaces after merge (Pages EN/中文, try
 page/unkernel, release assets).
 One browser window per parallel unit; send mid-flight deltas to the same
 task with exact replacement text. Browser alone is not evidence:
@@ -245,8 +262,8 @@ Name the environment in every evidence report. Canonical list:
 Rule: every report names environment + exact version/stamp +
 steps; `UNVERIFIED:` names the environments not run that the
 claim would need; R checks coverage matches the claim. The
-human's own machines and human review in R are issue-reporting
-and the close gate, **not** a test environment — never list
+human's own machines and human judgement in R are issue-reporting
+and the judge gate, **not** a test environment — never list
 them as one. Public text stays generic about environments
 (e.g. "headless / no-GPU machines"); no private machine,
 account, or company details.
@@ -261,5 +278,6 @@ account, or company details.
   "for herdr" (legacy TUI). herdr-app is upstream; keep mods
   reusable directly or via `convert-mod`.
 - PR handoff states: issue/PR/branch/merge commit, named CI
-  checks, evidence links, `UNVERIFIED:`, next human action
-  (usually verify + close issue).
+  checks, evidence links, `UNVERIFIED:`, next action and its
+  owner (R final check + close, or the exact `needs-judge`
+  decision for the human).
