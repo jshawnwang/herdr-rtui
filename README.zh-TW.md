@@ -193,7 +193,7 @@ herdr-app 是我們的 upstream，相容是目標，所以共享的東西標示�
 | 版面 | layout presets + switch | tab = pin + flagged layout（#631）、space = machine + repo（worktree `↳` 分組）、partial/multi-stack layout-tree node + focused `prefix+c` + Stack all/Unstack 切換（#723）、space stack、bookmarks、分割跟著可見 pane 到它的分頁、點 active 分頁／Alt+編號還原其版面、離開釘選落在 pane 所屬分頁或 main、main anchor 不可移除／不可改名、mod 指定 close/select/pin 解析所屬分頁、layout tree + expanded panes + restore tree 依 layout/flagged 分頁保存（main 只在 session 內）＋重啟回到最後 active 分頁、關非 active tab 不移動位置、move/drag 不破壞 pin、space-stack 從 tab／Alt／prefix／menu／mod 路徑離開一致、branch 列即門（點按／`j`/`k`+Enter stack 該 worktree、`↳` 只摺疊）＋一般 idle pane 收合為 `◆`/`○`/`!` 摘要計數（單數不顯示數字、點計數原地展開、`sidebar_idle_panes: "show"` 還原每一列）（#768）、tab-bar `+N` overflow + ≡ 選單分頁列、分隔線滑鼠調整大小含 stack 旁、main／一般分頁自動清除可證明已死的 leaf + flagged／pin 分頁 slot 的 `?N unavailable · remove all`（#723/#497/#553/#556/#630/#639/#640/#641/#642/#643/#644/#645/#646/#300/#754） |
 | 滑鼠 | mod `.hover()`/`.cursor_pointer()` API（compat report） | 可點擊 chrome、X 風格 hover/halo/tooltip、host button 預設 hover/pressed/active、無括號 plain 可點擊文字、依目標的右鍵 context menu（pane/tab/space/mod；TYPE body 時程式保留右鍵；upstream 對應功能未驗證）（#301/#486/#571/#742/#780） |
 | 圖形 | GPUI `paint_path`、asset `image()` | kitty pixels（pane/mod/paint）、inline SVG `<text>` 系統字型 + 點擊 regions、braille/glyph fallback（#456/#465/#567/#573）、`flowchart()` terminal-cell 方框/邊線（不需 graphics protocol，#690；拖曳/wheel 平移，#774）、causal-graph generic flow JSON 匯入含 `end` nodes 與空 nodes manifest（#625/#773）、steps chips/strip 與 producer 標記的 current step（#778） |
-| 分享 | hc machines；invite RPC 在指南中未驗證／未送出 | `hc-share://`/`hc-share-local://` pane invite，需要 fork hc；跨機器 spawn 留在該機器（#472/#483）；layout tab 分享 Viewer，dev build（#735） |
+| 分享 | hc machines；invite RPC 在指南中未驗證／未送出 | `hc-share://`/`hc-share-local://` pane invite，需要 fork hc；跨機器 spawn 留在該機器（#472/#483）；layout tab 分享 Viewer+Participant，dev build（#735/#832） |
 | 診斷 | `herdr-app check` 會跑 mod `init()` | `--debug`/`--check`/`--snapshot`/`--list-mods`、DBG overlay、`--report-issue`、`--skill` |
 | Pinned/dir/project mods | repo 內的 upstream 文件沒有對應功能（GUI 未驗證） | pinned mods（最多 4 個、badge、隱藏時仍運行，#557）；dir mods 在 cd 進去時 badge（#576）；project mods 放在 `.herdr-mods/`、有 trust prompt、`"primary": true` 選 badge（#582/#598） |
 | DeskDive applet | repo 內的 upstream 文件沒有對應功能（GUI 未驗證） | ours：pinned dock mod 以 MCP 遙控獨立的 pinned DeskDive 程序，slice 1 僅 observe（狀態點 colour-wins、discovery config→PATH→rtui 旁、semantic-first observe、dashboard card；無 actuation）（#796） |
@@ -361,11 +361,14 @@ Guest 打字/貼上永遠不會送進 host 程式。Local invite
 
 ## 分享一個 tab/layout（refs #735）
 
-Layout tab 分享 slice 1 已進 dev build（尚未正式 release）。Headless daemon 主持
+Layout tab 分享已進 dev build（尚未正式 release）。Headless daemon 主持
 一個共享 tab（layout tree：split、stack、float）；guest 以
-Viewer 在 rtui 加入，看到整個 tab、roster 與彼此的 `◆`
-pointer。打字永遠不送到 host pane；action/edit 控制不存在，
-不是灰掉。
+Viewer（只能 point）或 Participant（refs #832）在 rtui
+加入：mark pane 點、`?ask` 自己的 bound agent（永不送
+owner；owner 無法讀或回答）、invoke declared mod actions
+（daemon 先以 descriptor role/effect/confirm 檢查，再 host
+QuickJS dispatch）。打字永遠不送到 host pane；Editor
+HANDOVER 與 desktop access 為後續 slice，目前具名拒絕。
 
 Host：`herdr-rtui --tab-share-daemon`（owner 與 guest socket
 分開；`--tab-share-listen <addr>` 另外以 TLS 1.3 服務
@@ -378,9 +381,16 @@ public，invite 釘住憑證 fingerprint）。Guest token 只顯示
 
 Guest：`herdr-rtui --join-tab-file <invite-file> --watch`
 （或 `--join-tab-env <var>`；token 不上 argv）。`q`/`Esc`
-離開，滑鼠移動是 pointer，斷線時標示 stale。Guest view
-目前是字元 grid——styled grid/cursor、canvas/pty mod 降級、
-完整 panel tree 渲染是後續 slice。
+離開，滑鼠移動是 pointer，斷線時標示 stale。Participant
+按鍵：`?` private ?ask draft（Enter 前只在本機）、`m`/click
+mark、`M` 清除 marks、`1`-`9` declared mod actions
+（confirm 先問 y/n）。Revoke/expiry 清除 guest cache 並
+顯示 access-ended。Mod panel 以 declarative UiNode tree
+relay（stable node id、semantic tone、action descriptor
+`{id,label,role,effect,confirm}`）；canvas/pty/image/
+flowchart/input 在 text-grid face 具名降級。Guest view
+目前是字元 grid——styled grid/cursor 與完整 panel tree
+渲染是後續 slice。
 
 UNVERIFIED：真實第二台裝置 LAN/tailnet、Android guest、
 Windows daemon、browser guest、idle CPU 與 4 pane × 5 guest
