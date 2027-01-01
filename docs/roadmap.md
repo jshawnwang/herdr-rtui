@@ -21,7 +21,7 @@ Shipped in the tree (refs #811):
 - Ratatui 0.30 + crossterm 0.29; the current TUI is unchanged
   and stays a static musl binary with no GUI stack.
 - Headless daemon imports the vendored crate behind the
-  `desktop` Cargo feature: `--headless --desktop` shows the rtui
+  `desktop` Cargo feature: plain `--headless` auto-tries the HUD (`--desktop` explicit, `--no-desktop` opt-out, refs #839) and shows the rtui
   phase (COMMAND/HANDOVER/BLOCKED, from daemon state) on a
   desktop HUD. Observe/phase only, no actuation.
 - AlmaLinux 8 daemon build proof in CI (glibc ≤ 2.28); the musl

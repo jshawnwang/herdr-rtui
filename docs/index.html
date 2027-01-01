@@ -112,7 +112,7 @@ footer{color:var(--muted);font-size:.88rem;margin-top:2rem}
       <a class="c7" href="#mods" data-goto="mods">🧩 JS mods, hot reload</a>
       <a class="c8" href="#story" data-goto="story">🐶 Dogfood: same agent, same pane</a>
     </div>
-    <p><strong>0.3.0 in development — daemon brain, many faces.</strong> GUI is nice. But we're CLI people: the daemon is the brain, and TUI / web / desktop are its faces. DeskDive is vendored as a crate so the daemon can show the rtui phase (COMMAND/HANDOVER/BLOCKED) on a desktop HUD (<code>--headless --desktop</code>, observe/phase only); the terminal stays the first-class face. Latest release is still v0.2.15 — no 0.3.0 tag/npm yet. Roadmap: QuickJS mods into the daemon core, thin TUI, Pi built-in (labelled roadmap, not shipped).</p>
+    <p><strong>0.3.0 in development — daemon brain, many faces.</strong> GUI is nice. But we're CLI people: the daemon is the brain, and TUI / web / desktop are its faces. DeskDive is vendored as a crate so the daemon can show the rtui phase (COMMAND/HANDOVER/BLOCKED) on a desktop HUD (plain <code>--headless</code> auto-tries it in glibc desktop builds, <code>--no-desktop</code> opts out, refs #839; observe/phase only); the terminal stays the first-class face. Latest release is still v0.2.15 — no 0.3.0 tag/npm yet. Roadmap: QuickJS mods into the daemon core, thin TUI, Pi built-in (labelled roadmap, not shipped).</p>
     <p>Just started dogfooding it myself — and I really like it. Static musl binary, bundled hc, built-in JS mods (and write your own), split panes, keyboard-first + mouse-friendly. Try real hc + a real shell in your browser, no install.</p>
     <div class="buttons">
       <a href="try.html">▶ Try real hc + shell in your browser</a>
@@ -148,7 +148,7 @@ footer{color:var(--muted);font-size:.88rem;margin-top:2rem}
     <div class="card"><h3>Live events</h3><p>Real <code>events.subscribe</code> subscription with heartbeat and reconnect.</p></div>
     <div class="card"><h3>Click dispatch</h3><p>Buttons are clickable; keyboard and mouse both work.</p></div>
     <div class="card"><h3>Headless protocol</h3><p><code>--headless</code> serves frontends (0600 Unix socket, JSON-lines snapshot + focus/ask/send/handover commands + universal mods badge/state/commands + declarative panel tree (buttons/inputs/images/groups/canvas/pty snapshots, live data + background ticker + async hc/exec/llm, project mods trust-gated)) — VS Code extension in <code>vscode/</code>.</p></div>
-    <div class="card"><h3>Desktop HUD (0.3.0 dev)</h3><p>Vendored DeskDive crate in the daemon: <code>--headless --desktop</code> shows COMMAND/HANDOVER/BLOCKED from daemon state. Thin TUI stays static musl, no GUI stack. Real desktop/Wayland/IME UNVERIFIED.</p></div>
+    <div class="card"><h3>Desktop HUD (0.3.0 dev)</h3><p>Vendored DeskDive crate in the daemon: plain <code>--headless</code> auto-tries the HUD in glibc desktop builds (<code>--no-desktop</code> opts out) and shows COMMAND/HANDOVER/BLOCKED from daemon state. Dev x86_64 is that glibc build (GLIBC ≤2.28); aarch64/Android stay musl, desktop feature off. Thin TUI stays static musl, no GUI stack. Real desktop/Wayland/IME UNVERIFIED.</p></div>
     <div class="card"><h3>Snapshot CI</h3><p>GitHub Actions renders a text snapshot and records an asciinema cast on every push.</p></div>
     </div>
   </section>
@@ -178,10 +178,10 @@ herdr-rtui --version</code></pre>
     </div>
     <div class="card" style="margin-top:.9rem">
       <h3>Dev (rolling prerelease)</h3>
-      <p>Linux musl only (x86_64 + aarch64), rebuilt and replaced on every merge to main. Newest first, less tested, no npm. The stamp reads <code>next-patch-pr&lt;PR&gt;-&lt;MMDDHHMM&gt;</code> (Asia/Taipei) — e.g. <code>0.2.16-prNNN-MMDDHHMM</code> = next patch 0.2.16, merged PR number, Asia/Taipei date-time. Check <code>--version</code> after download; an older stamp means a stale download. <code>SHA256SUMS.txt</code> is on the dev prerelease too. The VS Code extension <code>herdr-rtui-&lt;version&gt;.vsix</code> ships with both dev and formal assets at the matching version (no marketplace).</p>
+      <p>Linux x86_64 glibc desktop default (GLIBC ≤2.28, HUD auto-on) + aarch64 musl, rebuilt and replaced on every merge to main. Newest first, less tested, no npm. The stamp reads <code>next-patch-pr&lt;PR&gt;-&lt;MMDDHHMM&gt;</code> (Asia/Taipei) — e.g. <code>0.2.16-prNNN-MMDDHHMM</code> = next patch 0.2.16, merged PR number, Asia/Taipei date-time. Check <code>--version</code> after download; an older stamp means a stale download. <code>SHA256SUMS.txt</code> is on the dev prerelease too. The VS Code extension <code>herdr-rtui-&lt;version&gt;.vsix</code> ships with both dev and formal assets at the matching version (no marketplace).</p>
       <p>Current dev: <code id="dev-version" data-fallback="see the dev prerelease below">loading…</code></p>
       <p>x86_64:</p>
-      <pre><button class="copy" type="button" data-copied="copied" data-failed="copy failed">copy</button><code>wget -O herdr-rtui-dev.tar.gz https://github.com/jshawnwang/herdr-rtui/releases/download/dev/herdr-rtui-dev-x86_64-unknown-linux-musl.tar.gz
+      <pre><button class="copy" type="button" data-copied="copied" data-failed="copy failed">copy</button><code>wget -O herdr-rtui-dev.tar.gz https://github.com/jshawnwang/herdr-rtui/releases/download/dev/herdr-rtui-dev-x86_64-unknown-linux-gnu.tar.gz
 mkdir -p herdr-rtui-dev &amp;&amp; tar xzf herdr-rtui-dev.tar.gz -C herdr-rtui-dev --strip-components=1
 ./herdr-rtui-dev/herdr-rtui --version</code></pre>
       <p>aarch64:</p>
@@ -204,10 +204,12 @@ mkdir -p herdr-rtui-dev &amp;&amp; tar xzf herdr-rtui-dev.tar.gz -C herdr-rtui-d
       <li>Version switched to 0.3.0 in development with new README/roadmap/mainpage DeskDive story (refs #811); latest release stays v0.2.15, no 0.3.0 tag/npm yet. UNVERIFIED: real desktop run, Wayland/COSMIC, IME.</li>
       <li>Android Brain tab (refs #817): connect a desktop brain over Tailscale via local hc peer machine (WhoIs allowlist, never plain TCP/Funnel); LAN token later. UNVERIFIED: real tailnet/phone.</li>
       <li>Daemon QuickJS mods get <code>herdr.desktop.*</code> (refs #820): observe/annotate/hud free, plan propose-only with plan id + SHA-256 hash, act only after a human approves the exact id+hash via the daemon <code>desktop-approve</code> verb (v1 steps annotate/hud/observe, other kinds named refusals). Thin/Android builds name desktop unavailable. UNVERIFIED: real desktop annotation rendering, Wayland/IME, Windows/macOS.</li>
+      <li>Web dashboard desktop card (refs #823): daemon phase (COMMAND/BLOCKED/STOPPED) + observe pane count live in snapshot, Stop action from dashboard, no helper process. UNVERIFIED: real desktop run.</li>
     </ul>
     <h3>Changed</h3>
     <ul>
       <li>Contributing flow is now &quot;human judges, -R closes&quot; (refs #824): issue templates for bug reports and feature/architecture discuss, a private security reporting route in SECURITY.md, separating labels (<code>user-reported</code>, <code>needs-judge</code>, <code>agent-task</code>), a claim-before-building rule, and a lighter first-contribution path. Docs/templates only, no behavior change. UNVERIFIED: live template rendering until merged.</li>
+      <li>Dev default is now the x86_64 glibc desktop build (AlmaLinux 8-class, GLIBC ≤2.28, desktop feature built in) replacing x86_64 musl as the rolling dev download, and the daemon HUD is auto-on: plain <code>--headless</code> and the TUI-spawned daemon try it, <code>--desktop</code> is explicit-on (named hard error without the feature), <code>--no-desktop</code> opts out, no display logs named and the daemon keeps serving (refs #839). aarch64 musl try-page asset, Windows dev, and the formal release matrix are unchanged; Android stays musl-based with the desktop feature off and no dev APK. UNVERIFIED: real desktop run, Wayland/COSMIC, IME, Windows/macOS/Android faces.</li>
     </ul>
     <h3>Fixed</h3>
     <ul>
