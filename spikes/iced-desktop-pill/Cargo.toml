@@ -1,0 +1,21 @@
+[package]
+name = "iced-desktop-pill"
+version = "0.1.0"
+edition = "2021"
+
+# Detached from the rtui workspace: this spike builds on its own.
+[workspace]
+
+[dependencies]
+iced = { version = "0.14", default-features = false, features = ["tiny-skia", "x11", "advanced-shaping", "thread-pool"] }
+
+[profile.release]
+strip = true
+
+[profile.small]
+inherits = "release"
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
