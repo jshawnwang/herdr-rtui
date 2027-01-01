@@ -247,7 +247,13 @@ legacy name）。`agent` 除非偵測真的知道 agent kind，或 hc
 request/release 是跨 frontend 的 one writer——send 到別人
 handover 中的 pane 會回 error 並指名 owner，ask 永遠不被擋，
 斷線自動 release；`open-terminal` 透過 hc 開一個真的
-terminal。Universal mods（refs #673）：snapshot
+terminal。**UniView** 是 universal view 的公開名稱：mod view 定義一次，
+每個 face 都能渲染 — TUI、web、desktop HUD、Android、VS Code、
+roam — face 無法顯示的 node 誠實 degrade。`UiNode` 保留為
+internal protocol type 名稱（ours；不破壞 upstream compat）。
+從 TUI/desktop 到 universal mod：一棵 declarative tree，多個 faces。
+
+Universal mods（refs #673）：snapshot
 `mods[]` 列出每個 bundled/installed mod，含
 `label`/`icon`/`ascii`、`badge`（只有壞掉/缺失時是 `"!"`，
 否則 `null`；backend panel instance 跑起來後顯示它的 live

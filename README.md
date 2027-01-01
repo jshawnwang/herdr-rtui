@@ -273,6 +273,13 @@ server-side); `handover` request/release is one writer across
 frontends — sending to a pane handed over to someone else
 errors naming the owner, ask is never blocked, disconnect
 releases; `open-terminal` spawns a real terminal through hc.
+**UniView** is the public name for the universal view: define a
+mod view once, every face renders it — TUI, web, desktop HUD,
+Android, VS Code, roam — with honest degrade where a face cannot
+show a node. `UiNode` stays the internal protocol type name
+(ours; no upstream compat break). From TUI/desktop to universal
+mod: one declarative tree, many faces.
+
 Universal mods (refs #673): snapshot `mods[]` lists every
 bundled/installed mod with `label`/`icon`/`ascii`, `badge`
 (`"!"` only for broken/missing, else `null`, until a backend
