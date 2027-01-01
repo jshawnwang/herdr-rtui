@@ -1,6 +1,8 @@
 package io.github.jshawnwang.herdrrtui
 
 import android.app.Activity
+import android.app.AlertDialog
+import android.content.Intent
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -135,10 +137,50 @@ class MainActivity : Activity(), TerminalSessionClient, TerminalViewClient {
         // with the reason if either fails). Shell stays a tab.
         rtuiSession = newRtuiSession()
         shellSession = newSession()
-        selectTab(1) // herdr-rtui first; Inbox is a labelled placeholder.
+        selectTab(1) // herdr-rtui first; Brain is tab 0.
+        handleDeepLink(intent)
         // No notification permission prompt at launch: it is asked
         // on demand when the first desktop notification arrives
         // (see onDesktopNotification).
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleDeepLink(intent)
+    }
+
+    // Deep links (refs #829): herdr://approve?id= / ask / pane /
+    // brain. Id only, never a token; approve needs in-app confirm;
+    // expired/unknown is a named error, never silent success.
+    private fun handleDeepLink(intent: Intent?) {
+        val uri = intent?.data ?: return
+        if (uri.scheme != "herdr") return
+        val id = uri.getQueryParameter("id")?.trim().orEmpty()
+        when (uri.host) {
+            "brain" -> selectTab(0)
+            "pane", "ask" -> {
+                if (id.isEmpty()) showDeepLinkError("deep link ${uri.host}: missing id (expired/unknown)")
+                else { selectTab(1); showDeepLinkError("${uri.host} $id: open in herdr-rtui tab (brain panels loopback-only v1)") }
+            }
+            "approve" -> {
+                if (id.isEmpty()) { showDeepLinkError("approve: missing id (expired/unknown)"); return }
+                AlertDialog.Builder(this)
+                    .setTitle("Approve?")
+                    .setMessage("Approve request $id? Id only, no token in link.")
+                    .setPositiveButton("Approve") { _, _ ->
+                        showDeepLinkError("approve $id: callback unavailable (brain web loopback-only v1) — not approved")
+                    }
+                    .setNegativeButton("Cancel", null)
+                    .show()
+            }
+            else -> showDeepLinkError("deep link unknown host: ${uri.host}")
+        }
+    }
+
+    private fun showDeepLinkError(message: String) {
+        if (::statusChip.isInitialized) statusChip.text = message
+        if (::headerRow.isInitialized) headerRow.visibility = View.VISIBLE
     }
 
     override fun onDestroy() {
@@ -588,6 +630,40 @@ class MainActivity : Activity(), TerminalSessionClient, TerminalViewClient {
             }.start()
         })
         column.addView(status)
+        // Phase/panels/approve (refs #817): brain web is loopback+
+        // token only in v1, so panels over tailnet are named
+        // unavailable until the brain exposes a tailnet route.
+        // Phase here is real local-hc state, never invented.
+        val phase = TextView(this).apply {
+            setTextColor(fg); textSize = 14f; typeface = Typeface.MONOSPACE
+            setPadding(0, dp(12), 0, 0)
+            text = "phase: unknown — tap Refresh"
+        }
+        column.addView(button("Refresh phase") {
+            Thread {
+                val (ok, out) = runHc(listOf("ls"))
+                val live = out.split("\"state\":\"live\"").size - 1
+                val blocked = out.contains("blocked")
+                runOnUiThread {
+                    phase.text = when {
+                        !ok -> "phase: brain-offline / local hc unavailable\n$out"
+                        blocked -> "phase: BLOCKED · $live live terminal(s)\npanels/approve: unavailable (brain web loopback-only v1)"
+                        live > 0 -> "phase: COMMAND · $live live terminal(s)\npanels/approve: unavailable (brain web loopback-only v1)"
+                        else -> "phase: idle · no live terminals\npanels/approve: unavailable (brain web loopback-only v1)"
+                    }
+                }
+            }.start()
+        })
+        column.addView(phase)
+        column.addView(button("Share needs-you") {
+            // Staged share-out: user sends, app never auto-sends.
+            val text = "herdr needs-you\n" + phase.text + "\nherdr://brain"
+            startActivity(Intent.createChooser(
+                Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_TEXT, text)
+                }, "Share needs-you"))
+        })
         column.addView(TextView(this).apply {
             text = "\n" + aboutText()
             setTextColor(muted); textSize = 12f; setPadding(0, dp(14), 0, 0)
