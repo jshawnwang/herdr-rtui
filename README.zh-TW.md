@@ -74,7 +74,7 @@ agent skill：`herdr-rtui --skill`
 （[skills/herdr-rtui/SKILL.md](skills/herdr-rtui/SKILL.md)）·
 `herdr-rtui --help` 可看分組旗標與範例。
 
-狀態：**v0.2.14。** 預設側邊欄 + 終端機（啟用 mod 前不顯示 mod 面板；
+狀態：**v0.3.0 開發中**（最新正式版 v0.2.15；尚無 0.3.0 tag/npm）。 預設側邊欄 + 終端機（啟用 mod 前不顯示 mod 面板；
 啟用後依 manifest `place`/`size` dock 在右側，#195），採 Zellij 風格的連通邊框、
 分頁列與狀態列；mods 支援 ES module imports、PTY pane、async mods、
 透過 `events.subscribe` 的即時更新、給 herdr-app 風格 mods 的
@@ -131,7 +131,7 @@ hover 時變紅）、光暈延伸到 padding 格、較粗字形（`×`→`✕`�
 ——hover 時 lift+ring、點擊一次 ripple ring（分段呈現、無彈跳；`"motion": false` 靜止），停留一下後圖示旁浮出 tooltip，以約 3 倍大小顯示圖示 +
 `label · shortcut`（kitty 終端機走 mod-graphics 路徑顯示真實像素，
 其他終端機退回較粗字形 + 光暈、只 overlay、版面不移位，漂移 1 格也穩定——hover 區較寬（點擊仍是 1 格）、tooltip 框本身可 hover、離開後有短暫寬限才消失；tooltip
-出現前由狀態列提示、出現後接手、永不同時顯示），quit 只在選單裡，
+出現前由狀態列提示、出現後接手、永不同時顯示），quit 用 `Ctrl+B q` 或 `≡` 選單，
 `"click_bar": "compact"|"off"` 或 `--click-bar` 可精簡／移除，
 80 欄以下自動 compact；report issue 在 `≡` 選單裡，
 另有 `--report-issue` 診斷資訊 + 預填好的
@@ -139,7 +139,7 @@ issue URL，不必載入 mod），以及 40 個內建 mods（39 個可執行 + c
 小巧的 `example-button` / `example-toggle` /
 `example-progress` / `example-input` 開始），每個都在 CI 中 snapshot、在畫廊
 預覽，並在畫廊與 `mods/README.md` 標示 herdr-app 支援
-（yes = 程式碼相容、GUI 未驗證；partial = 只有 herdr-cm；no = rtui-only）。`causal-graph` mod 是 `causal-graph/v1` JSON 的唯讀因果 stepper，支援繪製的 flowchart panel（預設 terminal cells——不需 graphics protocol，SSH/Android/一般 terminal 都能跑；cells 模式可拖曳平移大型流程、wheel / Shift+wheel 捲動、雙擊空白處回到選取 node，steps chips 上 wheel 只捲 chips，refs #774；`cells|pixels` 切換 Rio/kitty 的 SVG pixels；兩種模式點 node 都選取對應 step）、generic flow/manifest JSON 匯入（decision = 菱形、`kind: "end"` 終端方框、monitor badge、inputs panel、guide 文字；空 nodes manifest 可匯入，顯示 title/agent/guide/inputs 與誠實的 no-nodes 說明、無 graph，refs #773；steps preview refs #778：detail panel 可換行 step chips、graph panel 一行 glyph strip（點擊展開），正在做的 step 只由 producer 以 `flow.current` / `status: "running"` 標記，以 `▶` + label 顯示、與選取中的 step 區分，絕不猜測，無標記時誠實顯示 "no current marked"；試 `mods/causal-graph/example-flow.json` 與 `mods/causal-graph/example-flow-empty.json`）、Mermaid flowchart 匯出（可複製文字）與從 workdir `.mmd` 檔案匯入子集（試試看：把
+（yes = 程式碼相容、GUI 未驗證；partial = 只有 herdr-cm；no = rtui-only）。`deskdive` mod（refs #796）是獨立 pinned DeskDive 程序的 observe-only applet，經 MCP 連接（永不嵌入）：pin 後有 colour-wins 狀態點、discovery config→PATH→rtui 旁且缺 binary 時具名 unavailable、health/version/start/stop、semantic-first observe（ROI 未變 = 無 image）、dashboard card；slice 1 無 actuation，overlay pointing 為 X11 first / Wayland later。`causal-graph` mod 是 `causal-graph/v1` JSON 的唯讀因果 stepper，支援繪製的 flowchart panel（預設 terminal cells——不需 graphics protocol，SSH/Android/一般 terminal 都能跑；cells 模式可拖曳平移大型流程、wheel / Shift+wheel 捲動、雙擊空白處回到選取 node，steps chips 上 wheel 只捲 chips，refs #774；`cells|pixels` 切換 Rio/kitty 的 SVG pixels；兩種模式點 node 都選取對應 step）、generic flow/manifest JSON 匯入（decision = 菱形、`kind: "end"` 終端方框、monitor badge、inputs panel、guide 文字；空 nodes manifest 可匯入，顯示 title/agent/guide/inputs 與誠實的 no-nodes 說明、無 graph，refs #773；steps preview refs #778：detail panel 可換行 step chips、graph panel 一行 glyph strip（點擊展開），正在做的 step 只由 producer 以 `flow.current` / `status: "running"` 標記，以 `▶` + label 顯示、與選取中的 step 區分，絕不猜測，無標記時誠實顯示 "no current marked"；試 `mods/causal-graph/example-flow.json` 與 `mods/causal-graph/example-flow-empty.json`）、Mermaid flowchart 匯出（可複製文字）與從 workdir `.mmd` 檔案匯入子集（試試看：把
 `mods/causal-graph/example.mmd` 複製成 terminal workdir 裡的
 `causal-graph.mmd`）。Mod 文字欄位是真的：
 `InputState`/`Input`（單行）與 `TextareaState`/`Textarea`
@@ -160,6 +160,18 @@ pane 中顯示 `terminal.read` 輸出、從聚焦的 pane 執行
 socket 回應時，側邊欄資料是 demo 資料並會如此標示。每個功能的
 逐步說明：[使用者指南的功能索引](docs/user-guide.md#feature-index-by-issue)
 與[功能導覽](docs/user-guide.md#feature-tour-step-by-step)。
+
+**0.3.0 — daemon 是大腦，許多 face（開發中，尚未發布；最新正式版
+v0.2.15）。** GUI 很好，但我們是 CLI 派的 — daemon 是大腦，
+TUI / web / desktop 是它的 face，終端機仍是第一級 face：DeskDive 以 crate 形式 vendored
+（`crates/vendor/deskdive/`，refs #811），headless daemon 可用
+`--headless --desktop` 把 rtui 階段（COMMAND/HANDOVER/BLOCKED，
+來自 daemon 狀態）顯示在桌面 HUD 上（glibc daemon build；
+僅觀察/階段，無操作）。thin TUI 維持 static musl binary、
+無 GUI stack。下一步見 [roadmap](docs/roadmap.zh-TW.md)：
+QuickJS mods 移入 daemon core、thin TUI face、Pi built-in —
+標示為 roadmap，尚未出貨。UNVERIFIED：真實桌面執行、
+Wayland/COSMIC、IME、Windows/macOS/Android 桌面介面。
 
 ## 我們自己的功能，對照 upstream
 
@@ -184,6 +196,9 @@ herdr-app 是我們的 upstream，相容是目標，所以共享的東西標示�
 | 分享 | hc machines；invite RPC 在指南中未驗證／未送出 | `hc-share://`/`hc-share-local://` pane invite，需要 fork hc；跨機器 spawn 留在該機器（#472/#483）；layout tab 分享 Viewer，dev build（#735） |
 | 診斷 | `herdr-app check` 會跑 mod `init()` | `--debug`/`--check`/`--snapshot`/`--list-mods`、DBG overlay、`--report-issue`、`--skill` |
 | Pinned/dir/project mods | repo 內的 upstream 文件沒有對應功能（GUI 未驗證） | pinned mods（最多 4 個、badge、隱藏時仍運行，#557）；dir mods 在 cd 進去時 badge（#576）；project mods 放在 `.herdr-mods/`、有 trust prompt、`"primary": true` 選 badge（#582/#598） |
+| DeskDive applet | repo 內的 upstream 文件沒有對應功能（GUI 未驗證） | ours：pinned dock mod 以 MCP 遙控獨立的 pinned DeskDive 程序，slice 1 僅 observe（狀態點 colour-wins、discovery config→PATH→rtui 旁、semantic-first observe、dashboard card；無 actuation）（#796） |
+| Desktop HUD（daemon） | repo 內的 upstream 文件沒有對應功能（GUI 未驗證） | ours：headless daemon `--desktop` 以 vendored DeskDive HUD 顯示 rtui phase（COMMAND/HANDOVER/BLOCKED），僅 glibc daemon build；daemon QuickJS mods 有 `herdr.desktop.*` observe/annotate/hud 免費、plan 僅 propose 含 id+hash、act 需 human approve 精確 id+hash（v1 steps annotate/hud/observe），thin/Android 具名 unavailable（#811/#820） |
+| Headless protocol | repo 內的 upstream 文件沒有對應功能（GUI 未驗證） | `--headless` protocol v1 給其他 frontend：0600 Unix socket、JSON-lines `hello`/`snapshot`（machines/spaces/panes）+ `focus`/`ask`/`send`/`handover`/`space`/`open-terminal` commands + universal mods `mods[]` badge/state/commands + `mod` open/panel declarative tree，含 live data + background ticker + async host requests + read-only pty snapshot + backend-served panel.html escape hatch + static universal verdict（picker/`--list-mods`/install review/`--check`/`mods[]`；不執行 mod code、上限 Compatible、reasons 具名）（#617/#620/#626/#673/#686/#770/#772）；internal web dashboard（ours，#782）：daemon brain + browser face，127.0.0.1:47890 + token，Needs-you/Now/Spaces/Reports/System，publish-card/report/html + declared approve/choose callback，`"web": false` 可關閉；space pages（ours，#784）：local space working-dir 的 `pages/` 在 `/localhost/<slug>/`，dashboard Static pages 依 space 分組，token + jail，永不自動建立；agent detail（ours，#786）：Needs-you/Now 列連到 `/localhost/agent/<slug>/` — status/space/machine/age/blocked reason、對應的 cards/reports、pages 連結，只有 focus/ack + declared approve/choose; per-space config（ours，#787）：`<space>/.herdr/config.json` 只有 safe keys（`color`、`web.pages`、space 內的 `web.pages_dir`、`stack_default`、pinned installed mods），覆蓋 global `settings.json`，nearest-ancestor discovery 停在 `$HOME`，第一次 web save 前永不自動建立，dashboard Config Space tab 編輯器含每列 source badge + Reset，unknown/powerful keys 以具名 warning 忽略（dashboard + `--check`），此檔永不執行 env/command/code；Config Global tab（slice 2）編輯 `settings.json`——prefix press-to-capture（plain keys + Ctrl+g lock 具名拒絕、永不保存）、theme picker、`/config` scalar toggles——保留 unknown keys、invalid JSON 永不覆寫、每列 source badge + Reset、在已連線 TUI 即時套用（restart-labelled 列具名）；pinned-mods 的 TUI dock 套用為具名 remainder（僅 stored + validated）；；agent available + ask（ours，#789）：non-pane agent 用 CLI register/heartbeat（brain 戳 last-seen、TTL 後 stale、永不猜 done）與 pane agent 並列，space page `/localhost/<space>/` 是 front door — agent widget（`/agent.js`，注入 space pages，custom page 可 drop-in/API）經既有 ask routing 問 space master agent，答案在 page Q&A thread + dashboard card，no-agent/busy 排隊並具名 expiry，只有 declared actions，sandboxed published HTML 只讀；markdown pages（ours，#790）：每個 `pages/*.md` 都渲染成可讀頁面（`?raw=1` 為原始檔案、dashboard Static pages 也列 `.md`），GitHub-like 手寫子集（tables/task lists/anchors/TOC、無新 dependency），local-first links/images（external image click-to-open、永不自動載入），root `README.md` index fallback 只提供被引用的檔案（無 dotfiles/`.git`），`pages/*.md` raw HTML 如 `pages/*.html` 為 explicit publish，root README/reports 則為 safe subset + strict CSP，card body 只有 inline markdown |
 | Headless protocol | repo 內的 upstream 文件沒有對應功能（GUI 未驗證） | `--headless` protocol v1 給其他 frontend：0600 Unix socket、JSON-lines `hello`/`snapshot`（machines/spaces/panes）+ `focus`/`ask`/`send`/`handover`/`space`/`open-terminal` commands + universal mods `mods[]` badge/state/commands + `mod` open/panel declarative tree，含 live data + background ticker + async host requests + read-only pty snapshot + backend-served panel.html escape hatch + static universal verdict（picker/`--list-mods`/install review/`--check`/`mods[]`；不執行 mod code、上限 Compatible、reasons 具名）（#617/#620/#626/#673/#686/#770/#772）；internal web dashboard（ours，#782）：daemon brain + browser face，127.0.0.1:47890 + token，Needs-you/Now/Spaces/Reports/System，publish-card/report/html + declared approve/choose callback，`"web": false` 可關閉；space pages（ours，#784）：local space working-dir 的 `pages/` 在 `/localhost/<slug>/`，dashboard Static pages 依 space 分組，token + jail，永不自動建立；agent detail（ours，#786）：Needs-you/Now 列連到 `/localhost/agent/<slug>/` — status/space/machine/age/blocked reason、對應的 cards/reports、pages 連結，只有 focus/ack + declared approve/choose; per-space config（ours，#787 slice 1）：`<space>/.herdr/config.json` 只有 safe keys（`color`、`web.pages`、space 內的 `web.pages_dir`、`stack_default`、pinned installed mods），覆蓋 global `settings.json`，nearest-ancestor discovery 停在 `$HOME`，第一次 web save 前永不自動建立，dashboard Config Space tab 編輯器含每列 source badge + Reset，unknown/powerful keys 以具名 warning 忽略（dashboard + `--check`），此檔永不執行 env/command/code；Global tab 為 slice 2，pinned-mods 的 TUI dock 套用為具名 remainder（僅 stored + validated）；；agent available + ask（ours，#789）：non-pane agent 用 CLI register/heartbeat（brain 戳 last-seen、TTL 後 stale、永不猜 done）與 pane agent 並列，space page `/localhost/<space>/` 是 front door — agent widget（`/agent.js`，注入 space pages，custom page 可 drop-in/API）經既有 ask routing 問 space master agent，答案在 page Q&A thread + dashboard card，no-agent/busy 排隊並具名 expiry，只有 declared actions，sandboxed published HTML 只讀；Plan page（ours，#794）：mod 經 `herdr.webPublish`/`webWaitAction`/`webAckAction`（或 `publish-plan` CLI）發布 plan items，brain 在 `/plan` 依 Needs you/Doing/Next/Blocked/Unsorted 欄位渲染 + space/provider 篩選，dashboard Needs-you + TUI strip 計數，declared open/refresh/approve/decline/choose one-click ack，replace-by-source，ttl stale 具名 |
 | Gallery mods | herdr-app mods 是相容目標；`convert-mod` 稽核移植 | 40 個內建 mods（39 個可跑 + converter fixture），每個都在 CI snapshot，並在 `mods/README.md` 標示 herdr-app 支援（yes = 程式碼相容、GUI 未驗證；no = rtui-only） |
 
@@ -474,18 +489,18 @@ Dev 建置（僅 Linux x86_64 musl，每次合併到 `main` 自動重建，
 
 ```sh
 wget https://github.com/jshawnwang/herdr-rtui/releases/download/dev/herdr-rtui-dev-x86_64-unknown-linux-musl.tar.gz
-wget https://github.com/jshawnwang/herdr-rtui/releases/download/dev/herdr-rtui-0.2.14.vsix
+wget https://github.com/jshawnwang/herdr-rtui/releases/download/dev/herdr-rtui-0.2.16.vsix
 wget https://github.com/jshawnwang/herdr-rtui/releases/download/dev/SHA256SUMS.txt
 sha256sum -c SHA256SUMS.txt
 tar xzf herdr-rtui-dev-x86_64-unknown-linux-musl.tar.gz
-./herdr-rtui-v*/herdr-rtui --version   # 例如 herdr-rtui 0.2.15-prNNN-MMDDHHMM
+./herdr-rtui-v*/herdr-rtui --version   # 例如 herdr-rtui 0.2.16-prNNN-MMDDHHMM
 ```
 
-版本排序為 `0.2.15` > `0.2.15-prNNN` > `0.2.14`：連字號使 dev
-版本戳記成為下一個 patch（`0.2.14`）的 semver prerelease，因此它
-排在上一個正式版（`0.2.14`）之後、`0.2.15` 本身之前。波浪號
-（`0.2.15~prNNN`）是 Debian 式的排序，不是 semver；點號形式則會
-排在 `0.2.14` 之後，因此兩者都不採用。
+版本排序為 `0.2.16` > `0.2.16-prNNN` > `0.2.15`：連字號使 dev
+版本戳記成為下一個 patch（`0.2.16`）的 semver prerelease，因此它
+排在上一個正式版（`0.2.15`）之後、`0.2.16` 本身之前。波浪號
+（`0.2.16~prNNN`）是 Debian 式的排序，不是 semver；點號形式則會
+排在 `0.2.15` 之後，因此兩者都不採用。
 
 平台說明，誠實版：macOS 透過與 Linux 相同的 Unix socket 與
 `hc` 通訊。Windows 封裝 fork herdr-core.exe + ConPTY（refs #677），
@@ -1247,6 +1262,8 @@ herdrdev/herdr-app master 驗證：`src/settings.rs`、
   並存回 settings.json（保留未知 key）；`start_mode` 標示
   restart，複雜 key（colors/pinned_mods/dir_mods/
   space_colors/hotkeys/knownAgents）唯讀 `edit settings.json`，
+  `prefix` 在 web Config Global tab（press-to-capture）或
+  `/config prefix ctrl+a` 設定，
   CLI 覆寫列會說 CLI wins，`--no-config` 與無效
   settings.json 唯讀且永不覆寫。`/config <key> <value>`
   直接設定（無效／未知不存並提示），`/config <key>` 開在
@@ -1550,6 +1567,26 @@ Socket adapter 本身只連到既有 socket，讀取 timeout 800 ms。
 另外，TUI 啟動時若沒有 socket 回應，會自動啟動 `hc`（除非停用；
 `--check`／`--snapshot`／`--demo` 永遠不啟動）——見上方安裝章節。
 
+架構，從你坐的位置（Rio）往下 — 每個 block 左上角是誰的、
+做什麼寫在下面；底部 block 分開，face 可替換：
+
+```text
+Rio · 你坐的位置 — 你的終端機，打字永不被偷
+├─ ours · TUI face — 下面是 Ratatui，Zellij style 只在這裡
+├─ ours · web face — dashboard、declarative cards
+└─ DeskDive vendored · desktop face — HUD 階段，僅觀察
+ours · daemon 大腦 — 一個大腦，每個 face 渲染它
+   （QuickJS mods 移入 core：roadmap，尚未出貨）
+├─ upstream · herdr-core (hc) — live terminals + agents
+└─ roadmap · Pi built-in — agent 在 daemon QuickJS 內，尚未出貨
+```
+
+## Roadmap
+
+見 [docs/roadmap.zh-TW.md](docs/roadmap.zh-TW.md) — 已出貨的 0.3.0 base、
+下一步 slices（QuickJS 移入 daemon core、thin TUI、Pi built-in）、
+以及真實執行證明前保持 UNVERIFIED 的項目。
+
 ## 下一步
 
 1. **Windows 即時 hc 裝置證據** —— 在真實 Windows 機器上
@@ -1634,7 +1671,7 @@ herd invite，不是人），堅持測試與 snapshot，讓它必須
 — Shawn (jshawnwang), 2026-12-11
 
 更新：之後它用真實 upstream `hc` 0.1.23 測試（issue
-#3）、以 v0.1.0 發布，並成長到 v0.2.14——見 changelog。
+#3）、以 v0.1.0 發布，並成長到 v0.2.15——見 changelog。
 Vibe 把它做出來；驗證讓它成真。
 
 而驗證本身也得到了幫助：當專案一直做出「demo 很好、但還不

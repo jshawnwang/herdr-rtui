@@ -77,7 +77,7 @@ presets: Herdr / Terminals / Code / Board / Pasture / 1998) · agent skill: `her
 ([skills/herdr-rtui/SKILL.md](skills/herdr-rtui/SKILL.md)) ·
 `herdr-rtui --help` for grouped flags and examples.
 
-Status: **v0.2.14.** Sidebar + terminal by default (no mod pane until
+Status: **v0.3.0 in development** (latest release v0.2.15; no 0.3.0 tag/npm yet). Sidebar + terminal by default (no mod pane until
 one is enabled, docked right by manifest `place`/`size`, #195), Zellij-style connected
 borders, tab bar, and status bar; ES module imports for mods, a PTY
 pane, async mods, live updates via `events.subscribe`, a gpui-shell
@@ -149,7 +149,7 @@ via the mod-graphics path, heavier-glyph + halo fallback
 elsewhere, overlay only, layout never shifts, stable under a
 1-cell drift — wider hover zone (click stays 1 cell), the tooltip
 box itself hoverable, a short grace before it goes; the status-bar hint
-shows until the tooltip takes over, never both), quit is menu-only, `"click_bar": "compact"|"off"` or
+shows until the tooltip takes over, never both), quit is `Ctrl+B q` or the `≡` menu, `"click_bar": "compact"|"off"` or
 `--click-bar` trims/removes them, compact is automatic under
 80 columns; report issue lives in the `≡` menu plus
 `--report-issue` diagnostics + prefilled issue URL, no mod
@@ -158,7 +158,7 @@ from the tiny `example-button` / `example-toggle` /
 `example-progress` / `example-input`), each snapshotted in CI, previewed in the
 gallery, and labelled there and in `mods/README.md` for
 herdr-app support (yes = code-compatible, GUI unverified;
-partial = herdr-cm only; no = rtui-only). The `causal-graph` mod is a read-only causal stepper for `causal-graph/v1` JSON with a drawn flowchart panel (terminal cells by default — no graphics protocol, works SSH/Android/plain; in cells mode drag pans a large flow, wheel / Shift+wheel scroll, double-click empty resets to the selection, and wheel over the steps chips scrolls them only, refs #774; `cells|pixels` toggle for SVG pixels in Rio/kitty; clickable nodes select their step in both modes), generic flow/manifest JSON import (decision = diamond, `kind: "end"` terminal box, monitor badge, inputs panel, guide text; an empty-nodes manifest imports with title/agent/guide/inputs and an honest no-nodes note, no graph, refs #773; steps preview refs #778: detail panel wrapping step chips, graph panel one glyph strip — click to unfold — and the doing step producer-marked only via `flow.current` / `status: "running"`, shown `▶` + label distinct from the selected step, never guessed, honest "no current marked" without a marker; try `mods/causal-graph/example-flow.json` and `mods/causal-graph/example-flow-empty.json`), Mermaid flowchart export (copyable text) and subset import from workdir `.mmd` files (try it: copy
+partial = herdr-cm only; no = rtui-only). The `deskdive` mod (refs #796) is an observe-only applet for a separate pinned DeskDive process over MCP (never embedded): pin it for a colour-wins status dot, discovery config→PATH→beside rtui with named unavailable state, health/version/start/stop, semantic-first observe (unchanged ROI = no image), dashboard card; no actuation in slice 1, overlay pointing X11 first / Wayland later. The `causal-graph` mod is a read-only causal stepper for `causal-graph/v1` JSON with a drawn flowchart panel (terminal cells by default — no graphics protocol, works SSH/Android/plain; in cells mode drag pans a large flow, wheel / Shift+wheel scroll, double-click empty resets to the selection, and wheel over the steps chips scrolls them only, refs #774; `cells|pixels` toggle for SVG pixels in Rio/kitty; clickable nodes select their step in both modes), generic flow/manifest JSON import (decision = diamond, `kind: "end"` terminal box, monitor badge, inputs panel, guide text; an empty-nodes manifest imports with title/agent/guide/inputs and an honest no-nodes note, no graph, refs #773; steps preview refs #778: detail panel wrapping step chips, graph panel one glyph strip — click to unfold — and the doing step producer-marked only via `flow.current` / `status: "running"`, shown `▶` + label distinct from the selected step, never guessed, honest "no current marked" without a marker; try `mods/causal-graph/example-flow.json` and `mods/causal-graph/example-flow-empty.json`), Mermaid flowchart export (copyable text) and subset import from workdir `.mmd` files (try it: copy
 `mods/causal-graph/example.mmd` to `causal-graph.mmd` in a
 terminal's workdir). Mod text fields
 are real: `InputState`/`Input` (single-line) and
@@ -182,6 +182,19 @@ answers, sidebar data is demo data and is labelled as such. Step-by-step
 instructions for every feature: the
 [user guide's feature index](docs/user-guide.md#feature-index-by-issue)
 and [feature tour](docs/user-guide.md#feature-tour-step-by-step).
+
+**0.3.0 — daemon brain, many faces (in development, not yet
+released; latest release is v0.2.15).** GUI is nice. But we're CLI
+people — the daemon is the brain, TUI / web / desktop are its faces,
+and the terminal stays the first-class face: DeskDive is vendored as a crate
+(`crates/vendor/deskdive/`, refs #811) and the headless daemon can
+show the rtui phase (COMMAND/HANDOVER/BLOCKED, from daemon state) on
+a desktop HUD with `--headless --desktop` (glibc daemon build;
+observe/phase only, no actuation). The thin TUI stays a static musl
+binary with no GUI stack. Next on the [roadmap](docs/roadmap.md):
+QuickJS mods move into the daemon core, a thin TUI face, and Pi
+built-in — labelled roadmap, not shipped. UNVERIFIED: real desktop
+run, Wayland/COSMIC, IME, Windows/macOS/Android desktop faces.
 
 ## Our own features beside upstream's
 
@@ -207,6 +220,9 @@ in sync when a feature ships or changes (refs #595).
 | Sharing | hc machines; invite RPC unverified/unsent in guide | `hc-share://`/`hc-share-local://` pane invite, needs fork hc; cross-machine spawn stays on that machine (#472/#483); layout tab sharing Viewer, dev builds (#735) |
 | Diagnostics | `herdr-app check` runs mod `init()` | `--debug`/`--check`/`--snapshot`/`--list-mods`, DBG overlay, `--report-issue`, `--skill` |
 | Pinned/dir/project mods | no equivalent in in-repo upstream docs (GUI UNVERIFIED) | pinned mods (up to 4, badge, hidden-running, #557); dir mods badge on cd-in (#576); project mods in `.herdr-mods/` with trust prompt, `"primary": true` chooses the badge (#582/#598) |
+| DeskDive applet | no equivalent in in-repo upstream docs (GUI UNVERIFIED) | ours: pinned dock mod remote-controls a separate pinned DeskDive process over MCP, observe-only slice 1 (status dot colour-wins, discovery config→PATH→beside rtui, semantic-first observe, dashboard card; no actuation) (#796) |
+| Desktop HUD (daemon) | no equivalent in in-repo upstream docs (GUI UNVERIFIED) | ours: headless daemon `--desktop` shows rtui phase (COMMAND/HANDOVER/BLOCKED) on the vendored DeskDive HUD, glibc daemon build only; daemon QuickJS mods get `herdr.desktop.*` observe/annotate/hud free, plan propose-only id+hash, act only after human approve exact id+hash (v1 steps annotate/hud/observe), thin/Android named unavailable (#811/#820) |
+| Headless protocol | no equivalent in in-repo upstream docs (GUI UNVERIFIED) | `--headless` protocol v1 for frontends: 0600 Unix socket, JSON-lines `hello`/`snapshot` (machines/spaces/panes) + `focus`/`ask`/`send`/`handover`/`space`/`open-terminal` commands + universal mods `mods[]` badge/state/commands + `mod` open/panel declarative tree with live data + background ticker + async host requests + read-only pty snapshots + backend-served panel.html escape hatch + static universal verdict in picker/`--list-mods`/install review/`--check`/`mods[]` (no mod code runs, capped Compatible, reasons named) (#617/#620/#626/#673/#686/#770/#772); internal web dashboard (ours, #782): daemon brain + browser face on 127.0.0.1:47890 + token, Needs-you/Now/Spaces/Reports/System, publish-card/report/html + declared approve/choose callback, `"web": false` opts out; space pages (ours, #784): local space working-dir `pages/` at `/localhost/<slug>/`, dashboard Static pages grouped by space, token + jail, never auto-created; agent detail (ours, #786): Needs-you/Now rows link to `/localhost/agent/<slug>/` — status/space/machine/age/blocked reason, matched cards/reports, pages link, focus/ack + declared approve/choose only; per-space config (ours, #787): `<space>/.herdr/config.json` safe keys only (`color`, `web.pages`, `web.pages_dir` inside the space, `stack_default`, pinned installed mods) over global `settings.json`, nearest-ancestor discovery stopping at `$HOME`, no auto-create until first web save, dashboard Config Space tab editor with source badge + Reset per row, unknown/powerful keys ignored with a named warning (dashboard + `--check`), no env/command/code ever runs from this file; Config Global tab (slice 2) edits `settings.json` — prefix press-to-capture (plain keys + Ctrl+g lock refused by name, never saved), theme picker, `/config` scalar toggles — unknown keys preserved, invalid JSON never clobbered, source badge + Reset per row, applied live in connected TUIs (restart-labelled rows named); pinned-mods TUI dock apply is a named remainder (stored + validated only); agent available + ask (ours, #789): non-pane agents register/heartbeat by CLI (brain-stamped last-seen, stale after TTL, never guessed done) beside pane agents, and a space page `/localhost/<space>/` is the front door — agent widget (`/agent.js`, injected into space pages, drop-in/API for custom pages) asks the space master agent via the existing ask routing, answer in the page Q&A thread + dashboard card, no-agent/busy queues with named expiry, declared actions only, sandboxed published HTML read-only; markdown pages (ours, #790): every `pages/*.md` renders as a readable page (`?raw=1` exact file, dashboard Static pages lists `.md` too), GitHub-like hand-rolled subset (tables/task lists/anchors/TOC, no new dependency), local-first links/images (external images click-to-open, never auto-loaded), root `README.md` index fallback serving referenced files only (no dotfiles/`.git`), `pages/*.md` raw HTML is explicit publish like `pages/*.html` while root README/reports get a safe subset + strict CSP, card bodies inline markdown only |
 | Headless protocol | no equivalent in in-repo upstream docs (GUI UNVERIFIED) | `--headless` protocol v1 for frontends: 0600 Unix socket, JSON-lines `hello`/`snapshot` (machines/spaces/panes) + `focus`/`ask`/`send`/`handover`/`space`/`open-terminal` commands + universal mods `mods[]` badge/state/commands + `mod` open/panel declarative tree with live data + background ticker + async host requests + read-only pty snapshots + backend-served panel.html escape hatch + static universal verdict in picker/`--list-mods`/install review/`--check`/`mods[]` (no mod code runs, capped Compatible, reasons named) (#617/#620/#626/#673/#686/#770/#772); internal web dashboard (ours, #782): daemon brain + browser face on 127.0.0.1:47890 + token, Needs-you/Now/Spaces/Reports/System, publish-card/report/html + declared approve/choose callback, `"web": false` opts out; space pages (ours, #784): local space working-dir `pages/` at `/localhost/<slug>/`, dashboard Static pages grouped by space, token + jail, never auto-created; agent detail (ours, #786): Needs-you/Now rows link to `/localhost/agent/<slug>/` — status/space/machine/age/blocked reason, matched cards/reports, pages link, focus/ack + declared approve/choose only; per-space config (ours, #787 slice 1): `<space>/.herdr/config.json` safe keys only (`color`, `web.pages`, `web.pages_dir` inside the space, `stack_default`, pinned installed mods) over global `settings.json`, nearest-ancestor discovery stopping at `$HOME`, no auto-create until first web save, dashboard Config Space tab editor with source badge + Reset per row, unknown/powerful keys ignored with a named warning (dashboard + `--check`), no env/command/code ever runs from this file; Global tab is slice 2, pinned-mods TUI dock apply is a named remainder (stored + validated only); agent available + ask (ours, #789): non-pane agents register/heartbeat by CLI (brain-stamped last-seen, stale after TTL, never guessed done) beside pane agents, and a space page `/localhost/<space>/` is the front door — agent widget (`/agent.js`, injected into space pages, drop-in/API for custom pages) asks the space master agent via the existing ask routing, answer in the page Q&A thread + dashboard card, no-agent/busy queues with named expiry, declared actions only, sandboxed published HTML read-only; Plan page (ours, #794): mods publish plan items via `herdr.webPublish`/`webWaitAction`/`webAckAction` (or `publish-plan` CLI), brain renders `/plan` columns Needs you/Doing/Next/Blocked/Unsorted + space/provider filters, dashboard Needs-you + TUI strip count, declared open/refresh/approve/decline/choose one-click ack, replace-by-source, ttl stale named |
 | Gallery mods | herdr-app mods are the compat target; `convert-mod` audits porting | 40 bundled mods (39 runnable + converter fixture), each snapshotted in CI and labelled in `mods/README.md` for herdr-app support (yes = code-compatible, GUI unverified; no = rtui-only) |
 
@@ -516,18 +532,18 @@ GitHub login needed):
 
 ```sh
 wget https://github.com/jshawnwang/herdr-rtui/releases/download/dev/herdr-rtui-dev-x86_64-unknown-linux-musl.tar.gz
-wget https://github.com/jshawnwang/herdr-rtui/releases/download/dev/herdr-rtui-0.2.14.vsix
+wget https://github.com/jshawnwang/herdr-rtui/releases/download/dev/herdr-rtui-0.2.16.vsix
 wget https://github.com/jshawnwang/herdr-rtui/releases/download/dev/SHA256SUMS.txt
 sha256sum -c SHA256SUMS.txt
 tar xzf herdr-rtui-dev-x86_64-unknown-linux-musl.tar.gz
-./herdr-rtui-v*/herdr-rtui --version   # e.g. herdr-rtui 0.2.15-prNNN-MMDDHHMM
+./herdr-rtui-v*/herdr-rtui --version   # e.g. herdr-rtui 0.2.16-prNNN-MMDDHHMM
 ```
 
-Version ordering is `0.2.15` > `0.2.15-prNNN` > `0.2.14`: the hyphen
-makes the dev stamp a semver prerelease of the next patch (`0.2.15`),
-so it sorts after the last release (`0.2.14`) and before `0.2.15` itself.
-A tilde (`0.2.15~prNNN`) is Debian-style ordering, not semver, and a dot
-form would sort after `0.2.14`, so neither is used.
+Version ordering is `0.2.16` > `0.2.16-prNNN` > `0.2.15`: the hyphen
+makes the dev stamp a semver prerelease of the next patch (`0.2.16`),
+so it sorts after the last release (`0.2.15`) and before `0.2.16` itself.
+A tilde (`0.2.16~prNNN`) is Debian-style ordering, not semver, and a dot
+form would sort after `0.2.15`, so neither is used.
 
 Platform notes, honestly: macOS talks to `hc` over the same Unix
 socket as Linux. Windows bundles fork herdr-core.exe + ConPTY
@@ -1428,7 +1444,9 @@ herdrdev/herdr-app master, 2026-12-11: `src/settings.rs`,
   and saves it to settings.json preserving unknown keys;
   `start_mode` is labelled restart, complex keys
   (colors/pinned_mods/dir_mods/space_colors/hotkeys/
-  knownAgents) are read-only `edit settings.json`, a
+  knownAgents) are read-only `edit settings.json`,
+  `prefix` is set in the web Config Global tab
+  (press-to-capture) or `/config prefix ctrl+a`, a
   CLI-overridden row says CLI wins, `--no-config` and an
   invalid settings.json are read-only and never clobbered.
   `/config <key> <value>` sets directly (invalid/unknown
@@ -1764,6 +1782,27 @@ The socket adapter itself only connects to an existing socket, with an
 socket answers (unless disabled; `--check` / `--snapshot` / `--demo`
 never launch) — see the install section above.
 
+Architecture, from where you sit (Rio) down — name at each
+block's top-left is whose it is, what it does below; bottom
+blocks split, faces are replaceable:
+
+```text
+Rio · where you sit — your terminal, typing never stolen
+├─ ours · TUI face — Ratatui below, Zellij style here only
+├─ ours · web face — dashboard, declarative cards
+└─ DeskDive vendored · desktop face — HUD phase, observe only
+ours · daemon brain — one brain, every face renders it
+   (QuickJS mods into the core: roadmap, not shipped)
+├─ upstream · herdr-core (hc) — live terminals + agents
+└─ roadmap · Pi built-in — agent in daemon QuickJS, not shipped
+```
+
+## Roadmap
+
+See [docs/roadmap.md](docs/roadmap.md) — shipped 0.3.0 base,
+next slices (QuickJS into daemon core, thin TUI, Pi built-in),
+and what stays UNVERIFIED until a real run proves it.
+
 ## Next steps
 
 1. **Windows live hc device evidence** — verify the `hc connect`
@@ -1851,7 +1890,7 @@ vibe got it built; verification is what will make it real.
 — Shawn (jshawnwang), 2026-12-11
 
 Update: it was then tested against a real upstream `hc` 0.1.23
-(issue #3), shipped as v0.1.0, and grew to v0.2.14 — see the
+(issue #3), shipped as v0.1.0, and grew to v0.2.15 — see the
 changelog. The vibe got it built; verification made it real.
 
 And the verification itself got help: when the project kept
