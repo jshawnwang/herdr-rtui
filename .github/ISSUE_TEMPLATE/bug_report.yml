@@ -1,0 +1,66 @@
+name: Bug report
+description: Something does not work as expected. User reports are answered first, and you verify the fix on your machine.
+title: "bug: "
+labels: ["bug", "user-reported"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. Please keep private, company, or
+        machine-specific details out of this public issue — generic
+        descriptions (for example "headless / no-GPU machine") are
+        enough. Security problems: see SECURITY.md instead.
+  - type: input
+    id: version
+    attributes:
+      label: herdr-rtui version / dev stamp
+      description: Output of `herdr-rtui --version` (dev stamps look like `0.3.0-pr123-01011200`).
+      placeholder: "0.2.15"
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: OS
+      placeholder: "Linux (distro/version), macOS, Windows, Android/Termux..."
+    validations:
+      required: true
+  - type: input
+    id: terminal
+    attributes:
+      label: Terminal
+      description: The terminal emulator herdr-rtui runs in, and shell if relevant.
+      placeholder: "Rio / kitty / WezTerm / Windows Terminal / tmux..."
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      description: Exact keys/clicks/commands, starting from launch if you can.
+      placeholder: |
+        1. Run `herdr-rtui`
+        2. Press ...
+        3. See ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+      description: What happened instead. A screenshot or cast link helps for visual bugs.
+    validations:
+      required: true
+  - type: textarea
+    id: extra
+    attributes:
+      label: Anything else?
+      description: Config keys involved, first version where it broke, workarounds tried.
+    validations:
+      required: false

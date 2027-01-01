@@ -1743,6 +1743,22 @@ globalThis.herdr = (() => {
     // Deep copy so a mod cannot mutate the shared entries.
     changelog: () => JSON.parse(JSON.stringify(
       globalThis.__rtui_changelog || [])),
+    // desktop.* (refs #820, rtui extension): daemon-core
+    // QuickJS only; observe/annotate/hud free, plan
+    // propose-only id+hash, act only after human approve
+    // exact id+hash. Thin/Android: named unavailable error.
+    desktop: {
+      observe: () => hostCall("desktop.observe", null),
+      annotate: (spec) => hostCall("desktop.annotate",
+        JSON.stringify(spec || {})),
+      hud: (text) => hostCall("desktop.hud",
+        JSON.stringify({ text: String(text ?? "") })),
+      plan: (steps) => hostCall("desktop.plan",
+        JSON.stringify({ steps: steps || [] })),
+      act: (planId, hash) => hostCall("desktop.act",
+        JSON.stringify({ planId: String(planId ?? ""),
+                         hash: String(hash ?? "") })),
+    },
     // Named mod action: button(label, name) clicks and mod
     // hotkeys bound to `name` dispatch here (same handler map
     // as compat .on_click). Handler gets (event, cx).
@@ -3283,11 +3299,15 @@ impl ModSession {
                             return "{\"ok\":false,\"error\":\"mod deadline exceeded before host call (#82)\"}"
                                 .to_string();
                         }
-                        crate::workspace::host_call(
-                            &workspace.borrow(),
-                            &op,
-                            arg.as_deref(),
-                        )
+                        if op.starts_with("desktop.") {
+                            crate::desktop::host_call(&op, arg.as_deref())
+                        } else {
+                            crate::workspace::host_call(
+                                &workspace.borrow(),
+                                &op,
+                                arg.as_deref(),
+                            )
+                        }
                     },
                 )
                 .catch(&ctx)
@@ -5899,6 +5919,30 @@ mod tests {
                  aGVyZHItcnR1aQ== hello cells a/b/c.js function"
             )
         );
+    }
+
+    #[cfg(feature = "quickjs")]
+    #[test]
+    fn desktop_mod_api_plan_approve_act_820() {
+        let _guard = crate::desktop::TEST_LOCK.lock().unwrap();
+        crate::desktop::set_available(true, "");
+        let dir = temp_dir("desktop820");
+        let p = dir.join("mod.js");
+        std::fs::write(&p, "import { text } from \"ratatui-shell\";\n\
+          let out = \"\";\n\
+          try { const plan = herdr.desktop.plan([{kind:\"hud\",text:\"x\"}]);\n\
+            out = plan.planId + \":\" + plan.hash.length;\n\
+            try { herdr.desktop.act(plan.planId, plan.hash); out += \":acted-early\"; }\n\
+            catch (e) { out += \":refused\"; }\n\
+          } catch (e) { out = \"err:\" + e.message; }\n\
+          export default function render() { return text(out); }\n").unwrap();
+        let w = ModWatcher::new_with(p, HerdrData::default()).unwrap();
+        let mut texts: Vec<String> = w.node.children.iter()
+            .filter_map(|n| n.text.clone()).collect();
+        if let Some(text) = &w.node.text { texts.push(text.clone()); }
+        crate::desktop::set_available(false, "");
+        std::fs::remove_dir_all(&dir).ok();
+        assert!(texts.iter().any(|t| t.contains(":64:refused")), "{texts:?}");
     }
 
     #[cfg(feature = "quickjs")]

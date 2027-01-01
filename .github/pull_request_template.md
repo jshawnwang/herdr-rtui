@@ -1,7 +1,9 @@
 <!-- AGENTS.md STOP rules: issue first (refs #N), branch from main, one
      small PR = one purpose, gate green, evidence, critic pass, human
-     closes the issue, Reviewer pass before push for UI-visible
-     changes (rule 8). Squash merge: one PR = one commit on main. -->
+     judges / -R closes the issue (rule 7), Reviewer pass before push
+     for UI-visible changes (rule 8). Squash merge: one PR = one
+     commit on main. First contribution? Maintainer fills EN/zh-TW
+     parity, changelog and cast gaps with you (CONTRIBUTING.md). -->
 
 ## Why
 
@@ -46,5 +48,6 @@
 ## Limits
 
 <!-- What this does not do, demo-only or unverified parts. "None" if none.
-     After merge: issue gets how/why + ready-to-review; a human verifies
-     and closes — never self-close. -->
+     After merge: issue gets how/why + merge commit + ready-to-review;
+     -R checks in main + dev build and closes on PASS. A named human
+     decision/device verdict is labelled needs-judge instead. -->

@@ -60,7 +60,9 @@ self-critique naming what could still be nonsense.
    fix PR also adds a script check so it can never regress silently.
 5. **Evidence.** PR body carries: self-review output (pass/warn/fail
    counts), snapshot/screenshot, cast link. Issue gets how/why +
-   `ready-to-review`; a human verifies and closes. Never self-close.
+   `ready-to-review` (merged, -R final check); -R verifies in
+   `main` + dev build and closes on PASS. Human judges only
+   `needs-judge` decisions/device verdicts (AGENTS.md rule 7).
 
 ## What the script checks
 
