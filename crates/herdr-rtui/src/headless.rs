@@ -3369,7 +3369,7 @@ pub fn handle_request(
                         "snapshot", "events", "notify", "focus",
                         "ask", "send", "handover", "space",
                         "open-terminal", "mods", "panel",
-                        "web", "daemon-info", "cards",
+                        "web", "daemon-info", "cards", "desktop",
                     ],
                     "read_only": false,
                     "frontend": frontend.name,
@@ -3432,6 +3432,21 @@ pub fn handle_request(
                 "space": frontend.space,
             });
             (out, Vec::new(), Vec::new())
+        }
+        Some("desktop-approve") => {
+            // Human approval from a face (refs #820):
+            // exact plan id+hash or named refusal.
+            let plan_id = v.get("planId").and_then(Value::as_str).unwrap_or("");
+            let hash = v.get("hash").and_then(Value::as_str).unwrap_or("");
+            match ratatui_shell::desktop::approve(plan_id, hash) {
+                Ok(result) => (
+                    json!({"id": id, "type": "ok",
+                           "verb": "desktop-approve",
+                           "result": result}),
+                    Vec::new(), Vec::new(),
+                ),
+                Err(e) => (error_reply(&id, e), Vec::new(), Vec::new()),
+            }
         }
         Some("focus") => {
             let pane = match v.get("pane").and_then(Value::as_str) {
@@ -5042,6 +5057,7 @@ mod unix {
             if opts.desktop {
                 match crate::desktop::start() {
                     Ok(hud) => {
+                        ratatui_shell::desktop::set_available(true, "");
                         println!(
                             "herdr-rtui headless: desktop HUD on (phase from daemon state)"
                         );
@@ -5052,6 +5068,7 @@ mod unix {
                         return Err(e);
                         #[cfg(feature = "desktop")]
                         {
+                            ratatui_shell::desktop::set_available(false, &e);
                             eprintln!("herdr-rtui headless: {e}; serving without HUD");
                             None
                         }
@@ -5392,7 +5409,7 @@ mod tests {
             json!(["snapshot", "events", "notify", "focus",
                    "ask", "send", "handover", "space",
                    "open-terminal", "mods", "panel", "web",
-                   "daemon-info", "cards"])
+                   "daemon-info", "cards", "desktop"])
         );
         assert_eq!(fe.name, "vscode");
         assert!(self_ev.is_empty() && bcast.is_empty());
