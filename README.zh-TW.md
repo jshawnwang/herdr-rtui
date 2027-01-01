@@ -74,7 +74,7 @@ agent skill：`herdr-rtui --skill`
 （[skills/herdr-rtui/SKILL.md](skills/herdr-rtui/SKILL.md)）·
 `herdr-rtui --help` 可看分組旗標與範例。
 
-狀態：**v0.2.14。** 預設側邊欄 + 終端機（啟用 mod 前不顯示 mod 面板；
+狀態：**v0.2.15。** 預設側邊欄 + 終端機（啟用 mod 前不顯示 mod 面板；
 啟用後依 manifest `place`/`size` dock 在右側，#195），採 Zellij 風格的連通邊框、
 分頁列與狀態列；mods 支援 ES module imports、PTY pane、async mods、
 透過 `events.subscribe` 的即時更新、給 herdr-app 風格 mods 的
@@ -135,7 +135,7 @@ hover 時變紅）、光暈延伸到 padding 格、較粗字形（`×`→`✕`�
 `"click_bar": "compact"|"off"` 或 `--click-bar` 可精簡／移除，
 80 欄以下自動 compact；report issue 在 `≡` 選單裡，
 另有 `--report-issue` 診斷資訊 + 預填好的
-issue URL，不必載入 mod），以及 39 個內建 mods（38 個可執行 + converter fixture；可從
+issue URL，不必載入 mod），以及 40 個內建 mods（39 個可執行 + converter fixture；可從
 小巧的 `example-button` / `example-toggle` /
 `example-progress` / `example-input` 開始），每個都在 CI 中 snapshot、在畫廊
 預覽，並在畫廊與 `mods/README.md` 標示 herdr-app 支援
@@ -185,7 +185,7 @@ herdr-app 是我們的 upstream，相容是目標，所以共享的東西標示�
 | 診斷 | `herdr-app check` 會跑 mod `init()` | `--debug`/`--check`/`--snapshot`/`--list-mods`、DBG overlay、`--report-issue`、`--skill` |
 | Pinned/dir/project mods | repo 內的 upstream 文件沒有對應功能（GUI 未驗證） | pinned mods（最多 4 個、badge、隱藏時仍運行，#557）；dir mods 在 cd 進去時 badge（#576）；project mods 放在 `.herdr-mods/`、有 trust prompt、`"primary": true` 選 badge（#582/#598） |
 | DeskDive applet | repo 內的 upstream 文件沒有對應功能（GUI 未驗證） | ours：pinned dock mod 以 MCP 遙控獨立的 pinned DeskDive 程序，slice 1 僅 observe（狀態點 colour-wins、discovery config→PATH→rtui 旁、semantic-first observe、dashboard card；無 actuation）（#796） |
-| Headless protocol | repo 內的 upstream 文件沒有對應功能（GUI 未驗證） | `--headless` protocol v1 給其他 frontend：0600 Unix socket、JSON-lines `hello`/`snapshot`（machines/spaces/panes）+ `focus`/`ask`/`send`/`handover`/`space`/`open-terminal` commands + universal mods `mods[]` badge/state/commands + `mod` open/panel declarative tree，含 live data + background ticker + async host requests + read-only pty snapshot + backend-served panel.html escape hatch + static universal verdict（picker/`--list-mods`/install review/`--check`/`mods[]`；不執行 mod code、上限 Compatible、reasons 具名）（#617/#620/#626/#673/#686/#770/#772）；internal web dashboard（ours，#782）：daemon brain + browser face，127.0.0.1:47890 + token，Needs-you/Now/Spaces/Reports/System，publish-card/report/html + declared approve/choose callback，`"web": false` 可關閉；space pages（ours，#784）：local space working-dir 的 `pages/` 在 `/localhost/<slug>/`，dashboard Static pages 依 space 分組，token + jail，永不自動建立；agent detail（ours，#786）：Needs-you/Now 列連到 `/localhost/agent/<slug>/` — status/space/machine/age/blocked reason、對應的 cards/reports、pages 連結，只有 focus/ack + declared approve/choose; per-space config（ours，#787 slice 1）：`<space>/.herdr/config.json` 只有 safe keys（`color`、`web.pages`、space 內的 `web.pages_dir`、`stack_default`、pinned installed mods），覆蓋 global `settings.json`，nearest-ancestor discovery 停在 `$HOME`，第一次 web save 前永不自動建立，dashboard Config Space tab 編輯器含每列 source badge + Reset，unknown/powerful keys 以具名 warning 忽略（dashboard + `--check`），此檔永不執行 env/command/code；Global tab 為 slice 2，pinned-mods 的 TUI dock 套用為具名 remainder（僅 stored + validated）；；agent available + ask（ours，#789）：non-pane agent 用 CLI register/heartbeat（brain 戳 last-seen、TTL 後 stale、永不猜 done）與 pane agent 並列，space page `/localhost/<space>/` 是 front door — agent widget（`/agent.js`，注入 space pages，custom page 可 drop-in/API）經既有 ask routing 問 space master agent，答案在 page Q&A thread + dashboard card，no-agent/busy 排隊並具名 expiry，只有 declared actions，sandboxed published HTML 只讀 |
+| Headless protocol | repo 內的 upstream 文件沒有對應功能（GUI 未驗證） | `--headless` protocol v1 給其他 frontend：0600 Unix socket、JSON-lines `hello`/`snapshot`（machines/spaces/panes）+ `focus`/`ask`/`send`/`handover`/`space`/`open-terminal` commands + universal mods `mods[]` badge/state/commands + `mod` open/panel declarative tree，含 live data + background ticker + async host requests + read-only pty snapshot + backend-served panel.html escape hatch + static universal verdict（picker/`--list-mods`/install review/`--check`/`mods[]`；不執行 mod code、上限 Compatible、reasons 具名）（#617/#620/#626/#673/#686/#770/#772）；internal web dashboard（ours，#782）：daemon brain + browser face，127.0.0.1:47890 + token，Needs-you/Now/Spaces/Reports/System，publish-card/report/html + declared approve/choose callback，`"web": false` 可關閉；space pages（ours，#784）：local space working-dir 的 `pages/` 在 `/localhost/<slug>/`，dashboard Static pages 依 space 分組，token + jail，永不自動建立；agent detail（ours，#786）：Needs-you/Now 列連到 `/localhost/agent/<slug>/` — status/space/machine/age/blocked reason、對應的 cards/reports、pages 連結，只有 focus/ack + declared approve/choose; per-space config（ours，#787）：`<space>/.herdr/config.json` 只有 safe keys（`color`、`web.pages`、space 內的 `web.pages_dir`、`stack_default`、pinned installed mods），覆蓋 global `settings.json`，nearest-ancestor discovery 停在 `$HOME`，第一次 web save 前永不自動建立，dashboard Config Space tab 編輯器含每列 source badge + Reset，unknown/powerful keys 以具名 warning 忽略（dashboard + `--check`），此檔永不執行 env/command/code；Config Global tab（slice 2）編輯 `settings.json`——prefix press-to-capture（plain keys + Ctrl+g lock 具名拒絕、永不保存）、theme picker、`/config` scalar toggles——保留 unknown keys、invalid JSON 永不覆寫、每列 source badge + Reset、在已連線 TUI 即時套用（restart-labelled 列具名）；pinned-mods 的 TUI dock 套用為具名 remainder（僅 stored + validated）；；agent available + ask（ours，#789）：non-pane agent 用 CLI register/heartbeat（brain 戳 last-seen、TTL 後 stale、永不猜 done）與 pane agent 並列，space page `/localhost/<space>/` 是 front door — agent widget（`/agent.js`，注入 space pages，custom page 可 drop-in/API）經既有 ask routing 問 space master agent，答案在 page Q&A thread + dashboard card，no-agent/busy 排隊並具名 expiry，只有 declared actions，sandboxed published HTML 只讀；markdown pages（ours，#790）：每個 `pages/*.md` 都渲染成可讀頁面（`?raw=1` 為原始檔案、dashboard Static pages 也列 `.md`），GitHub-like 手寫子集（tables/task lists/anchors/TOC、無新 dependency），local-first links/images（external image click-to-open、永不自動載入），root `README.md` index fallback 只提供被引用的檔案（無 dotfiles/`.git`），`pages/*.md` raw HTML 如 `pages/*.html` 為 explicit publish，root README/reports 則為 safe subset + strict CSP，card body 只有 inline markdown |
 | Gallery mods | herdr-app mods 是相容目標；`convert-mod` 稽核移植 | 40 個內建 mods（39 個可跑 + converter fixture），每個都在 CI snapshot，並在 `mods/README.md` 標示 herdr-app 支援（yes = 程式碼相容、GUI 未驗證；no = rtui-only） |
 
 ## Headless protocol（refs #617/#620/#626）
@@ -475,18 +475,18 @@ Dev 建置（僅 Linux x86_64 musl，每次合併到 `main` 自動重建，
 
 ```sh
 wget https://github.com/jshawnwang/herdr-rtui/releases/download/dev/herdr-rtui-dev-x86_64-unknown-linux-musl.tar.gz
-wget https://github.com/jshawnwang/herdr-rtui/releases/download/dev/herdr-rtui-0.2.14.vsix
+wget https://github.com/jshawnwang/herdr-rtui/releases/download/dev/herdr-rtui-0.2.16.vsix
 wget https://github.com/jshawnwang/herdr-rtui/releases/download/dev/SHA256SUMS.txt
 sha256sum -c SHA256SUMS.txt
 tar xzf herdr-rtui-dev-x86_64-unknown-linux-musl.tar.gz
-./herdr-rtui-v*/herdr-rtui --version   # 例如 herdr-rtui 0.2.15-prNNN-MMDDHHMM
+./herdr-rtui-v*/herdr-rtui --version   # 例如 herdr-rtui 0.2.16-prNNN-MMDDHHMM
 ```
 
-版本排序為 `0.2.15` > `0.2.15-prNNN` > `0.2.14`：連字號使 dev
-版本戳記成為下一個 patch（`0.2.14`）的 semver prerelease，因此它
-排在上一個正式版（`0.2.14`）之後、`0.2.15` 本身之前。波浪號
-（`0.2.15~prNNN`）是 Debian 式的排序，不是 semver；點號形式則會
-排在 `0.2.14` 之後，因此兩者都不採用。
+版本排序為 `0.2.16` > `0.2.16-prNNN` > `0.2.15`：連字號使 dev
+版本戳記成為下一個 patch（`0.2.16`）的 semver prerelease，因此它
+排在上一個正式版（`0.2.15`）之後、`0.2.16` 本身之前。波浪號
+（`0.2.16~prNNN`）是 Debian 式的排序，不是 semver；點號形式則會
+排在 `0.2.15` 之後，因此兩者都不採用。
 
 平台說明，誠實版：macOS 透過與 Linux 相同的 Unix socket 與
 `hc` 通訊。Windows 封裝 fork herdr-core.exe + ConPTY（refs #677），
@@ -1248,6 +1248,8 @@ herdrdev/herdr-app master 驗證：`src/settings.rs`、
   並存回 settings.json（保留未知 key）；`start_mode` 標示
   restart，複雜 key（colors/pinned_mods/dir_mods/
   space_colors/hotkeys/knownAgents）唯讀 `edit settings.json`，
+  `prefix` 在 web Config Global tab（press-to-capture）或
+  `/config prefix ctrl+a` 設定，
   CLI 覆寫列會說 CLI wins，`--no-config` 與無效
   settings.json 唯讀且永不覆寫。`/config <key> <value>`
   直接設定（無效／未知不存並提示），`/config <key>` 開在
@@ -1635,7 +1637,7 @@ herd invite，不是人），堅持測試與 snapshot，讓它必須
 — Shawn (jshawnwang), 2026-12-11
 
 更新：之後它用真實 upstream `hc` 0.1.23 測試（issue
-#3）、以 v0.1.0 發布，並成長到 v0.2.14——見 changelog。
+#3）、以 v0.1.0 發布，並成長到 v0.2.15——見 changelog。
 Vibe 把它做出來；驗證讓它成真。
 
 而驗證本身也得到了幫助：當專案一直做出「demo 很好、但還不
