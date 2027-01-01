@@ -205,11 +205,14 @@ jobs:
 
       # No coreutils/curl here: container ships coreutils-single
       # (sha256sum included) + curl; coreutils pkg conflicts.
+      # python3: hc auto-launch tests spawn python fake hc.
+      # Audit: tests also spawn sh/git/kill/ps/tar/script —
+      # base image + list below cover them.
       - name: Install build deps (AlmaLinux 8 desktop leg)
         if: matrix.desktop
         run: |
           dnf install -y --setopt=install_weak_deps=False \
-            gcc gcc-c++ make cmake perl pkgconfig \
+            gcc gcc-c++ make cmake perl pkgconfig python3 \
             binutils file tar gzip procps-ng git \
             fontconfig dejavu-sans-fonts
 
