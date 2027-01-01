@@ -77,7 +77,7 @@ presets: Herdr / Terminals / Code / Board / Pasture / 1998) · agent skill: `her
 ([skills/herdr-rtui/SKILL.md](skills/herdr-rtui/SKILL.md)) ·
 `herdr-rtui --help` for grouped flags and examples.
 
-Status: **v0.2.15.** Sidebar + terminal by default (no mod pane until
+Status: **v0.3.0 in development** (latest release v0.2.15; no 0.3.0 tag/npm yet). Sidebar + terminal by default (no mod pane until
 one is enabled, docked right by manifest `place`/`size`, #195), Zellij-style connected
 borders, tab bar, and status bar; ES module imports for mods, a PTY
 pane, async mods, live updates via `events.subscribe`, a gpui-shell
@@ -182,6 +182,19 @@ answers, sidebar data is demo data and is labelled as such. Step-by-step
 instructions for every feature: the
 [user guide's feature index](docs/user-guide.md#feature-index-by-issue)
 and [feature tour](docs/user-guide.md#feature-tour-step-by-step).
+
+**0.3.0 — desktop eyes and hands join (in development, not yet
+released; latest release is v0.2.15).** GUI is nice. But we're CLI
+people — so the terminal stays the first-class face, and the desktop
+comes to it: DeskDive is vendored as a crate
+(`crates/vendor/deskdive/`, refs #811) and the headless daemon can
+show the rtui phase (COMMAND/HANDOVER/BLOCKED, from daemon state) on
+a desktop HUD with `--headless --desktop` (glibc daemon build;
+observe/phase only, no actuation). The thin TUI stays a static musl
+binary with no GUI stack. Next on the [roadmap](docs/roadmap.md):
+QuickJS mods move into the daemon core, a thin TUI face, and Pi
+built-in — labelled roadmap, not shipped. UNVERIFIED: real desktop
+run, Wayland/COSMIC, IME, Windows/macOS/Android desktop faces.
 
 ## Our own features beside upstream's
 
@@ -1767,6 +1780,12 @@ The socket adapter itself only connects to an existing socket, with an
 800 ms read timeout. Separately, TUI startup auto-launches `hc` when no
 socket answers (unless disabled; `--check` / `--snapshot` / `--demo`
 never launch) — see the install section above.
+
+## Roadmap
+
+See [docs/roadmap.md](docs/roadmap.md) — shipped 0.3.0 base,
+next slices (QuickJS into daemon core, thin TUI, Pi built-in),
+and what stays UNVERIFIED until a real run proves it.
 
 ## Next steps
 
