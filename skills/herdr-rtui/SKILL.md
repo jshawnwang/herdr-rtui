@@ -191,6 +191,9 @@ Headless protocol (guide: Headless protocol)
   resolution, `[ask · <frontend> · <space> · human]`),
   `send` (text/file/selection payloads), `handover`
   (one writer, disconnect releases), `open-terminal`,
+  UniView = public universal view name (define once,
+  every face TUI/web/HUD/Android/VSCode/roam, honest
+  degrade; UiNode internal protocol type stays, ours).
   universal mods: snapshot `mods[]` badge/state/commands
   (badge `"!"` broken/missing, live `setBadge` once a
   backend panel instance runs) + `mod` open (new hc pane,

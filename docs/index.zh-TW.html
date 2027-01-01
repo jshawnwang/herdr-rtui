@@ -147,7 +147,7 @@ footer{color:var(--muted);font-size:.88rem;margin-top:2rem}
     <div class="card"><h3>Async mods</h3><p>Render-function mods、計時器、<code>sleep()</code>、top-level await — 有邊界，失控 mod 不能 hang 住 UI。</p></div>
     <div class="card"><h3>即時事件</h3><p>真實的 <code>events.subscribe</code> 訂閱，含 heartbeat 與重連。</p></div>
     <div class="card"><h3>點擊派發</h3><p>按鈕可點擊；鍵盤與滑鼠都能用。</p></div>
-    <div class="card"><h3>Headless protocol</h3><p><code>--headless</code> 服務其他 frontend（0600 Unix socket、JSON-lines snapshot + focus/ask/send/handover commands + universal mods badge/state/commands + declarative panel tree（button/input/image/group/canvas/pty snapshot，含 live data + background ticker + async hc/exec/llm、project mods trust-gated））——VS Code extension 在 <code>vscode/</code>。</p></div>
+    <div class="card"><h3>Headless protocol</h3><p><code>--headless</code> 服務其他 frontend（0600 Unix socket、JSON-lines snapshot + focus/ask/send/handover commands + UniView universal view（定義一次、每個 face、誠實 degrade；UiNode internal）+ universal mods badge/state/commands + declarative panel tree（button/input/image/group/canvas/pty snapshot，含 live data + background ticker + async hc/exec/llm、project mods trust-gated））——VS Code extension 在 <code>vscode/</code>。</p></div>
     <div class="card"><h3>Desktop HUD（0.3.0 dev）</h3><p>Vendored DeskDive crate 在 daemon 內：<code>--headless --desktop</code> 顯示來自 daemon 狀態的 COMMAND/HANDOVER/BLOCKED。Thin TUI 維持 static musl、無 GUI stack。真實桌面/Wayland/IME UNVERIFIED。</p></div>
     <div class="card"><h3>Snapshot CI</h3><p>GitHub Actions 每次 push 渲染文字 snapshot 並錄製 asciinema cast。</p></div>
     </div>
@@ -209,6 +209,7 @@ mkdir -p herdr-rtui-dev &amp;&amp; tar xzf herdr-rtui-dev.tar.gz -C herdr-rtui-d
     <h3>變更</h3>
     <ul>
       <li>貢獻流程改為「human judges, -R closes」（refs #824）：bug report 與 feature/architecture discuss 的 issue templates、SECURITY.md 私下回報管道、區分清單的 labels（<code>user-reported</code>、<code>needs-judge</code>、<code>agent-task</code>）、claim-before-building 規則，以及較輕的首次貢獻路徑。僅文件/templates，無行為變更。UNVERIFIED: 合併前 live template rendering 未驗證。</li>
+      <li>UniView 是 universal view 的公開名稱（refs #840）：定義一次、每個 face 渲染、誠實 degrade；UiNode 保留 internal protocol type。</li>
     </ul>
     <h3>修正</h3>
     <ul>

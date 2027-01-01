@@ -2214,6 +2214,13 @@ Commands (refs #626):
   else hc's default. Reply `ok` + `cwd`, plus `pane` when hc
   reports the new address, else a `note` to watch
   `snapshot.invalidated`.
+**UniView** is the public name for the universal view: define a
+mod view once, every face renders it — TUI, web, desktop HUD,
+Android, VS Code, roam — with honest degrade where a face cannot
+show a node. `UiNode` stays the internal protocol type name
+(ours; no upstream compat break). From TUI/desktop to universal
+mod: one declarative tree, many faces.
+
 - Universal mods (refs #673): snapshot `mods[]` is
   the backend config catalog — every bundled/installed mod
   plus pinned/dir mods not installed where config can see.
