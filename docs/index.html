@@ -204,6 +204,7 @@ mkdir -p herdr-rtui-dev &amp;&amp; tar xzf herdr-rtui-dev.tar.gz -C herdr-rtui-d
       <li>Version switched to 0.3.0 in development with new README/roadmap/mainpage DeskDive story (refs #811); latest release stays v0.2.15, no 0.3.0 tag/npm yet. UNVERIFIED: real desktop run, Wayland/COSMIC, IME.</li>
       <li>Android Brain tab (refs #817): connect a desktop brain over Tailscale via local hc peer machine (WhoIs allowlist, never plain TCP/Funnel); LAN token later. UNVERIFIED: real tailnet/phone.</li>
       <li>Daemon QuickJS mods get <code>herdr.desktop.*</code> (refs #820): observe/annotate/hud free, plan propose-only with plan id + SHA-256 hash, act only after a human approves the exact id+hash via the daemon <code>desktop-approve</code> verb (v1 steps annotate/hud/observe, other kinds named refusals). Thin/Android builds name desktop unavailable. UNVERIFIED: real desktop annotation rendering, Wayland/IME, Windows/macOS.</li>
+      <li>Web dashboard desktop card (refs #823): daemon phase (COMMAND/BLOCKED/STOPPED) + observe pane count live in snapshot, Stop action from dashboard, no helper process. UNVERIFIED: real desktop run.</li>
     </ul>
     <h3>Changed</h3>
     <ul>
