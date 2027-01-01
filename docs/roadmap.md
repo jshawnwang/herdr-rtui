@@ -3,7 +3,7 @@
 **English** | [繁體中文](roadmap.zh-TW.md)
 
 GUI is nice. But we're CLI people. Terminal-first, mod-powered —
-and now the desktop comes to the terminal, not the other way round.
+the daemon is the brain; TUI, web and desktop are its faces.
 
 Honest labels: **shipped** means merged and in the tree;
 **roadmap** means planned, not shipped; **UNVERIFIED** means no

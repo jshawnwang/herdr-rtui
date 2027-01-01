@@ -3,7 +3,7 @@
 [English](roadmap.md) | **繁體中文**
 
 GUI 很好，但我們是 CLI 派的。終端機優先，mod 驅動 —
-而現在桌面來配合終端機，不是反過來。
+daemon 是大腦；TUI、web、desktop 是它的 face。
 
 誠實標示：**已出貨** = 已合併進 tree；**roadmap** = 規劃中、
 尚未出貨；**UNVERIFIED** = 尚無真實執行證明。
