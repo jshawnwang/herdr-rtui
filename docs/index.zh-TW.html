@@ -203,6 +203,10 @@ mkdir -p herdr-rtui-dev &amp;&amp; tar xzf herdr-rtui-dev.tar.gz -C herdr-rtui-d
       <li>DeskDive base slice 2（refs #811）：headless daemon 以 <code>desktop</code> Cargo feature import vendored DeskDive crate；<code>--headless --desktop</code> 以 DeskDive HUD 顯示 rtui phase（COMMAND/HANDOVER/BLOCKED，來自 daemon state），CI 含 AlmaLinux 8 glibc ≤2.28 daemon build proof。musl thin build 不變，並具名 feature unavailable。UNVERIFIED：真實 desktop run、Wayland/COSMIC、IME、Windows/macOS/Android faces。</li>
       <li>版本切換為 0.3.0 開發中，含新 README/roadmap/mainpage DeskDive story（refs #811）；最新正式版仍是 v0.2.15，尚無 0.3.0 tag/npm。UNVERIFIED：真實 desktop run、Wayland/COSMIC、IME。</li>
     </ul>
+    <h3>修正</h3>
+    <ul>
+      <li>Guide/README 現在與真實 TUI 行為一致（refs #818）：<code>prefix+c</code> 是 new stacked pane，永遠不是 new tab；quit 用 <code>Ctrl+B q</code> 或 <code>≡</code> 選單，不是只在選單裡。僅文件，無行為變更。</li>
+    </ul>
     <!-- END GENERATED whats-new -->
     <p class="muted">已發布條目在 <a href="https://github.com/jshawnwang/herdr-rtui/blob/main/CHANGELOG.md">CHANGELOG</a>（英文）；這份清單是下一個 release 從各 PR fragments 組裝的內容。</p>
   </section>
