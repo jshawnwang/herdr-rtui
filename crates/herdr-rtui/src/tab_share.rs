@@ -1,12 +1,16 @@
-//! Layout tab sharing: daemon share state (refs #735 slice 1a).
+//! Layout tab sharing: daemon share state (refs #735,
+//! roam Participant refs #832 sub-slice 1a).
 //!
 //! Picked design: the headless daemon is the sharing host
 //! (hc mostly unchanged, no hc layout scope), guests join
 //! via rtui first as Viewer (watch + point, action buttons
-//! hidden, typing never sent), mods run once in the daemon
-//! with private mods excluded by default, and `?ask` in a
-//! later Participant slice goes to the guest's own agent,
-//! never the owner's. This module is the transport-free
+//! hidden, typing never sent) or Participant (plus mark,
+//! declared mod actions, and `?ask` to the guest's own
+//! agent, never the owner's), mods run once in the daemon
+//! with private mods excluded by default. Editor
+//! (HANDOVER typing) and any desktop grant are later
+//! slices and are refused by name here. This module is
+//! the transport-free
 //! state core the daemon slices build on: tab descriptor
 //! validation, per-guest token/role/expiry/revoke, live
 //! membership updates by revision, and default-deny guest
@@ -48,24 +52,32 @@ pub const MAX_LABEL_CHARS: usize = 64;
 /// existing one-pane sharing default.
 pub const DEFAULT_GUEST_TTL_MS: u64 = 60 * 60 * 1000;
 
-/// Slice 1 role. Participant (`?ask` to the guest's own
-/// agent, capability-gated mod clicks) and Editor
-/// (host-approved HANDOVER) are later slices; parsing any
-/// other role name fails instead of approximating it.
+/// Guest role (refs #832). Viewer watches and points.
+/// Participant additionally marks, invokes declared mod
+/// actions, and `?ask`s their own agent. Editor
+/// (host-approved HANDOVER typing, one writer) is a later
+/// slice; parsing it (or any other name) fails instead of
+/// approximating it, so an Editor invite can never be
+/// silently downgraded to a role that exists.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GuestRole {
     Viewer,
+    Participant,
 }
 
 impl GuestRole {
     pub fn parse(name: &str) -> Result<Self, ShareError> {
         match name {
             "viewer" => Ok(GuestRole::Viewer),
+            "participant" => Ok(GuestRole::Participant),
             other => Err(ShareError::UnsupportedRole(other.to_string())),
         }
     }
     pub fn name(self) -> &'static str {
-        "viewer"
+        match self {
+            GuestRole::Viewer => "viewer",
+            GuestRole::Participant => "participant",
+        }
     }
 }
 
@@ -227,11 +239,17 @@ pub enum GuestVerb {
     Diff,
     Pointer,
     Roster,
-    // Everything below is denied for a Viewer guest.
-    Input,
+    // Participant verbs (refs #832 sub-slice 1a).
+    Mark,
+    MarkClear,
     Ask,
+    AskPoll,
+    AskAnswer,
     ModClick,
+    // Denied for every guest role in this slice, by name.
+    Input,
     Handover,
+    Desktop,
     CreateShare,
     UpdateShare,
     RevokeShare,
@@ -246,30 +264,96 @@ impl GuestVerb {
             "diff" => GuestVerb::Diff,
             "pointer" => GuestVerb::Pointer,
             "roster" => GuestVerb::Roster,
-            "input" | "send" | "type" => GuestVerb::Input,
+            "mark" => GuestVerb::Mark,
+            "mark.clear" => GuestVerb::MarkClear,
             "ask" => GuestVerb::Ask,
+            "ask.poll" => GuestVerb::AskPoll,
+            "ask.answer" => GuestVerb::AskAnswer,
             "mod.click" => GuestVerb::ModClick,
+            "input" | "send" | "type" => GuestVerb::Input,
             "handover" => GuestVerb::Handover,
+            "desktop.observe" | "desktop.act" | "desktop" => GuestVerb::Desktop,
             "share.create" => GuestVerb::CreateShare,
             "share.update" => GuestVerb::UpdateShare,
             "share.revoke" => GuestVerb::RevokeShare,
             _ => GuestVerb::Unknown,
         }
     }
-    fn viewer_allowed(self) -> bool {
-        matches!(
+    /// Role/kind gate. `agent_for` is the participant guest
+    /// id a guest agent is bound to, if any: only that
+    /// agent may poll/answer that participant's `?ask`s,
+    /// and an agent guest never gains human verbs (it is
+    /// never silently master, and never asks itself).
+    fn allowed_for(self, role: GuestRole, kind: GuestKind, agent_for: Option<&str>) -> bool {
+        let watch = matches!(
             self,
             GuestVerb::Hello
                 | GuestVerb::Snapshot
                 | GuestVerb::Diff
                 | GuestVerb::Pointer
                 | GuestVerb::Roster
-        )
+        );
+        if watch {
+            return true;
+        }
+        match kind {
+            GuestKind::Agent => {
+                agent_for.is_some() && matches!(self, GuestVerb::AskPoll | GuestVerb::AskAnswer)
+            }
+            GuestKind::Human => {
+                role == GuestRole::Participant
+                    && matches!(
+                        self,
+                        GuestVerb::Mark
+                            | GuestVerb::MarkClear
+                            | GuestVerb::Ask
+                            | GuestVerb::ModClick
+                    )
+            }
+        }
+    }
+    /// Named refusal for a valid guest presenting a verb
+    /// their role/kind does not carry. Only ever returned
+    /// after the token proved valid, so it is not a
+    /// probing oracle for bad tokens.
+    fn refusal(self, role: GuestRole, kind: GuestKind) -> String {
+        let who = match kind {
+            GuestKind::Agent => "guest agent".to_string(),
+            GuestKind::Human => role.name().to_string(),
+        };
+        match self {
+            GuestVerb::Input => {
+                format!(
+                    "refused: {who} cannot type into host panes (no Editor HANDOVER in this slice)"
+                )
+            }
+            GuestVerb::Handover => {
+                "refused: HANDOVER is not available in this slice (Editor is a later slice)"
+                    .to_string()
+            }
+            GuestVerb::Desktop => {
+                "refused: desktop needs its own separate grant (view tab is not view desktop)"
+                    .to_string()
+            }
+            GuestVerb::Ask if kind == GuestKind::Agent => {
+                "refused: a guest agent answers its human's ?ask, it does not ask".to_string()
+            }
+            GuestVerb::Ask | GuestVerb::Mark | GuestVerb::MarkClear | GuestVerb::ModClick => {
+                format!("refused: {who} cannot do that (participant only)")
+            }
+            GuestVerb::AskPoll | GuestVerb::AskAnswer => {
+                "refused: only the guest's own bound agent may poll/answer ?ask".to_string()
+            }
+            GuestVerb::CreateShare | GuestVerb::UpdateShare | GuestVerb::RevokeShare => {
+                "refused: share management is owner-only".to_string()
+            }
+            _ => "refused: unknown guest verb".to_string(),
+        }
     }
     /// Verbs that name a pane and must be checked against
     /// the share's current membership.
     fn names_pane(self) -> bool {
-        matches!(self, GuestVerb::Pointer)
+        matches!(self, GuestVerb::Pointer | GuestVerb::Mark)
     }
 }
 
@@ -283,6 +367,11 @@ pub enum ShareError {
     /// One denial shape for bad/expired/revoked tokens and
     /// out-of-share panes, so a guest cannot probe which.
     Denied,
+    /// Named refusal for a proven guest whose role/kind
+    /// does not carry the verb (refs #832): a Viewer
+    /// `?ask`, Participant typing, desktop without its
+    /// separate grant. Never returned for a bad token.
+    Refused(String),
     VersionMismatch {
         guest: u64,
         daemon: u64,
@@ -300,9 +389,10 @@ impl std::fmt::Display for ShareError {
             ShareError::UnsupportedRole(name) => {
                 write!(
                     f,
-                    "role {name} is not available in this slice (viewer only)"
+                    "role {name} is not available in this slice (viewer or participant)"
                 )
             }
+            ShareError::Refused(why) => write!(f, "{why}"),
             ShareError::NoSuchShare(id) => write!(f, "no such share {id}"),
             ShareError::NoSuchGuest(id) => write!(f, "no such guest {id}"),
             ShareError::Denied => write!(f, "denied"),
@@ -333,7 +423,61 @@ struct Guest {
     /// Last pointer presence (pane, x, y, at_ms).
     /// Cleared when its pane leaves the share.
     pointer: Option<(String, u16, u16, u64)>,
+    /// For a guest agent: the participant guest id whose
+    /// `?ask`s this agent alone may poll/answer (the
+    /// guest's own agent, never the owner's). `None` for
+    /// humans and for unbound agent guests, who then get
+    /// watch verbs only.
+    agent_for: Option<String>,
 }
+
+/// One participant mark: a labelled point that stays
+/// until cleared, revoked, expired, or its pane leaves
+/// the share (refs #832 point/mark).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Mark {
+    pub guest_id: String,
+    pub label: String,
+    pub color: String,
+    pub pane: String,
+    pub x: u16,
+    pub y: u16,
+    pub note: Option<String>,
+    pub at_ms: u64,
+}
+
+/// One `?ask` from a participant to their own bound
+/// agent. Visible only to that participant and that
+/// agent: never to other guests, never on the owner
+/// socket, never routed to a host pane agent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ask {
+    pub id: String,
+    pub from_guest: String,
+    pub text: String,
+    pub answer: Option<String>,
+    pub at_ms: u64,
+}
+
+/// One declared mod action a participant invoked, queued
+/// for the host side to dispatch to the mod's QuickJS
+/// handler. The daemon checks role and that the action
+/// is declared in the relayed panel before queueing;
+/// guest code never runs (refs #832; action descriptor
+/// role/effect/confirm formalization is sub-slice 1b).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModClick {
+    pub guest_id: String,
+    pub mod_name: String,
+    pub action: String,
+    pub at_ms: u64,
+}
+
+pub const MAX_MARKS: usize = 128;
+pub const MAX_ASKS: usize = 64;
+pub const MAX_ASK_CHARS: usize = 2000;
+pub const MAX_MARK_NOTE_CHARS: usize = 140;
+pub const MAX_MOD_CLICKS: usize = 64;
 
 /// Roster row: everything a guest may see about another
 /// guest. No token, no hash, by construction.
@@ -345,6 +489,7 @@ pub struct RosterEntry {
     pub role: GuestRole,
     pub color: String,
     pub pointer: Option<(String, u16, u16, u64)>,
+    pub expires_at_ms: u64,
 }
 
 struct Share {
@@ -356,6 +501,9 @@ struct Share {
     /// by the host side (mod runs once host-side; guests
     /// only render). Keyed by mod name.
     mod_panels: std::collections::HashMap<String, serde_json::Value>,
+    marks: Vec<Mark>,
+    asks: Vec<Ask>,
+    mod_clicks: Vec<ModClick>,
 }
 
 /// Membership change from a live descriptor update, for
@@ -377,6 +525,34 @@ pub struct Authorized {
     pub share_id: String,
     pub guest_id: String,
     pub revision: u64,
+    pub role: GuestRole,
+    pub kind: GuestKind,
+    pub agent_for: Option<String>,
+}
+
+/// Does a relayed declarative panel tree declare this
+/// action id (`on_click` or `action` string leaf,
+/// anywhere in the tree)? Bounded walk; the panel was
+/// already size-capped on push.
+fn panel_declares_action(panel: &serde_json::Value, action: &str) -> bool {
+    fn walk(value: &serde_json::Value, action: &str, depth: usize) -> bool {
+        if depth > 32 {
+            return false;
+        }
+        match value {
+            serde_json::Value::Object(map) => {
+                for key in ["on_click", "action"] {
+                    if map.get(key).and_then(|v| v.as_str()) == Some(action) {
+                        return true;
+                    }
+                }
+                map.values().any(|v| walk(v, action, depth + 1))
+            }
+            serde_json::Value::Array(items) => items.iter().any(|v| walk(v, action, depth + 1)),
+            _ => false,
+        }
+    }
+    !action.is_empty() && walk(panel, action, 0)
 }
 
 /// Pointer colours cycle per guest so two guests never
@@ -391,6 +567,7 @@ pub struct ShareStore {
     shares: HashMap<String, Share>,
     next_share: u64,
     next_guest: u64,
+    next_ask: u64,
     /// LAN endpoint (addr, cert fingerprint hex) when
     /// the daemon was started with --tab-share-listen.
     lan: Option<(String, String)>,
@@ -413,6 +590,9 @@ impl ShareStore {
                 revision: 1,
                 guests: Vec::new(),
                 mod_panels: std::collections::HashMap::new(),
+                marks: Vec::new(),
+                asks: Vec::new(),
+                mod_clicks: Vec::new(),
             },
         );
         Ok(id)
@@ -456,6 +636,7 @@ impl ShareStore {
                 }
             }
         }
+        share.marks.retain(|m| !removed.contains(&m.pane));
         share.descriptor = descriptor;
         share.revision += 1;
         Ok(MembershipChange {
@@ -496,12 +677,67 @@ impl ShareStore {
         now_ms: u64,
         require_accept: bool,
     ) -> Result<(String, String), ShareError> {
-        let mut raw = [0u8; 32];
-        fill_entropy(&mut raw)?;
-        self.mint_guest_with_token_accept(
+        self.mint_guest_role(
             share_id,
             label,
             kind,
+            GuestRole::Viewer,
+            None,
+            ttl_ms,
+            now_ms,
+            require_accept,
+        )
+    }
+
+    /// Mint a guest with an explicit role (refs #832).
+    /// `agent_for` binds a guest agent to the participant
+    /// whose `?ask`s it alone may answer; it is refused
+    /// for humans and for a target that is not a live
+    /// participant human on this share, so an agent can
+    /// never be bound to the owner or to a Viewer.
+    #[allow(clippy::too_many_arguments)]
+    pub fn mint_guest_role(
+        &mut self,
+        share_id: &str,
+        label: &str,
+        kind: GuestKind,
+        role: GuestRole,
+        agent_for: Option<&str>,
+        ttl_ms: u64,
+        now_ms: u64,
+        require_accept: bool,
+    ) -> Result<(String, String), ShareError> {
+        if let Some(target) = agent_for {
+            if kind != GuestKind::Agent {
+                return Err(ShareError::BadDescriptor(
+                    "agent_for is only for a guest agent".into(),
+                ));
+            }
+            let share = self
+                .shares
+                .get(share_id)
+                .ok_or_else(|| ShareError::NoSuchShare(share_id.to_string()))?;
+            let ok = share.guests.iter().any(|g| {
+                g.id == target
+                    && g.kind == GuestKind::Human
+                    && g.role == GuestRole::Participant
+                    && !g.revoked
+                    && now_ms < g.expires_at_ms
+            });
+            if !ok {
+                return Err(ShareError::BadDescriptor(
+                    "agent_for must name a live participant guest on this share".into(),
+                ));
+            }
+        }
+        let mut raw = [0u8; 32];
+        fill_entropy(&mut raw)?;
+        self.mint_guest_with_token_role(
+            share_id,
+            label,
+            kind,
+            role,
+            agent_for.map(str::to_string),
             ttl_ms,
             now_ms,
             &raw,
@@ -533,14 +769,27 @@ impl ShareStore {
         now_ms: u64,
         raw_token: &[u8; 32],
     ) -> Result<(String, String), ShareError> {
-        self.mint_guest_with_token_accept(share_id, label, kind, ttl_ms, now_ms, raw_token, false)
+        self.mint_guest_with_token_role(
+            share_id,
+            label,
+            kind,
+            GuestRole::Viewer,
+            None,
+            ttl_ms,
+            now_ms,
+            raw_token,
+            false,
+        )
     }
 
-    fn mint_guest_with_token_accept(
+    #[allow(clippy::too_many_arguments)]
+    fn mint_guest_with_token_role(
         &mut self,
         share_id: &str,
         label: &str,
         kind: GuestKind,
+        role: GuestRole,
+        agent_for: Option<String>,
         ttl_ms: u64,
         now_ms: u64,
         raw_token: &[u8; 32],
@@ -563,13 +812,14 @@ impl ShareStore {
             id: guest_id.clone(),
             label: label.to_string(),
             kind,
-            role: GuestRole::Viewer,
+            role,
             color,
             token_hash: sha256(raw_token),
             expires_at_ms: now_ms.saturating_add(ttl_ms),
             revoked: false,
             accepted: !require_accept,
             pointer: None,
+            agent_for,
         });
         Ok((guest_id, hex(raw_token)))
     }
@@ -587,7 +837,39 @@ impl ShareStore {
             .find(|g| g.id == guest_id)
             .ok_or_else(|| ShareError::NoSuchGuest(guest_id.to_string()))?;
         guest.revoked = true;
+        guest.pointer = None;
+        // Revoke cuts the guest immediately and clears
+        // everything they left in the share (refs #832):
+        // marks, their ?ask thread, queued mod clicks.
+        share.marks.retain(|m| m.guest_id != guest_id);
+        share.asks.retain(|a| a.from_guest != guest_id);
+        share.mod_clicks.retain(|c| c.guest_id != guest_id);
         Ok(())
+    }
+
+    /// Drop marks/asks/clicks/pointers of guests whose
+    /// invite has expired, so expiry clears the guest
+    /// cache the same way revoke does (refs #832).
+    pub fn purge_expired(&mut self, share_id: &str, now_ms: u64) {
+        if let Some(share) = self.shares.get_mut(share_id) {
+            let dead: Vec<String> = share
+                .guests
+                .iter()
+                .filter(|g| g.revoked || now_ms >= g.expires_at_ms)
+                .map(|g| g.id.clone())
+                .collect();
+            if dead.is_empty() {
+                return;
+            }
+            for guest in &mut share.guests {
+                if dead.contains(&guest.id) {
+                    guest.pointer = None;
+                }
+            }
+            share.marks.retain(|m| !dead.contains(&m.guest_id));
+            share.asks.retain(|a| !dead.contains(&a.from_guest));
+            share.mod_clicks.retain(|c| !dead.contains(&c.guest_id));
+        }
     }
 
     pub fn roster(&self, share_id: &str, now_ms: u64) -> Result<Vec<RosterEntry>, ShareError> {
@@ -606,6 +888,7 @@ impl ShareStore {
                 role: g.role,
                 color: g.color.clone(),
                 pointer: g.pointer.clone(),
+                expires_at_ms: g.expires_at_ms,
             })
             .collect())
     }
@@ -689,9 +972,6 @@ impl ShareStore {
         pane: Option<&str>,
         now_ms: u64,
     ) -> Result<Authorized, ShareError> {
-        if !verb.viewer_allowed() {
-            return Err(ShareError::Denied);
-        }
         let raw = unhex32(token_hex).ok_or(ShareError::Denied)?;
         let presented = sha256(&raw);
         for share in self.shares.values() {
@@ -708,6 +988,12 @@ impl ShareStore {
                 if !guest.accepted && verb != GuestVerb::Hello {
                     return Err(ShareError::Denied);
                 }
+                // Role/kind gate (refs #832), checked only
+                // after the token proved valid so a named
+                // refusal never oracles a bad token.
+                if !verb.allowed_for(guest.role, guest.kind, guest.agent_for.as_deref()) {
+                    return Err(ShareError::Refused(verb.refusal(guest.role, guest.kind)));
+                }
                 if verb.names_pane() {
                     let pane = pane.ok_or(ShareError::Denied)?;
                     if !share.descriptor.tree.contains(pane) {
@@ -718,10 +1004,216 @@ impl ShareStore {
                     share_id: share.id.clone(),
                     guest_id: guest.id.clone(),
                     revision: share.revision,
+                    role: guest.role,
+                    kind: guest.kind,
+                    agent_for: guest.agent_for.clone(),
                 });
             }
         }
         Err(ShareError::Denied)
+    }
+
+    /// Participant mark (caller authorized verb + pane).
+    pub fn add_mark(
+        &mut self,
+        share_id: &str,
+        guest_id: &str,
+        pane: &str,
+        x: u16,
+        y: u16,
+        note: Option<String>,
+        now_ms: u64,
+    ) -> Result<(), ShareError> {
+        if note
+            .as_deref()
+            .is_some_and(|n| n.chars().count() > MAX_MARK_NOTE_CHARS)
+        {
+            return Err(ShareError::BadDescriptor("mark note too long".into()));
+        }
+        let share = self
+            .shares
+            .get_mut(share_id)
+            .ok_or_else(|| ShareError::NoSuchShare(share_id.to_string()))?;
+        let (label, color) = share
+            .guests
+            .iter()
+            .find(|g| g.id == guest_id)
+            .map(|g| (g.label.clone(), g.color.clone()))
+            .ok_or_else(|| ShareError::NoSuchGuest(guest_id.to_string()))?;
+        if share.marks.len() >= MAX_MARKS {
+            share.marks.remove(0);
+        }
+        share.marks.push(Mark {
+            guest_id: guest_id.to_string(),
+            label,
+            color,
+            pane: pane.to_string(),
+            x,
+            y,
+            note,
+            at_ms: now_ms,
+        });
+        Ok(())
+    }
+
+    pub fn clear_marks(&mut self, share_id: &str, guest_id: &str) {
+        if let Some(share) = self.shares.get_mut(share_id) {
+            share.marks.retain(|m| m.guest_id != guest_id);
+        }
+    }
+
+    pub fn marks(&self, share_id: &str) -> Vec<Mark> {
+        self.shares
+            .get(share_id)
+            .map(|s| s.marks.clone())
+            .unwrap_or_default()
+    }
+
+    /// Participant `?ask` to their own bound agent. The
+    /// ask is stored per participant; only that
+    /// participant and their bound agent can read it.
+    pub fn add_ask(
+        &mut self,
+        share_id: &str,
+        guest_id: &str,
+        text: &str,
+        now_ms: u64,
+    ) -> Result<String, ShareError> {
+        let text = text.trim();
+        if text.is_empty() || text.chars().count() > MAX_ASK_CHARS {
+            return Err(ShareError::BadDescriptor("ask text".into()));
+        }
+        self.next_ask += 1;
+        let id = format!("ask-{}", self.next_ask);
+        let share = self
+            .shares
+            .get_mut(share_id)
+            .ok_or_else(|| ShareError::NoSuchShare(share_id.to_string()))?;
+        if share.asks.len() >= MAX_ASKS {
+            share.asks.remove(0);
+        }
+        share.asks.push(Ask {
+            id: id.clone(),
+            from_guest: guest_id.to_string(),
+            text: text.to_string(),
+            answer: None,
+            at_ms: now_ms,
+        });
+        Ok(id)
+    }
+
+    /// Asks visible to one guest: a participant sees
+    /// their own thread; a bound agent sees its human's.
+    /// Everyone else (Viewer, other guests, owner) sees
+    /// none — there is no owner read path by construction.
+    pub fn asks_for(&self, share_id: &str, auth: &Authorized) -> Vec<Ask> {
+        let owner = match auth.kind {
+            GuestKind::Human => Some(auth.guest_id.as_str()),
+            GuestKind::Agent => auth.agent_for.as_deref(),
+        };
+        let Some(owner) = owner else {
+            return Vec::new();
+        };
+        if auth.kind == GuestKind::Human && auth.role != GuestRole::Participant {
+            return Vec::new();
+        }
+        self.shares
+            .get(share_id)
+            .map(|s| {
+                s.asks
+                    .iter()
+                    .filter(|a| a.from_guest == owner)
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Bound agent answers one of its human's asks.
+    /// Answering another participant's ask is refused.
+    pub fn answer_ask(
+        &mut self,
+        share_id: &str,
+        auth: &Authorized,
+        ask_id: &str,
+        text: &str,
+    ) -> Result<(), ShareError> {
+        let text = text.trim();
+        if text.is_empty() || text.chars().count() > MAX_ASK_CHARS {
+            return Err(ShareError::BadDescriptor("answer text".into()));
+        }
+        let owner = auth.agent_for.as_deref().ok_or_else(|| {
+            ShareError::Refused(GuestVerb::AskAnswer.refusal(auth.role, auth.kind))
+        })?;
+        let share = self
+            .shares
+            .get_mut(share_id)
+            .ok_or_else(|| ShareError::NoSuchShare(share_id.to_string()))?;
+        let ask = share
+            .asks
+            .iter_mut()
+            .find(|a| a.id == ask_id && a.from_guest == owner)
+            .ok_or(ShareError::Denied)?;
+        ask.answer = Some(text.to_string());
+        Ok(())
+    }
+
+    /// Participant invokes a declared mod action. The
+    /// daemon checks, before any QuickJS handler can run
+    /// host-side: the mod is included in this share and
+    /// the action id is declared in its relayed panel
+    /// tree (`on_click` / `action` string leaf). Anything
+    /// else is refused by name and never queued.
+    pub fn queue_mod_click(
+        &mut self,
+        share_id: &str,
+        guest_id: &str,
+        mod_name: &str,
+        action: &str,
+        now_ms: u64,
+    ) -> Result<(), ShareError> {
+        let share = self
+            .shares
+            .get_mut(share_id)
+            .ok_or_else(|| ShareError::NoSuchShare(share_id.to_string()))?;
+        if !share
+            .descriptor
+            .included_mods
+            .iter()
+            .any(|m| m.name == mod_name)
+        {
+            return Err(ShareError::Refused(format!(
+                "refused: mod {mod_name} is not included in this share"
+            )));
+        }
+        let declared = share
+            .mod_panels
+            .get(mod_name)
+            .is_some_and(|panel| panel_declares_action(panel, action));
+        if !declared {
+            return Err(ShareError::Refused(format!(
+                "refused: action {action} is not declared by mod {mod_name}"
+            )));
+        }
+        if share.mod_clicks.len() >= MAX_MOD_CLICKS {
+            share.mod_clicks.remove(0);
+        }
+        share.mod_clicks.push(ModClick {
+            guest_id: guest_id.to_string(),
+            mod_name: mod_name.to_string(),
+            action: action.to_string(),
+            at_ms: now_ms,
+        });
+        Ok(())
+    }
+
+    /// Host side drains queued participant mod clicks to
+    /// dispatch to the mods' QuickJS handlers.
+    pub fn drain_mod_clicks(&mut self, share_id: &str) -> Vec<ModClick> {
+        self.shares
+            .get_mut(share_id)
+            .map(|s| std::mem::take(&mut s.mod_clicks))
+            .unwrap_or_default()
     }
 
     /// Guest hello version gate, kept beside authorize so
@@ -886,11 +1378,14 @@ mod tests {
             GuestVerb::RevokeShare,
             GuestVerb::Unknown,
         ] {
-            assert_eq!(
-                store.authorize(&token, verb, Some("a"), 2_000),
-                Err(ShareError::Denied),
-                "{verb:?} must be denied for a Viewer"
-            );
+            // Named refusal for a proven Viewer (refs
+            // #832), never silently dropped.
+            match store.authorize(&token, verb, Some("a"), 2_000) {
+                Err(ShareError::Refused(why)) => {
+                    assert!(why.starts_with("refused:"), "{verb:?}: {why}")
+                }
+                other => panic!("{verb:?} must be refused for a Viewer, got {other:?}"),
+            }
         }
         // Wire names map onto the same deny path.
         assert_eq!(GuestVerb::parse("send"), GuestVerb::Input);
@@ -1109,15 +1604,30 @@ mod tests {
         let roster = store.roster(&share, 1).unwrap();
         assert_eq!(roster[0].kind, GuestKind::Agent);
         assert_eq!(roster[0].role, GuestRole::Viewer);
-        // No input, no ask, no handover for the agent guest.
-        for verb in [GuestVerb::Input, GuestVerb::Ask, GuestVerb::Handover] {
-            assert_eq!(
-                store.authorize(&token, verb, Some("a"), 1),
-                Err(ShareError::Denied)
-            );
+        // No input, no ask, no handover for the agent
+        // guest: named refusal, never silently dropped
+        // (refs #832). An unbound agent cannot poll either.
+        for verb in [
+            GuestVerb::Input,
+            GuestVerb::Ask,
+            GuestVerb::Handover,
+            GuestVerb::AskPoll,
+            GuestVerb::ModClick,
+            GuestVerb::Desktop,
+        ] {
+            match store.authorize(&token, verb, Some("a"), 1) {
+                Err(ShareError::Refused(why)) => {
+                    assert!(why.starts_with("refused:"), "{why}")
+                }
+                other => panic!("{verb:?} should be refused by name, got {other:?}"),
+            }
         }
-        // Later-slice roles do not parse into Viewer.
-        assert!(GuestRole::parse("participant").is_err());
+        // Participant parses (refs #832); Editor still
+        // does not parse into a lesser role.
+        assert_eq!(
+            GuestRole::parse("participant").unwrap(),
+            GuestRole::Participant
+        );
         assert!(GuestRole::parse("editor").is_err());
         assert_eq!(GuestRole::parse("viewer").unwrap(), GuestRole::Viewer);
     }
@@ -1298,6 +1808,14 @@ pub fn handle_owner_line(store: &mut ShareStore, line: &str, now_ms: u64) -> Str
     let id = req.get("id").cloned().unwrap_or(serde_json::Value::Null);
     let verb = req.get("verb").and_then(|v| v.as_str()).unwrap_or("");
     let str_field = |name: &str| req.get(name).and_then(|v| v.as_str()).map(str::to_string);
+    // Role for guest.mint / guest.invite (refs #832):
+    // default viewer; editor/unknown refused by name.
+    let role_field = |req: &serde_json::Value| -> Result<GuestRole, ShareError> {
+        match req.get("role").and_then(|v| v.as_str()) {
+            None => Ok(GuestRole::Viewer),
+            Some(name) => GuestRole::parse(name),
+        }
+    };
     let result: Result<serde_json::Value, ShareError> = (|| match verb {
         "hello" => {
             let version = req.get("version").and_then(|v| v.as_u64()).unwrap_or(0);
@@ -1362,8 +1880,18 @@ pub fn handle_owner_line(store: &mut ShareStore, line: &str, now_ms: u64) -> Str
                 .get("require_accept")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false);
-            let (guest_id, token) =
-                store.mint_guest_accept(&share, &label, kind, ttl_ms, now_ms, require_accept)?;
+            let role = role_field(&req)?;
+            let agent_for = str_field("agent_for");
+            let (guest_id, token) = store.mint_guest_role(
+                &share,
+                &label,
+                kind,
+                role,
+                agent_for.as_deref(),
+                ttl_ms,
+                now_ms,
+                require_accept,
+            )?;
             // Token shown once, to the owner, over the
             // owner-only socket. Never listed again. The
             // label may bind a named member identity for
@@ -1373,7 +1901,7 @@ pub fn handle_owner_line(store: &mut ShareStore, line: &str, now_ms: u64) -> Str
                 "share": share,
                 "guest": guest_id,
                 "token": token,
-                "role": GuestRole::Viewer.name(),
+                "role": role.name(),
                 "kind": kind.name(),
                 "expires_at_ms": now_ms.saturating_add(ttl_ms),
                 "accepted": !require_accept,
@@ -1417,15 +1945,25 @@ pub fn handle_owner_line(store: &mut ShareStore, line: &str, now_ms: u64) -> Str
                 .unwrap_or(false);
             let socket =
                 str_field("socket").ok_or_else(|| ShareError::BadDescriptor("socket".into()))?;
-            let (guest_id, token) =
-                store.mint_guest_accept(&share, &label, kind, ttl_ms, now_ms, require_accept)?;
+            let role = role_field(&req)?;
+            let agent_for = str_field("agent_for");
+            let (guest_id, token) = store.mint_guest_role(
+                &share,
+                &label,
+                kind,
+                role,
+                agent_for.as_deref(),
+                ttl_ms,
+                now_ms,
+                require_accept,
+            )?;
             let invite = format_local_tab_invite(&share, &socket, &token);
             Ok(serde_json::json!({
                 "share": share,
                 "guest": guest_id,
                 "invite": invite,
                 "qr": crate::sharing::qr_lines(&invite),
-                "role": GuestRole::Viewer.name(),
+                "role": role.name(),
                 "kind": kind.name(),
                 "expires_at_ms": now_ms.saturating_add(ttl_ms),
                 "accepted": !require_accept,
@@ -1459,9 +1997,31 @@ pub fn handle_owner_line(store: &mut ShareStore, line: &str, now_ms: u64) -> Str
                     "kind": r.kind.name(),
                     "role": r.role.name(),
                     "color": r.color,
+                    "expires_at_ms": r.expires_at_ms,
+                })).collect::<Vec<_>>(),
+                "marks": marks_json(&store.marks(&share)),
+            }))
+        }
+        "mod.clicks" => {
+            // Host drains participant-declared mod actions
+            // to dispatch to QuickJS handlers host-side.
+            let share =
+                str_field("share").ok_or_else(|| ShareError::BadDescriptor("share".into()))?;
+            let clicks = store.drain_mod_clicks(&share);
+            Ok(serde_json::json!({
+                "share": share,
+                "clicks": clicks.iter().map(|c| serde_json::json!({
+                    "guest": c.guest_id, "mod": c.mod_name,
+                    "action": c.action, "at_ms": c.at_ms,
                 })).collect::<Vec<_>>()
             }))
         }
+        // ?ask belongs to the guest and their own agent:
+        // the owner socket has no read/answer path, by name.
+        "ask" | "ask.list" | "ask.poll" | "ask.answer" => Err(ShareError::Refused(
+            "refused: ?ask goes to the guest's own agent; the owner cannot read or answer it"
+                .into(),
+        )),
         // Guest verbs do not belong on the owner socket,
         // and unknown verbs are errors, never ignored.
         "snapshot" | "diff" | "pointer" | "roster" => Err(ShareError::BadDescriptor(format!(
@@ -1716,10 +2276,12 @@ mod owner_tests {
             assert!(guard
                 .authorize(&token, GuestVerb::Pointer, Some("a"), now)
                 .is_ok());
-            assert_eq!(
-                guard.authorize(&token, GuestVerb::Input, Some("a"), now),
-                Err(ShareError::Denied)
-            );
+            match guard.authorize(&token, GuestVerb::Input, Some("a"), now) {
+                Err(ShareError::Refused(why)) => {
+                    assert!(why.contains("cannot type"), "{why}")
+                }
+                other => panic!("agent input must be refused by name, got {other:?}"),
+            }
         }
 
         // List/roster carry no token material.
@@ -1823,10 +2385,12 @@ mod accept_tests {
         };
         let share = store.create_share(descriptor).unwrap();
         let (guest, token) = store
-            .mint_guest_with_token_accept(
+            .mint_guest_with_token_role(
                 &share,
                 "member-alice",
                 GuestKind::Human,
+                GuestRole::Viewer,
+                None,
                 60_000,
                 0,
                 &[5u8; 32],
@@ -1897,11 +2461,17 @@ fn guest_err(id: &serde_json::Value) -> String {
     serde_json::json!({"id": id, "ok": false, "error": "denied"}).to_string()
 }
 
+fn guest_refused(id: &serde_json::Value, why: &str) -> String {
+    // Named refusal, only for a proven guest (refs #832).
+    serde_json::json!({"id": id, "ok": false, "error": why}).to_string()
+}
+
 fn snapshot_payload(
     store: &ShareStore,
     share_id: &str,
     source: &dyn PaneSource,
     now_ms: u64,
+    auth: &Authorized,
 ) -> Result<
     (
         u64,
@@ -1939,9 +2509,43 @@ fn snapshot_payload(
             "panes": panes,
             "roster": roster_json(&roster),
             "mods": store.mod_panels(share_id),
+            "marks": marks_json(&store.marks(share_id)),
+            // Only this guest's own ?ask thread (or its
+            // bound human's); empty for everyone else.
+            "asks": asks_json(&store.asks_for(share_id, auth)),
+            "role": auth.role.name(),
+            "kind": auth.kind.name(),
         }),
         sent,
     ))
+}
+
+fn marks_json(marks: &[Mark]) -> serde_json::Value {
+    serde_json::Value::Array(
+        marks
+            .iter()
+            .map(|m| {
+                serde_json::json!({
+                    "guest": m.guest_id, "label": m.label, "color": m.color,
+                    "pane": m.pane, "x": m.x, "y": m.y,
+                    "note": m.note, "at_ms": m.at_ms,
+                })
+            })
+            .collect(),
+    )
+}
+
+fn asks_json(asks: &[Ask]) -> serde_json::Value {
+    serde_json::Value::Array(
+        asks.iter()
+            .map(|a| {
+                serde_json::json!({
+                    "id": a.id, "from": a.from_guest, "text": a.text,
+                    "answer": a.answer, "at_ms": a.at_ms,
+                })
+            })
+            .collect(),
+    )
 }
 
 fn roster_json(roster: &[RosterEntry]) -> serde_json::Value {
@@ -1952,6 +2556,7 @@ fn roster_json(roster: &[RosterEntry]) -> serde_json::Value {
                 serde_json::json!({
                     "guest": r.guest_id, "label": r.label,
                     "kind": r.kind.name(), "role": r.role.name(), "color": r.color,
+                    "expires_at_ms": r.expires_at_ms,
                     "pointer": r.pointer.as_ref().map(|(pane, x, y, at)| {
                         serde_json::json!({"pane": pane, "x": x, "y": y, "at_ms": at})
                     }),
@@ -2007,7 +2612,8 @@ pub fn handle_guest_line(
                         "share": auth.share_id,
                         "guest": auth.guest_id,
                         "revision": auth.revision,
-                        "role": GuestRole::Viewer.name(),
+                        "role": auth.role.name(),
+                        "kind": auth.kind.name(),
                     }),
                 )
             }
@@ -2016,11 +2622,13 @@ pub fn handle_guest_line(
     }
 
     let sess = session.as_mut().unwrap();
+    store.purge_expired(&sess.share_id.clone(), now_ms);
     // Re-authorize every verb: revoke, expiry, accept
     // state and membership are checked as they are now.
     let pane = req.get("pane").and_then(|v| v.as_str());
     let auth = match store.authorize(&sess.token, verb, pane, now_ms) {
         Ok(a) if a.share_id == sess.share_id && a.guest_id == sess.guest_id => a,
+        Err(ShareError::Refused(why)) => return guest_refused(&id, &why),
         _ => return guest_err(&id),
     };
     match verb {
@@ -2028,7 +2636,8 @@ pub fn handle_guest_line(
             &id,
             serde_json::json!({"version": TAB_SHARE_PROTOCOL_VERSION, "revision": auth.revision}),
         ),
-        GuestVerb::Snapshot => match snapshot_payload(store, &sess.share_id, source, now_ms) {
+        GuestVerb::Snapshot => match snapshot_payload(store, &sess.share_id, source, now_ms, &auth)
+        {
             Ok((revision, payload, sent)) => {
                 sess.last_revision = revision;
                 sess.last_panes = sent;
@@ -2036,7 +2645,7 @@ pub fn handle_guest_line(
             }
             Err(_) => guest_err(&id),
         },
-        GuestVerb::Diff => match snapshot_payload(store, &sess.share_id, source, now_ms) {
+        GuestVerb::Diff => match snapshot_payload(store, &sess.share_id, source, now_ms, &auth) {
             Ok((revision, payload, sent)) => {
                 let mut changed = serde_json::Map::new();
                 for (pane, text) in &sent {
@@ -2069,6 +2678,8 @@ pub fn handle_guest_line(
                         "removed": removed,
                         "roster": payload["roster"].clone(),
                         "mods": payload["mods"].clone(),
+                        "marks": payload["marks"].clone(),
+                        "asks": payload["asks"].clone(),
                     }),
                 )
             }
@@ -2093,6 +2704,82 @@ pub fn handle_guest_line(
                     )
                 }
                 _ => guest_err(&id),
+            }
+        }
+        GuestVerb::Mark => {
+            let x = req.get("x").and_then(|v| v.as_u64());
+            let y = req.get("y").and_then(|v| v.as_u64());
+            let note = req.get("note").and_then(|v| v.as_str()).map(str::to_string);
+            match (pane, x, y) {
+                (Some(pane), Some(x), Some(y)) if x <= u16::MAX as u64 && y <= u16::MAX as u64 => {
+                    match store.add_mark(
+                        &sess.share_id.clone(),
+                        &sess.guest_id.clone(),
+                        pane,
+                        x as u16,
+                        y as u16,
+                        note,
+                        now_ms,
+                    ) {
+                        Ok(()) => owner_ok(
+                            &id,
+                            serde_json::json!({"pane": pane, "x": x, "y": y, "guest": sess.guest_id}),
+                        ),
+                        Err(ShareError::Refused(why)) => guest_refused(&id, &why),
+                        Err(e) => guest_refused(&id, &e.to_string()),
+                    }
+                }
+                _ => guest_err(&id),
+            }
+        }
+        GuestVerb::MarkClear => {
+            store.clear_marks(&sess.share_id.clone(), &sess.guest_id.clone());
+            owner_ok(&id, serde_json::json!({"cleared": true}))
+        }
+        GuestVerb::Ask => {
+            let text = req.get("text").and_then(|v| v.as_str()).unwrap_or("");
+            match store.add_ask(&sess.share_id.clone(), &sess.guest_id.clone(), text, now_ms) {
+                Ok(ask_id) => owner_ok(
+                    &id,
+                    serde_json::json!({
+                        "ask": ask_id,
+                        // Named routing: guest's own agent,
+                        // never the owner's, never a pane.
+                        "to": "your own agent",
+                    }),
+                ),
+                Err(e) => guest_refused(&id, &e.to_string()),
+            }
+        }
+        GuestVerb::AskPoll => owner_ok(
+            &id,
+            serde_json::json!({"asks": asks_json(&store.asks_for(&sess.share_id, &auth))}),
+        ),
+        GuestVerb::AskAnswer => {
+            let ask_id = req.get("ask").and_then(|v| v.as_str()).unwrap_or("");
+            let text = req.get("text").and_then(|v| v.as_str()).unwrap_or("");
+            match store.answer_ask(&sess.share_id.clone(), &auth, ask_id, text) {
+                Ok(()) => owner_ok(&id, serde_json::json!({"ask": ask_id, "answered": true})),
+                Err(ShareError::Refused(why)) => guest_refused(&id, &why),
+                Err(_) => guest_err(&id),
+            }
+        }
+        GuestVerb::ModClick => {
+            let mod_name = req.get("mod").and_then(|v| v.as_str()).unwrap_or("");
+            let action = req.get("action").and_then(|v| v.as_str()).unwrap_or("");
+            match store.queue_mod_click(
+                &sess.share_id.clone(),
+                &sess.guest_id.clone(),
+                mod_name,
+                action,
+                now_ms,
+            ) {
+                Ok(()) => owner_ok(
+                    &id,
+                    serde_json::json!({"mod": mod_name, "action": action, "queued": true}),
+                ),
+                Err(ShareError::Refused(why)) => guest_refused(&id, &why),
+                Err(_) => guest_err(&id),
             }
         }
         GuestVerb::Roster => match store.roster(&sess.share_id, now_ms) {
@@ -2411,7 +3098,7 @@ pub fn run_daemon(
     let store = Arc::new(Mutex::new(ShareStore::new()));
     let source: Arc<dyn PaneSource + Send + Sync> = Arc::new(HcPaneSource { socket: hc_socket });
     eprintln!(
-        "tab-share daemon: owner {} guest {} (Viewer only, local)",
+        "tab-share daemon: owner {} guest {} (viewer/participant, local)",
         owner_path.display(),
         guest_path.display()
     );
@@ -2766,8 +3453,9 @@ pub fn render_guest_frame(
                 .collect()
         })
         .unwrap_or_default();
+    let role = snapshot["role"].as_str().unwrap_or("viewer");
     let header = format!(
-        "● {name} · viewer{}{}",
+        "● {name} · {role}{}{}",
         if roster.is_empty() {
             String::new()
         } else {
@@ -2991,6 +3679,12 @@ pub fn apply_guest_diff(snapshot: &mut serde_json::Value, diff: &serde_json::Val
     }
     if !diff["mods"].is_null() {
         snapshot["mods"] = diff["mods"].clone();
+    }
+    if !diff["marks"].is_null() {
+        snapshot["marks"] = diff["marks"].clone();
+    }
+    if !diff["asks"].is_null() {
+        snapshot["asks"] = diff["asks"].clone();
     }
     snapshot["revision"] = diff["revision"].clone();
 }
@@ -3830,5 +4524,413 @@ mod host_flow_tests {
             err.contains("--tab-share-daemon") || err.contains("Unix only"),
             "{err}"
         );
+    }
+}
+
+// ---- Roam Participant sub-slice 1a (refs #832) ----
+//
+// Participant role core: mark, ?ask to the guest's own
+// bound agent, declared mod actions queued for host
+// QuickJS dispatch, named refusals, revoke/expiry cache
+// clearing. Guest Participant UI is sub-slice 1c; UiNode
+// action descriptors are 1b; Editor/desktop are later
+// slices and stay refused by name here.
+#[cfg(test)]
+mod participant_tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    fn descriptor() -> TabDescriptor {
+        TabDescriptor {
+            tab_id: "tab-1".into(),
+            name: "work".into(),
+            tree: PaneTree::leaf("a"),
+            float_pane: None,
+            included_mods: vec![ModInclusion {
+                name: "clock".into(),
+                private: false,
+            }],
+            allow_private_mods: false,
+        }
+    }
+
+    fn owner(store: &mut ShareStore, req: serde_json::Value, now: u64) -> serde_json::Value {
+        serde_json::from_str(&handle_owner_line(store, &req.to_string(), now)).unwrap()
+    }
+
+    fn guest(
+        store: &mut ShareStore,
+        sess: &mut Option<GuestSession>,
+        req: serde_json::Value,
+        now: u64,
+    ) -> serde_json::Value {
+        let source: HashMap<String, String> =
+            HashMap::from([("a".to_string(), "pane text".to_string())]);
+        serde_json::from_str(&handle_guest_line(
+            store,
+            sess,
+            &source,
+            &req.to_string(),
+            now,
+        ))
+        .unwrap()
+    }
+
+    fn hello(
+        store: &mut ShareStore,
+        token: &str,
+        now: u64,
+    ) -> (Option<GuestSession>, serde_json::Value) {
+        let mut sess = None;
+        let reply = guest(
+            store,
+            &mut sess,
+            serde_json::json!({"id":1,"verb":"hello","version":1,"token":token}),
+            now,
+        );
+        (sess, reply)
+    }
+
+    fn mint(
+        store: &mut ShareStore,
+        share: &str,
+        label: &str,
+        kind: &str,
+        role: &str,
+        agent_for: Option<&str>,
+        now: u64,
+    ) -> serde_json::Value {
+        owner(
+            store,
+            serde_json::json!({
+                "id":1,"verb":"guest.mint","share":share,"label":label,
+                "kind":kind,"role":role,"agent_for":agent_for,
+            }),
+            now,
+        )
+    }
+
+    #[test]
+    fn participant_ask_mark_click_and_named_refusals_832() {
+        let mut store = ShareStore::new();
+        let share = store.create_share(descriptor()).unwrap();
+        let now = 1_000_000u64;
+        // Editor mint is refused by name, not downgraded.
+        let editor = mint(&mut store, &share, "ed", "human", "editor", None, now);
+        assert_eq!(editor["ok"], false, "{editor}");
+        assert!(
+            editor["error"].as_str().unwrap().contains("editor"),
+            "{editor}"
+        );
+        let alice = mint(
+            &mut store,
+            &share,
+            "alice",
+            "human",
+            "participant",
+            None,
+            now,
+        );
+        let alice_id = alice["result"]["guest"].as_str().unwrap().to_string();
+        let alice_token = alice["result"]["token"].as_str().unwrap().to_string();
+        assert_eq!(alice["result"]["role"], "participant");
+        let bob = mint(&mut store, &share, "bob", "human", "viewer", None, now);
+        let bob_token = bob["result"]["token"].as_str().unwrap().to_string();
+        // agent_for must name a live participant: viewer target refused.
+        let bad_agent = mint(
+            &mut store,
+            &share,
+            "bob-agent",
+            "agent",
+            "participant",
+            Some(bob["result"]["guest"].as_str().unwrap()),
+            now,
+        );
+        assert_eq!(bad_agent["ok"], false, "{bad_agent}");
+        let agent = mint(
+            &mut store,
+            &share,
+            "alice-agent",
+            "agent",
+            "participant",
+            Some(&alice_id),
+            now,
+        );
+        let agent_token = agent["result"]["token"].as_str().unwrap().to_string();
+        let carol = mint(
+            &mut store,
+            &share,
+            "carol",
+            "human",
+            "participant",
+            None,
+            now,
+        );
+        let carol_id = carol["result"]["guest"].as_str().unwrap().to_string();
+        let carol_agent = mint(
+            &mut store,
+            &share,
+            "carol-agent",
+            "agent",
+            "participant",
+            Some(&carol_id),
+            now,
+        );
+        let carol_agent_token = carol_agent["result"]["token"].as_str().unwrap().to_string();
+
+        // Declared mod action in the relayed panel.
+        let panel = owner(
+            &mut store,
+            serde_json::json!({
+                "id":2,"verb":"mod.panel","share":share,"mod":"clock",
+                "panel":{"type":"div","children":[
+                    {"type":"button","text":"Refresh","on_click":"refresh"}
+                ]},
+            }),
+            now,
+        );
+        assert_eq!(panel["ok"], true, "{panel}");
+
+        let (mut alice_sess, hello_reply) = hello(&mut store, &alice_token, now);
+        assert_eq!(hello_reply["result"]["role"], "participant");
+        let (mut bob_sess, _) = hello(&mut store, &bob_token, now);
+        let (mut agent_sess, _) = hello(&mut store, &agent_token, now);
+        let (mut carol_agent_sess, _) = hello(&mut store, &carol_agent_token, now);
+
+        // Viewer refusals are named, not silently dropped.
+        for verb in ["ask", "mark", "mod.click", "input", "desktop.observe"] {
+            let reply = guest(
+                &mut store,
+                &mut bob_sess,
+                serde_json::json!({"id":2,"verb":verb,"pane":"a","x":1,"y":1,
+                                   "text":"hi","mod":"clock","action":"refresh"}),
+                now + 1,
+            );
+            assert_eq!(reply["ok"], false, "{verb}: {reply}");
+            assert!(
+                reply["error"].as_str().unwrap().starts_with("refused:"),
+                "{verb}: {reply}"
+            );
+        }
+        // Participant typing / HANDOVER / desktop refused by name.
+        for verb in ["input", "handover", "desktop.act"] {
+            let reply = guest(
+                &mut store,
+                &mut alice_sess,
+                serde_json::json!({"id":3,"verb":verb,"pane":"a","text":"ls\n"}),
+                now + 1,
+            );
+            assert_eq!(reply["ok"], false, "{verb}: {reply}");
+            assert!(
+                reply["error"].as_str().unwrap().starts_with("refused:"),
+                "{verb}: {reply}"
+            );
+        }
+        // Bad token stays one generic denial (no oracle).
+        let (mut bad_sess, bad) = hello(&mut store, &"00".repeat(32), now);
+        assert_eq!(bad["error"], "denied");
+        assert!(bad_sess.is_none());
+
+        // Alice marks; bob sees the mark, viewer cannot mark.
+        let marked = guest(
+            &mut store,
+            &mut alice_sess,
+            serde_json::json!({"id":4,"verb":"mark","pane":"a","x":2,"y":1,"note":"here"}),
+            now + 2,
+        );
+        assert_eq!(marked["ok"], true, "{marked}");
+        let bob_snap = guest(
+            &mut store,
+            &mut bob_sess,
+            serde_json::json!({"id":5,"verb":"snapshot"}),
+            now + 2,
+        );
+        assert_eq!(bob_snap["result"]["marks"][0]["note"], "here");
+        assert_eq!(bob_snap["result"]["marks"][0]["label"], "alice");
+        // Mark on an out-of-share pane is denied.
+        let outside = guest(
+            &mut store,
+            &mut alice_sess,
+            serde_json::json!({"id":6,"verb":"mark","pane":"secret","x":0,"y":0}),
+            now + 2,
+        );
+        assert_eq!(outside["error"], "denied");
+
+        // ?ask routes to alice's own agent only.
+        let asked = guest(
+            &mut store,
+            &mut alice_sess,
+            serde_json::json!({"id":7,"verb":"ask","text":"what is failing?"}),
+            now + 3,
+        );
+        assert_eq!(asked["ok"], true, "{asked}");
+        assert_eq!(asked["result"]["to"], "your own agent");
+        let ask_id = asked["result"]["ask"].as_str().unwrap().to_string();
+        // Bob's snapshot never carries alice's ask text.
+        let bob_snap = guest(
+            &mut store,
+            &mut bob_sess,
+            serde_json::json!({"id":8,"verb":"snapshot"}),
+            now + 3,
+        );
+        assert!(!bob_snap.to_string().contains("what is failing?"));
+        // Owner socket cannot read or answer asks.
+        let owner_ask = owner(
+            &mut store,
+            serde_json::json!({"id":9,"verb":"ask.list","share":share}),
+            now + 3,
+        );
+        assert_eq!(owner_ask["ok"], false, "{owner_ask}");
+        assert!(
+            owner_ask["error"].as_str().unwrap().contains("own agent"),
+            "{owner_ask}"
+        );
+        // Carol's agent sees nothing of alice's thread and
+        // cannot answer it.
+        let carol_poll = guest(
+            &mut store,
+            &mut carol_agent_sess,
+            serde_json::json!({"id":10,"verb":"ask.poll"}),
+            now + 3,
+        );
+        assert_eq!(carol_poll["result"]["asks"].as_array().unwrap().len(), 0);
+        let carol_answer = guest(
+            &mut store,
+            &mut carol_agent_sess,
+            serde_json::json!({"id":11,"verb":"ask.answer","ask":ask_id,"text":"hijack"}),
+            now + 3,
+        );
+        assert_eq!(carol_answer["ok"], false, "{carol_answer}");
+        // Alice's own agent polls and answers; alice sees it.
+        let poll = guest(
+            &mut store,
+            &mut agent_sess,
+            serde_json::json!({"id":12,"verb":"ask.poll"}),
+            now + 4,
+        );
+        assert_eq!(poll["result"]["asks"][0]["text"], "what is failing?");
+        let answered = guest(
+            &mut store,
+            &mut agent_sess,
+            serde_json::json!({"id":13,"verb":"ask.answer","ask":ask_id,"text":"the build"}),
+            now + 4,
+        );
+        assert_eq!(answered["ok"], true, "{answered}");
+        let alice_snap = guest(
+            &mut store,
+            &mut alice_sess,
+            serde_json::json!({"id":14,"verb":"snapshot"}),
+            now + 5,
+        );
+        assert_eq!(alice_snap["result"]["asks"][0]["answer"], "the build");
+        assert_eq!(alice_snap["result"]["role"], "participant");
+
+        // Declared mod action queues for host dispatch;
+        // undeclared action and excluded mod refused by name.
+        let clicked = guest(
+            &mut store,
+            &mut alice_sess,
+            serde_json::json!({"id":15,"verb":"mod.click","mod":"clock","action":"refresh"}),
+            now + 6,
+        );
+        assert_eq!(clicked["ok"], true, "{clicked}");
+        for (mod_name, action) in [("clock", "explode"), ("secret-mod", "refresh")] {
+            let reply = guest(
+                &mut store,
+                &mut alice_sess,
+                serde_json::json!({"id":16,"verb":"mod.click","mod":mod_name,"action":action}),
+                now + 6,
+            );
+            assert_eq!(reply["ok"], false, "{reply}");
+            assert!(
+                reply["error"].as_str().unwrap().starts_with("refused:"),
+                "{reply}"
+            );
+        }
+        let drained = owner(
+            &mut store,
+            serde_json::json!({"id":17,"verb":"mod.clicks","share":share}),
+            now + 6,
+        );
+        assert_eq!(drained["result"]["clicks"].as_array().unwrap().len(), 1);
+        assert_eq!(drained["result"]["clicks"][0]["action"], "refresh");
+        assert_eq!(drained["result"]["clicks"][0]["guest"], alice_id);
+
+        // Revoke cuts alice immediately and clears her
+        // marks + ask thread from the share.
+        let revoked = owner(
+            &mut store,
+            serde_json::json!({"id":18,"verb":"guest.revoke","share":share,"guest":alice_id}),
+            now + 7,
+        );
+        assert_eq!(revoked["ok"], true, "{revoked}");
+        let after = guest(
+            &mut store,
+            &mut alice_sess,
+            serde_json::json!({"id":19,"verb":"snapshot"}),
+            now + 7,
+        );
+        assert_eq!(after["error"], "denied");
+        let bob_snap = guest(
+            &mut store,
+            &mut bob_sess,
+            serde_json::json!({"id":20,"verb":"snapshot"}),
+            now + 7,
+        );
+        assert_eq!(bob_snap["result"]["marks"].as_array().unwrap().len(), 0);
+        assert!(
+            bob_snap["result"]["roster"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|r| r["label"] != "alice"),
+            "revoked guest still in roster: {bob_snap}"
+        );
+        let poll = guest(
+            &mut store,
+            &mut agent_sess,
+            serde_json::json!({"id":21,"verb":"ask.poll"}),
+            now + 7,
+        );
+        assert_eq!(poll["result"]["asks"].as_array().unwrap().len(), 0);
+    }
+
+    #[test]
+    fn participant_expiry_clears_marks_and_asks_832() {
+        let mut store = ShareStore::new();
+        let share = store.create_share(descriptor()).unwrap();
+        let now = 2_000_000u64;
+        let (guest_id, token) = store
+            .mint_guest_role(
+                &share,
+                "short",
+                GuestKind::Human,
+                GuestRole::Participant,
+                None,
+                1_000,
+                now,
+                false,
+            )
+            .unwrap();
+        let (mut sess, _) = hello(&mut store, &token, now);
+        let marked = guest(
+            &mut store,
+            &mut sess,
+            serde_json::json!({"id":2,"verb":"mark","pane":"a","x":0,"y":0}),
+            now + 1,
+        );
+        assert_eq!(marked["ok"], true, "{marked}");
+        assert_eq!(store.marks(&share).len(), 1);
+        // After expiry: denied, and purge clears the cache.
+        let after = guest(
+            &mut store,
+            &mut sess,
+            serde_json::json!({"id":3,"verb":"snapshot"}),
+            now + 2_000,
+        );
+        assert_eq!(after["error"], "denied");
+        assert_eq!(store.marks(&share).len(), 0);
+        assert!(store.roster(&share, now + 2_000).unwrap().is_empty());
+        let _ = guest_id;
     }
 }
