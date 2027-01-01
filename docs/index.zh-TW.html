@@ -203,6 +203,7 @@ mkdir -p herdr-rtui-dev &amp;&amp; tar xzf herdr-rtui-dev.tar.gz -C herdr-rtui-d
       <li>DeskDive base slice 2（refs #811）：headless daemon 以 <code>desktop</code> Cargo feature import vendored DeskDive crate；<code>--headless --desktop</code> 以 DeskDive HUD 顯示 rtui phase（COMMAND/HANDOVER/BLOCKED，來自 daemon state），CI 含 AlmaLinux 8 glibc ≤2.28 daemon build proof。musl thin build 不變，並具名 feature unavailable。UNVERIFIED：真實 desktop run、Wayland/COSMIC、IME、Windows/macOS/Android faces。</li>
       <li>版本切換為 0.3.0 開發中，含新 README/roadmap/mainpage DeskDive story（refs #811）；最新正式版仍是 v0.2.15，尚無 0.3.0 tag/npm。UNVERIFIED：真實 desktop run、Wayland/COSMIC、IME。</li>
       <li>Android Brain 分頁（refs #817）：透過 local hc peer machine 以 Tailscale 連接 desktop brain（WhoIs allowlist，永不 plain TCP/Funnel）；LAN token 之後。UNVERIFIED：真 tailnet/手機。</li>
+      <li>Web dashboard desktop card（refs #823）：daemon phase（COMMAND/BLOCKED/STOPPED）+ observe pane count 即時 snapshot，dashboard Stop action，無 helper process。UNVERIFIED：真實桌面執行。</li>
     </ul>
     <h3>修正</h3>
     <ul>
