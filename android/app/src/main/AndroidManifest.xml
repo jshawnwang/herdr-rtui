@@ -21,6 +21,16 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <!-- Deep links (refs #829): id only, never a token. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="herdr" android:host="approve" />
+                <data android:scheme="herdr" android:host="ask" />
+                <data android:scheme="herdr" android:host="pane" />
+                <data android:scheme="herdr" android:host="brain" />
+            </intent-filter>
         </activity>
     </application>
 </manifest>
