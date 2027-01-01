@@ -1,0 +1,130 @@
+name: desktop-applet
+
+# Standalone Iced applet (refs #809): separate dynamic binary,
+# tiny-skia only, built in an AlmaLinux 8 container so glibc
+# symbols stay <= 2.28. Never part of the musl rtui build;
+# the rtui workspace excludes both applet crates.
+on:
+  push:
+    paths:
+      - "crates/desktop-applet/**"
+      - "crates/desktop-applet-core/**"
+      - ".github/workflows/desktop-applet.yml"
+  pull_request:
+    paths:
+      - "crates/desktop-applet/**"
+      - "crates/desktop-applet-core/**"
+      - ".github/workflows/desktop-applet.yml"
+  workflow_dispatch:
+
+jobs:
+  applet:
+    name: desktop-applet (AlmaLinux 8 container)
+    runs-on: ubuntu-latest
+    container: almalinux:8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install build deps (AlmaLinux 8)
+        run: |
+          dnf install -y gcc gcc-c++ make pkgconfig \
+            libxkbcommon libxkbcommon-x11 \
+            xorg-x11-server-Xvfb fontconfig \
+            dejavu-sans-fonts google-noto-sans-cjk-ttc-fonts \
+            binutils file tar gzip procps-ng || \
+          dnf install -y gcc gcc-c++ make pkgconfig \
+            libxkbcommon libxkbcommon-x11 \
+            xorg-x11-server-Xvfb fontconfig \
+            dejavu-sans-fonts binutils file tar gzip procps-ng
+
+      - name: Install Rust (stable, minimal)
+        run: |
+          curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - name: Core tests (pure, no GUI)
+        run: cargo test --locked --manifest-path crates/desktop-applet-core/Cargo.toml
+
+      - name: Shell tests + release build (locked)
+        env:
+          DESKTOP_APPLET_STAMP: 0.1.0-pr${{ github.event.pull_request.number || 0 }}-${{ github.run_number }}
+        run: |
+          cargo test --locked --manifest-path crates/desktop-applet/Cargo.toml
+          cargo build --locked --release --manifest-path crates/desktop-applet/Cargo.toml
+          crates/desktop-applet/target/release/desktop-applet --version
+          crates/desktop-applet/target/release/desktop-applet --help
+
+      - name: Verify glibc ceiling, DT_NEEDED, dlopen needs, size
+        run: |
+          BIN=crates/desktop-applet/target/release/desktop-applet
+          file "$BIN"
+          ls -lh "$BIN"
+          echo "--- DT_NEEDED ---"
+          readelf -d "$BIN" | grep NEEDED || true
+          echo "--- max GLIBC symbol ---"
+          MAX=$(objdump -T "$BIN" | grep -o 'GLIBC_[0-9.]*' | sort -Vu | tail -1)
+          echo "max $MAX (ceiling GLIBC_2.28)"
+          case "$MAX" in
+            GLIBC_2.28|GLIBC_2.2[0-7]|GLIBC_2.[0-9]|GLIBC_2.1[0-9]) ;;
+            *) echo "FAIL: glibc symbol above 2.28: $MAX"; exit 1 ;;
+          esac
+          echo "--- runtime dlopen needs (strings) ---"
+          strings "$BIN" | grep -oE 'lib[a-zA-Z0-9_-]+\.so(\.[0-9]+)?' | sort -u || true
+          {
+            echo "## desktop-applet — AlmaLinux 8 build (refs #809)"
+            echo "- Binary size: $(stat -c%s "$BIN") bytes"
+            echo "- Max GLIBC: $MAX"
+            echo "- DT_NEEDED: $(readelf -d "$BIN" | sed -n 's/.*Shared library: \[\(.*\)\]/\1/p' | tr '\n' ' ')"
+            echo "- Artifact: desktop-applet-rhel8-x86_64 (tar.gz + sha256, 7-day retention)"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Doctor named checks (no display = named FAIL expected)
+        run: |
+          BIN=crates/desktop-applet/target/release/desktop-applet
+          set +e
+          HOME="$RUNNER_TEMP/applet-home" "$BIN" --doctor
+          code=$?
+          set -e
+          echo "doctor exit: $code (2 = worst check FAIL, display absent in CI)"
+          test "$code" -le 2
+
+      - name: Xvfb smoke run (fixture, labelled) + idle RSS
+        run: |
+          BIN="$PWD/crates/desktop-applet/target/release/desktop-applet"
+          Xvfb :99 -screen 0 800x600x24 &
+          XVFB_PID=$!
+          sleep 2
+          DISPLAY=:99 HOME="$RUNNER_TEMP/applet-home" "$BIN" --fixture watching &
+          APP_PID=$!
+          sleep 5
+          if kill -0 "$APP_PID" 2>/dev/null; then
+            echo "still running after 5s (pid $APP_PID)"
+            grep -E 'VmRSS|Threads' "/proc/$APP_PID/status" || true
+            ps -o pid,rss,vsz,etime,comm -p "$APP_PID" || true
+          else
+            echo "FAIL: applet exited during Xvfb smoke"
+            kill "$XVFB_PID" || true
+            exit 1
+          fi
+          kill "$APP_PID" || true
+          kill "$XVFB_PID" || true
+
+      - name: Package zero-install tarball
+        run: |
+          mkdir -p dist
+          tar -czf dist/desktop-applet-rhel8-x86_64.tar.gz \
+            -C crates/desktop-applet/target/release desktop-applet \
+            -C "$GITHUB_WORKSPACE/crates/desktop-applet" README.md README.zh-TW.md \
+            -C "$GITHUB_WORKSPACE" LICENSE
+          (cd dist && sha256sum desktop-applet-rhel8-x86_64.tar.gz > desktop-applet-rhel8-x86_64.tar.gz.sha256)
+          cat dist/desktop-applet-rhel8-x86_64.tar.gz.sha256
+          tar -tzf dist/desktop-applet-rhel8-x86_64.tar.gz
+
+      - name: Upload artifact (7 days)
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-applet-rhel8-x86_64
+          path: dist/
+          retention-days: 7
