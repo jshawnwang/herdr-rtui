@@ -1128,6 +1128,9 @@ pub(crate) fn run_mod_cmd(args: &Args, path: &std::path::Path) -> Result<(), Str
         workdir_source: "process cwd (headless --run-mod)".into(),
         home: config::user_home().to_string_lossy().into_owned(),
         username: config::username(),
+        exe_dir: config::exe_dir()
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default(),
         ..HerdrData::default()
     };
     let mut watcher =

@@ -111,6 +111,9 @@ pub(crate) fn herdr_data(snap: &hc::Snapshot, app: &App, args: &Args) -> HerdrDa
             .into_owned(),
         home: config::user_home().to_string_lossy().into_owned(),
         username: config::username(),
+        exe_dir: config::exe_dir()
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default(),
         checking: args.check,
         demo: args.demo,
         // #152: configured prefix + host help sections, so mods
