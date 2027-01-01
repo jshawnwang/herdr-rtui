@@ -337,6 +337,33 @@ fn which(name: &str) -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
+/// Runtime dlopen needs measured by the RHEL 8 spike
+/// (refs #807): these never appear in DT_NEEDED/ldd, so
+/// doctor names each missing one instead of the window
+/// failing unnamed. README runtime list must match.
+const RUNTIME_LIBS: &[&str] = &[
+    "libX11.so.6",
+    "libX11-xcb.so.1",
+    "libxcb.so.1",
+    "libXcursor.so.1",
+    "libXi.so.6",
+    "libxkbcommon.so.0",
+    "libxkbcommon-x11.so.0",
+];
+
+fn lib_present(name: &str, ldconfig: &str) -> bool {
+    ldconfig.contains(name)
+        || [
+            "/usr/lib64",
+            "/usr/lib",
+            "/usr/lib/x86_64-linux-gnu",
+            "/lib64",
+            "/lib",
+        ]
+        .iter()
+        .any(|d| Path::new(d).join(name).exists())
+}
+
 fn doctor_checks(cfg: &Config, state_file: &Path) -> Vec<Check> {
     let mut checks = Vec::new();
     match find_helper(cfg) {
@@ -397,6 +424,28 @@ fn doctor_checks(cfg: &Config, state_file: &Path) -> Vec<Check> {
             "present (dlopened by winit at runtime)".into()
         } else {
             "missing: libxkbcommon.so.0 not found; window cannot open — bundle it beside the binary or install it".into()
+        },
+    });
+    let ldconfig = Command::new("ldconfig")
+        .arg("-p")
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        .unwrap_or_default();
+    let missing: Vec<&str> = RUNTIME_LIBS
+        .iter()
+        .copied()
+        .filter(|lib| !lib_present(lib, &ldconfig))
+        .collect();
+    checks.push(Check {
+        name: "x11-libs",
+        level: if missing.is_empty() { 0 } else { 2 },
+        detail: if missing.is_empty() {
+            format!("all present ({})", RUNTIME_LIBS.join(", "))
+        } else {
+            format!(
+                "missing {} — window cannot open; install the X11/xkbcommon runtime libs or bundle them beside the binary",
+                missing.join(", ")
+            )
         },
     });
     let cjk = Command::new("fc-list")
@@ -838,6 +887,24 @@ mod tests {
     #[test]
     fn version_stamp_carries_pr_slot() {
         assert!(stamp().contains("-pr"));
+    }
+
+    #[test]
+    fn runtime_libs_match_spike_dlopen_list() {
+        assert_eq!(
+            RUNTIME_LIBS,
+            [
+                "libX11.so.6",
+                "libX11-xcb.so.1",
+                "libxcb.so.1",
+                "libXcursor.so.1",
+                "libXi.so.6",
+                "libxkbcommon.so.0",
+                "libxkbcommon-x11.so.0",
+            ]
+        );
+        assert!(lib_present("libXcursor.so.1", "libXcursor.so.1 (libc6) => /usr/lib64/libXcursor.so.1"));
+        assert!(!lib_present("libNope.so.9", ""));
     }
 
     #[test]
