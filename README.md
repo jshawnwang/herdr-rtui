@@ -149,7 +149,7 @@ via the mod-graphics path, heavier-glyph + halo fallback
 elsewhere, overlay only, layout never shifts, stable under a
 1-cell drift — wider hover zone (click stays 1 cell), the tooltip
 box itself hoverable, a short grace before it goes; the status-bar hint
-shows until the tooltip takes over, never both), quit is menu-only, `"click_bar": "compact"|"off"` or
+shows until the tooltip takes over, never both), quit is `Ctrl+B q` or the `≡` menu, `"click_bar": "compact"|"off"` or
 `--click-bar` trims/removes them, compact is automatic under
 80 columns; report issue lives in the `≡` menu plus
 `--report-issue` diagnostics + prefilled issue URL, no mod
