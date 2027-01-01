@@ -203,13 +203,15 @@ jobs:
         with:
           persist-credentials: false
 
+      # No coreutils/curl here: container ships coreutils-single
+      # (sha256sum included) + curl; coreutils pkg conflicts.
       - name: Install build deps (AlmaLinux 8 desktop leg)
         if: matrix.desktop
         run: |
           dnf install -y --setopt=install_weak_deps=False \
             gcc gcc-c++ make cmake perl pkgconfig \
-            binutils file tar gzip procps-ng curl git \
-            coreutils fontconfig dejavu-sans-fonts
+            binutils file tar gzip procps-ng git \
+            fontconfig dejavu-sans-fonts
 
       - name: Install stable Rust
         uses: dtolnay/rust-toolchain@stable
