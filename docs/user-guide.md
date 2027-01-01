@@ -84,7 +84,7 @@ in sync when a feature ships or changes (refs #595).
 | Layout | layout presets + switch | tab = pin + flagged layout (#631), space = machine + repo (worktree `↳` groups), partial/multi-stack layout-tree node with focused `prefix+c` + Stack all/Unstack toggle (#723), space stack, bookmarks, split follows visible pane to its tab, active-tab click/Alt+number restores its layout, leaving a pin lands on the pane's owning tab or main, main anchor unremovable/unrenamable, mod addressed close/select/pin resolves the owning tab, layout tree + expanded panes + restore tree persisted per layout/flagged tab (main session-only) + restart lands last active tab, inactive tab close keeps place, move/drag cannot break pins, space-stack exit uniform across tab/Alt/prefix/menu/mod paths, branch row as door (click/`j`/`k`+Enter stacks the worktree, `↳` folds only) + plain idle panes collapsed to `◆`/`○`/`!` summary counts (singular drops the number, count click expands in place, `sidebar_idle_panes: "show"` restores every row) (#768), tab-bar `+N` overflow + ≡ menu tab rows, divider mouse resize incl. beside a stack, provably-dead leaves auto-pruned from main/ordinary tabs + `?N unavailable · remove all` for flagged/pin-tab slots (#723/#497/#553/#556/#630/#639/#640/#641/#642/#643/#644/#645/#646/#300/#754/#768) — [Using the TUI](#using-the-tui), [Layouts](#layouts) |
 | Mouse | mod `.hover()`/`.cursor_pointer()` APIs (compat report) | clickable chrome, X-style hover/halo/tooltip, host button hover/pressed/active by default, bracket-free plain clickable words, right-click context menu per target (pane/tab/space/mod; program keeps right-click in TYPE body; upstream equivalent UNVERIFIED) (#301/#486/#571/#742/#780) — [Keyboard, mouse, and legacy hotkeys](#keyboard-mouse-and-legacy-hotkeys) |
 | Graphics | GPUI `paint_path`, asset `image()` | kitty pixels (pane/mod/paint), inline SVG `<text>` system font + click regions, braille/glyph fallback (#456/#465/#567/#573), `flowchart()` terminal-cell boxes/edges (no graphics protocol, #690; drag/wheel pan, #774), causal-graph generic flow JSON import incl. `end` nodes + empty-nodes manifest (#625/#773), steps chips/strip + producer-marked current step (#778) — [Mods](#mods) |
-| Sharing | hc machines; invite RPC unverified/unsent in guide | `hc-share://`/`hc-share-local://` pane invite, needs fork hc; cross-machine spawn stays on that machine (#472/#483) — [Sharing a pane](#sharing-a-pane-refs-472); layout tab sharing Viewer, dev builds (#735) — [Sharing a tab/layout](#sharing-a-tablayout-refs-735) |
+| Sharing | hc machines; invite RPC unverified/unsent in guide | `hc-share://`/`hc-share-local://` pane invite, needs fork hc; cross-machine spawn stays on that machine (#472/#483) — [Sharing a pane](#sharing-a-pane-refs-472); layout tab sharing Viewer+Participant, dev builds (#735/#832) — [Sharing a tab/layout](#sharing-a-tablayout-refs-735) |
 | Diagnostics | `herdr-app check` runs mod `init()` | `--debug`/`--check`/`--snapshot`/`--list-mods`, DBG overlay, `--report-issue`, `--skill` — [Diagnostics](#diagnostics) |
 | Pinned/dir/project mods | no equivalent in in-repo upstream docs (GUI UNVERIFIED) | pinned mods (up to 4, badge, hidden-running, #557); dir mods badge on cd-in (#576); project mods in `.herdr-mods/` with trust prompt, `"primary": true` chooses the badge (#582/#598) — [Mod discovery](#mod-discovery) |
 | DeskDive applet | no equivalent in in-repo upstream docs (GUI UNVERIFIED) | ours: pinned dock mod remote-controls a separate pinned DeskDive process over MCP, observe-only slice 1 (status dot colour-wins, discovery config→PATH→beside rtui, semantic-first observe, dashboard card; no actuation) (#796) |
@@ -1147,12 +1147,16 @@ verify `./herdr-core share ls` and share again.
 
 ## Sharing a tab/layout (refs #735)
 
-Layout tab sharing slice 1 is in dev builds (not a formal
+Layout tab sharing is in dev builds (not a formal
 release yet). A headless daemon hosts one shared
 tab (the layout tree: splits, stacks, float); guests join
-as Viewer in rtui and see the whole tab, roster, and each
-other's `◆` pointers. Typing is never sent to host panes;
-action/edit controls are absent, not greyed.
+in rtui as Viewer (point only) or Participant (refs #832):
+mark pane points, `?ask` their own bound agent (never the
+owner's; the owner cannot read or answer it), and invoke
+declared mod actions the daemon checks by descriptor
+role/effect/confirm before host QuickJS dispatch. Typing
+is never sent to host panes; Editor HANDOVER and desktop
+access are later slices, refused by name today.
 
 Host (daemon): `herdr-rtui --tab-share-daemon` (owner and
 guest sockets are separate; `--tab-share-listen <addr>`
@@ -1170,9 +1174,17 @@ warning; mod code never runs guest-side.
 Guest: `herdr-rtui --join-tab-file <invite-file> --watch`
 (or `--join-tab-env <var>`; token off argv). `q`/`Esc`
 leaves, mouse move points, stale state is labelled when
-the connection drops. The guest view is a character grid
-for now — styled grid/cursor, canvas/pty mod degradation,
-and full panel-tree rendering are later slices.
+the connection drops. Participant keys: `?` private ?ask
+draft (local until Enter), `m`/click mark, `M` clear
+marks, `1`-`9` declared mod actions (confirm asks y/n).
+Revoke/expiry clears the guest cache and shows
+access-ended. Mod panels relay as declarative UiNode
+trees (stable node id, semantic tone, action descriptor
+`{id,label,role,effect,confirm}`); canvas/pty/image/
+flowchart/input degrade by name on the text-grid face.
+The guest view is a character grid for now — styled
+grid/cursor and full panel-tree rendering are later
+slices.
 
 UNVERIFIED: real second device on LAN/tailnet, Android
 guest, Windows daemon, browser guest, idle-CPU and
