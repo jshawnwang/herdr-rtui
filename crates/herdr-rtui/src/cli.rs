@@ -926,7 +926,7 @@ pub(crate) fn parse_args() -> Result<Option<Args>, String> {
         snapshot: false,
         headless: false,
         headless_socket: None,
-        desktop: false,
+        desktop: crate::desktop::DesktopMode::Auto,
         tab_share_daemon: false,
         tab_share_listen: None,
         join_tab: None,
