@@ -147,7 +147,7 @@ footer{color:var(--muted);font-size:.88rem;margin-top:2rem}
     <div class="card"><h3>Async mods</h3><p>Render-function mods, timers, <code>sleep()</code>, top-level await — bounded so a runaway mod can't hang the UI.</p></div>
     <div class="card"><h3>Live events</h3><p>Real <code>events.subscribe</code> subscription with heartbeat and reconnect.</p></div>
     <div class="card"><h3>Click dispatch</h3><p>Buttons are clickable; keyboard and mouse both work.</p></div>
-    <div class="card"><h3>Headless protocol</h3><p><code>--headless</code> serves frontends (0600 Unix socket, JSON-lines snapshot + focus/ask/send/handover commands + universal mods badge/state/commands + declarative panel tree (buttons/inputs/images/groups/canvas/pty snapshots, live data + background ticker + async hc/exec/llm, project mods trust-gated)) — VS Code extension in <code>vscode/</code>.</p></div>
+    <div class="card"><h3>Headless protocol</h3><p><code>--headless</code> serves frontends (0600 Unix socket, JSON-lines snapshot + focus/ask/send/handover commands + UniView universal view (define once, every face, honest degrade; UiNode internal) + universal mods badge/state/commands + declarative panel tree (buttons/inputs/images/groups/canvas/pty snapshots, live data + background ticker + async hc/exec/llm, project mods trust-gated)) — VS Code extension in <code>vscode/</code>.</p></div>
     <div class="card"><h3>Desktop HUD (0.3.0 dev)</h3><p>Vendored DeskDive crate in the daemon: <code>--headless --desktop</code> shows COMMAND/HANDOVER/BLOCKED from daemon state. Thin TUI stays static musl, no GUI stack. Real desktop/Wayland/IME UNVERIFIED.</p></div>
     <div class="card"><h3>Snapshot CI</h3><p>GitHub Actions renders a text snapshot and records an asciinema cast on every push.</p></div>
     </div>
@@ -209,6 +209,7 @@ mkdir -p herdr-rtui-dev &amp;&amp; tar xzf herdr-rtui-dev.tar.gz -C herdr-rtui-d
     <h3>Changed</h3>
     <ul>
       <li>Contributing flow is now &quot;human judges, -R closes&quot; (refs #824): issue templates for bug reports and feature/architecture discuss, a private security reporting route in SECURITY.md, separating labels (<code>user-reported</code>, <code>needs-judge</code>, <code>agent-task</code>), a claim-before-building rule, and a lighter first-contribution path. Docs/templates only, no behavior change. UNVERIFIED: live template rendering until merged.</li>
+      <li>UniView is the public name for the universal view (refs #840): define once, every face renders, honest degrade; UiNode stays internal protocol type.</li>
     </ul>
     <h3>Fixed</h3>
     <ul>
