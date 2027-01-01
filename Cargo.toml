@@ -1,7 +1,10 @@
 [workspace]
 resolver = "2"
 members = ["crates/ratatui-shell", "crates/herdr-rtui", "crates/convert-mod", "crates/herdr-shell-headless"]
-exclude = ["vendor/herdr-shell", "vendor/herdr-shell/rquickjs-compat"]
+exclude = ["vendor/herdr-shell", "vendor/herdr-shell/rquickjs-compat",
+           # Standalone graphics applet (refs #809): separate
+           # dynamic binary, never part of the musl rtui build.
+           "crates/desktop-applet", "crates/desktop-applet-core"]
 
 [workspace.package]
 edition = "2021"
