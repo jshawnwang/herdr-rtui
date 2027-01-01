@@ -679,13 +679,23 @@ mod tests {
             .trim()
             .parse()
             .unwrap();
-        let proc_dir = format!("/proc/{pid}");
+        // Dead = gone, or zombie awaiting reap (container
+        // init may not reap orphans; /proc entry lingers).
+        let alive = |pid: i32| {
+            std::fs::read_to_string(format!("/proc/{pid}/stat"))
+                .map(|s| {
+                    s.rsplit_once(") ")
+                        .map(|(_, rest)| !rest.starts_with('Z'))
+                        .unwrap_or(true)
+                })
+                .unwrap_or(false)
+        };
         let deadline = Instant::now() + Duration::from_secs(5);
-        while Path::new(&proc_dir).exists() && Instant::now() < deadline {
+        while alive(pid) && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(50));
         }
         assert!(
-            !Path::new(&proc_dir).exists(),
+            !alive(pid),
             "grandchild {pid} survived the timeout kill"
         );
         std::fs::remove_dir_all(&dir).ok();
