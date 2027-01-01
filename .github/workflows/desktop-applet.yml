@@ -30,12 +30,12 @@ jobs:
       - name: Install build deps (AlmaLinux 8)
         run: |
           dnf install -y gcc gcc-c++ make pkgconfig \
-            libxkbcommon libxkbcommon-x11 \
+            libxkbcommon libxkbcommon-x11 libX11 libXcursor libXrandr libXi libXext \
             xorg-x11-server-Xvfb fontconfig \
             dejavu-sans-fonts google-noto-sans-cjk-ttc-fonts \
             binutils file tar gzip procps-ng || \
           dnf install -y gcc gcc-c++ make pkgconfig \
-            libxkbcommon libxkbcommon-x11 \
+            libxkbcommon libxkbcommon-x11 libX11 libXcursor libXrandr libXi libXext \
             xorg-x11-server-Xvfb fontconfig \
             dejavu-sans-fonts binutils file tar gzip procps-ng
 
