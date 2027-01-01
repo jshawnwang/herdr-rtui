@@ -61,7 +61,7 @@ jobs:
       - name: Build rustdoc book
         run: |
           python3 scripts/check-module-principles.py
-          RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace --no-deps --document-private-items
+          RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace --exclude deskdive --no-deps --document-private-items
           mkdir -p _site/rustdoc
           cp -r target/doc/. _site/rustdoc/
           echo "built from ${GITHUB_SHA}" > _site/rustdoc/built-from.txt
