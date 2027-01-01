@@ -36,9 +36,12 @@ Directly linked (`DT_NEEDED`, verified in CI): `libc.so.6`,
 machine already has.
 
 Loaded at runtime via `dlopen` (not in `DT_NEEDED`, so `ldd` will not
-show them): winit's keyboard handling loads `libxkbcommon.so.0` and
-`libxkbcommon-x11.so.0`. If a machine lacks them, the pill will not
-start; bundling them beside the binary is the fallback to evaluate.
+show them; full list from a strings scan of the CI binary):
+`libX11.so.6`, `libX11-xcb.so.1`, `libxcb.so.1`, `libXcursor.so.1`,
+`libXi.so.6`, `libxkbcommon.so.0` and `libxkbcommon-x11.so.0` — the
+usual X11 client libraries plus winit's keyboard handling. If a
+machine lacks any of them, the pill will not start; bundling the
+missing ones beside the binary is the fallback to evaluate.
 
 Fonts come from the system font database (cosmic-text/fontdb). The CJK
 label needs a CJK-capable system font to render as glyphs rather than
