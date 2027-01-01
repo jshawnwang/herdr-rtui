@@ -49,7 +49,7 @@ jobs:
           asciinema --version
 
       - name: Build
-        run: cargo build --locked --workspace --target "$TARGET"
+        run: cargo build --locked --workspace --exclude deskdive --target "$TARGET"
 
       - name: Text snapshot (no TTY)
         run: |

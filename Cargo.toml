@@ -1,6 +1,11 @@
 [workspace]
 resolver = "2"
-members = ["crates/ratatui-shell", "crates/herdr-rtui", "crates/convert-mod", "crates/herdr-shell-headless"]
+members = ["crates/ratatui-shell", "crates/herdr-rtui", "crates/convert-mod", "crates/herdr-shell-headless", "crates/vendor/deskdive"]
+# Plain cargo build/test stays on the thin TUI workspace; the
+# vendored desktop crate (refs #811) builds only when named
+# (-p deskdive) or depended on. Existing CI spells this
+# --workspace --exclude deskdive.
+default-members = ["crates/ratatui-shell", "crates/herdr-rtui", "crates/convert-mod", "crates/herdr-shell-headless"]
 exclude = ["vendor/herdr-shell", "vendor/herdr-shell/rquickjs-compat"]
 
 [workspace.package]
@@ -9,13 +14,16 @@ license = "Apache-2.0"
 version = "0.2.15"
 
 [workspace.dependencies]
-ratatui = "0.29"
-crossterm = "0.28"
+ratatui = "0.30"
+crossterm = "0.29"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
-# Terminal-only by design: no GPUI / wgpu / X11 / Wayland anywhere in
-# this workspace. That is the whole point for headless / no-GPU machines.
+# The thin TUI workspace is terminal-only by design: no GPUI /
+# wgpu / X11 / Wayland in its graph (forbidden-deps guard). The
+# one allowed desktop stack is the vendored DeskDive crate
+# (crates/vendor/deskdive, refs #811), excluded from the guard
+# and from default-members; see its UPSTREAM.md.
 [profile.release]
 opt-level = 2
 

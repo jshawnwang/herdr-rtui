@@ -138,8 +138,8 @@ jobs:
           if [ "$fail" -eq 0 ]; then
             run_check "forbidden-deps guard" \
               env HR_CHECK_LOCKED=1 sh scripts/check-forbidden-deps.sh
-            run_check "cargo check --locked --workspace" \
-              cargo check --locked --workspace
+            run_check "cargo check --locked --workspace --exclude deskdive" \
+              cargo check --locked --workspace --exclude deskdive
             run_check "cargo test --locked -p herdr-shell-headless" \
               cargo test --locked -p herdr-shell-headless
             run_check "vendor size budget" \
@@ -200,7 +200,7 @@ jobs:
             echo ""
             echo "## Auto-merge record"
             echo ""
-            echo "- Gates passed on this exact tree: patch stack, cargo update (vendor scope), forbidden-deps guard, cargo check --locked --workspace, headless tests, vendor size budget, diff allowlist (vendor/herdr-shell/** + Cargo.lock)."
+            echo "- Gates passed on this exact tree: patch stack, cargo update (vendor scope), forbidden-deps guard, cargo check --locked --workspace --exclude deskdive, headless tests, vendor size budget, diff allowlist (vendor/herdr-shell/** + Cargo.lock)."
             echo "- Pin advance is in vendor/herdr-shell/UPSTREAM.toml in this diff; this PR squash auto-merges itself (refs #602)."
             echo "- If auto-merge is refused, this PR stays open and the drift issue is updated; next daily run regenerates from main."
             echo ""
