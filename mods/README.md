@@ -86,6 +86,7 @@ Edit a mod file while herdr-rtui runs and it hot-reloads.
 | [changelog](changelog/mod.js) | In-app changelog viewer: `changelog()` entries, version buttons, `herdr.action` + mod hotkeys (`prefix+]`/`prefix+[`) | no (rtui-only) | `--mod mods/changelog/mod.js` (plain text: `herdr-rtui --changelog`) |
 | [report-issue](report-issue/mod.js) | Report an issue: [ Report issue ] button copies prefilled URL + opens browser, [ Copy diagnostics ] | no (rtui-only) | `--mod mods/report-issue/mod.js` (CLI: `herdr-rtui --report-issue`) |
 | [layout-report-issue](layout-report-issue/mod.js) | Report-issue layout preset | no (rtui-only) | `--mod mods/layout-report-issue/mod.js` (pairs with `layouts/report-issue.json`) |
+| [deskdive](deskdive/mod.js) | DeskDive applet: pinned dock remote control for a separate pinned DeskDive process over MCP, observe-only slice 1 — status dot colour-wins, discovery config→PATH→beside rtui, health/version/start/stop, semantic-first observe (unchanged ROI = no image), dashboard card, named unavailable state; no actuation (refs #796) | no (rtui-only) | pin `"deskdive"` / `--mod mods/deskdive/mod.js` |
 
 Most mod directories also have a `mod.json` manifest
 (`place` / `size` / `focusable` / `title` / `overlay`, herdr-app
