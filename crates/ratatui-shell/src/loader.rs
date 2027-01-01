@@ -1732,6 +1732,7 @@ globalThis.herdr = (() => {
       nodeKinds: 15,
       exports: { same: 4, approximated: 86,
                  unsupported: 73, untested: 117 },
+      rtuiOnly: 33, verdict: "computed-by-verify",
       rtuiOnly: 35, verdict: "computed-by-verify",
     }),
     hotkey: (key, action) => {
@@ -1743,6 +1744,22 @@ globalThis.herdr = (() => {
     // Deep copy so a mod cannot mutate the shared entries.
     changelog: () => JSON.parse(JSON.stringify(
       globalThis.__rtui_changelog || [])),
+    // desktop.* (refs #820, rtui extension): daemon-core
+    // QuickJS only; observe/annotate/hud free, plan
+    // propose-only id+hash, act only after human approve
+    // exact id+hash. Thin/Android: named unavailable error.
+    desktop: {
+      observe: () => hostCall("desktop.observe", null),
+      annotate: (spec) => hostCall("desktop.annotate",
+        JSON.stringify(spec || {})),
+      hud: (text) => hostCall("desktop.hud",
+        JSON.stringify({ text: String(text ?? "") })),
+      plan: (steps) => hostCall("desktop.plan",
+        JSON.stringify({ steps: steps || [] })),
+      act: (planId, hash) => hostCall("desktop.act",
+        JSON.stringify({ planId: String(planId ?? ""),
+                         hash: String(hash ?? "") })),
+    },
     // Named mod action: button(label, name) clicks and mod
     // hotkeys bound to `name` dispatch here (same handler map
     // as compat .on_click). Handler gets (event, cx).
@@ -1921,6 +1938,10 @@ globalThis.herdr = (() => {
     // host-supplied (d.username), "" when unknown. Pure
     // info — real in demo/check/snapshot/headless too.
     username: () => String(d.username ?? ""),
+    // rtui extension exeDir() (refs #796): directory of the
+    // running binary, host-supplied (d.exe_dir), "" when
+    // unknown. Pure info — real in every mode.
+    exeDir: () => String(d.exe_dir ?? ""),
     // Host-resolved herdr-cm config path (same file host
     // llmComplete reads); "" when host did not supply one.
     herdrCmConfig: () => String(d.herdr_cm_config ?? ""),
@@ -2784,6 +2805,7 @@ export const run = (n, a) => h().run(n, a);
 export const checking = () => h().checking();
 export const home = () => h().home();
 export const username = () => h().username();
+export const exeDir = () => h().exeDir();
 export const herdrCmConfig = () => h().herdrCmConfig();
 export const appHome = () => h().appHome();
 export const layouts = () => h().layouts();
@@ -3334,11 +3356,15 @@ impl ModSession {
                             return "{\"ok\":false,\"error\":\"mod deadline exceeded before host call (#82)\"}"
                                 .to_string();
                         }
-                        crate::workspace::host_call(
-                            &workspace.borrow(),
-                            &op,
-                            arg.as_deref(),
-                        )
+                        if op.starts_with("desktop.") {
+                            crate::desktop::host_call(&op, arg.as_deref())
+                        } else {
+                            crate::workspace::host_call(
+                                &workspace.borrow(),
+                                &op,
+                                arg.as_deref(),
+                            )
+                        }
                     },
                 )
                 .catch(&ctx)
@@ -5957,6 +5983,30 @@ mod tests {
 
     #[cfg(feature = "quickjs")]
     #[test]
+    fn desktop_mod_api_plan_approve_act_820() {
+        let _guard = crate::desktop::TEST_LOCK.lock().unwrap();
+        crate::desktop::set_available(true, "");
+        let dir = temp_dir("desktop820");
+        let p = dir.join("mod.js");
+        std::fs::write(&p, "import { text } from \"ratatui-shell\";\n\
+          let out = \"\";\n\
+          try { const plan = herdr.desktop.plan([{kind:\"hud\",text:\"x\"}]);\n\
+            out = plan.planId + \":\" + plan.hash.length;\n\
+            try { herdr.desktop.act(plan.planId, plan.hash); out += \":acted-early\"; }\n\
+            catch (e) { out += \":refused\"; }\n\
+          } catch (e) { out = \"err:\" + e.message; }\n\
+          export default function render() { return text(out); }\n").unwrap();
+        let w = ModWatcher::new_with(p, HerdrData::default()).unwrap();
+        let mut texts: Vec<String> = w.node.children.iter()
+            .filter_map(|n| n.text.clone()).collect();
+        if let Some(text) = &w.node.text { texts.push(text.clone()); }
+        crate::desktop::set_available(false, "");
+        std::fs::remove_dir_all(&dir).ok();
+        assert!(texts.iter().any(|t| t.contains(":64:refused")), "{texts:?}");
+    }
+
+    #[cfg(feature = "quickjs")]
+    #[test]
     fn changelog_binding_and_named_action() {
         // Import + global forms, current-version marking, and a
         // named action dispatched like a button click / hotkey.
@@ -6011,24 +6061,28 @@ mod tests {
                 || first == next_patch,
             "{before:?}"
         );
-        assert!(before[0].contains(crate::changelog::CURRENT_VERSION), "{before:?}");
-        assert!(
-            before[1].starts_with(&format!(
-                "current={} date=",
+        // Version switched ahead of release: current entry is
+        // Unreleased and the version has no changelog section yet.
+        let expected_current =
+            if crate::changelog::CHANGELOG_MD
+                .contains(&format!("## {}", crate::changelog::CURRENT_VERSION))
+            {
                 crate::changelog::CURRENT_VERSION
-            )),
+            } else {
+                "Unreleased"
+            };
+        assert!(before[0].contains(expected_current), "{before:?}");
+        assert!(
+            before[1].starts_with(&format!("current={expected_current} date=")),
             "{before:?}"
         );
         assert_eq!(before[3], format!("picked={first}"));
         // Named action dispatch (button click / mod hotkey path).
         assert!(w.click("pick_current"));
-        assert_eq!(
-            texts(&w)[3],
-            format!("picked={}", crate::changelog::CURRENT_VERSION)
-        );
+        assert_eq!(texts(&w)[3], format!("picked={expected_current}"));
         // Changelog survives a data refresh (set_data).
         assert!(w.set_data(HerdrData::default()));
-        assert!(texts(&w)[0].contains(crate::changelog::CURRENT_VERSION));
+        assert!(texts(&w)[0].contains(expected_current));
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -6158,6 +6212,36 @@ mod tests {
             "import { username } from \"herdr\";\n\
              import { text } from \"ratatui-shell\";\n\
              export default () => text('[' + username() + ']');",
+            &HerdrData::default(),
+        )
+        .unwrap();
+        assert_eq!(n.text.as_deref(), Some("[]"));
+    }
+
+    #[cfg(feature = "quickjs")]
+    #[test]
+    fn exe_dir_returns_host_supplied_binary_dir() {
+        // rtui extension exeDir() (refs #796): host-supplied
+        // binary directory, also in demo data (pure info);
+        // unsupplied stays honest "".
+        let data = HerdrData {
+            live: false,
+            source: "demo data (test)".into(),
+            exe_dir: "/opt/rtui".into(),
+            ..Default::default()
+        };
+        let n = parse_mod_source_with(
+            "import { exeDir } from \"herdr\";\n\
+             import { text } from \"ratatui-shell\";\n\
+             export default () => text(exeDir());",
+            &data,
+        )
+        .unwrap();
+        assert_eq!(n.text.as_deref(), Some("/opt/rtui"));
+        let n = parse_mod_source_with(
+            "import { exeDir } from \"herdr\";\n\
+             import { text } from \"ratatui-shell\";\n\
+             export default () => text('[' + exeDir() + ']');",
             &HerdrData::default(),
         )
         .unwrap();
@@ -7806,6 +7890,7 @@ export default class M extends View {
         .unwrap();
         assert_eq!(
             n.text.as_deref(),
+            Some("rtui v1 rows=9 kinds=15 rtuiOnly=33 computed-by-verify")
             Some("rtui v1 rows=9 kinds=15 rtuiOnly=35 computed-by-verify")
         );
     }
