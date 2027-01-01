@@ -122,6 +122,51 @@
     "text"
    ]
   },
+  "deskdive": {
+   "api_classes": {
+    "action": "rtui-only",
+    "exeDir": "rtui-only",
+    "exec": "approximated",
+    "home": "same",
+    "live": "rtui-only",
+    "readFile": "rtui-only",
+    "setBadge": "approximated",
+    "source": "rtui-only"
+   },
+   "apis": [
+    "action",
+    "exeDir",
+    "exec",
+    "home",
+    "live",
+    "readFile",
+    "setBadge",
+    "source"
+   ],
+   "entry": "mod.js",
+   "error": null,
+   "ignored_effects": [],
+   "node_kinds_static": [
+    "button",
+    "h_flex",
+    "paragraph",
+    "text",
+    "v_flex"
+   ],
+   "source_sha256": "b987a44918e3508a981fb84247a751c99b7df0fee09f3a1c0d8c38ba0d0bf707",
+   "truncated": false,
+   "unsupported_nodes": [],
+   "verdict": {
+    "rtui": "Compatible",
+    "universal": "Partial",
+    "webview": "Partial"
+   },
+   "wire_rows": [
+    "button",
+    "group",
+    "text"
+   ]
+  },
   "example": {
    "api_classes": {
     "live": "rtui-only",

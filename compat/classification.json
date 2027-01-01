@@ -4720,6 +4720,11 @@
    "scope": "just-us",
    "note": "gesture-bound clipboard copy; no upstream equivalent"
   },
+  "exeDir": {
+   "class": "same",
+   "scope": "just-us",
+   "note": "directory of the running herdr-rtui binary, so mods find bundled siblings/companion binaries beside rtui (refs #796); no upstream equivalent"
+  },
   "files": {
    "class": "same",
    "scope": "just-us",
