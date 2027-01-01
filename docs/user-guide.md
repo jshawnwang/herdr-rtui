@@ -58,7 +58,7 @@ archive) or a repo checkout (`cargo run -p herdr-rtui -- ...`).
 | #18 | Zellij-style borders + tight padding | [Configuration](#configuration) | `herdr-rtui --demo --border-style rounded --padding 0` |
 | #19 | Termux (Android arm64) | [Termux](#termux-android) | in Termux: `sh scripts/install-termux.sh` |
 
-Current release: **v0.2.15** (`herdr-rtui --version`). 40 mods ship in
+Current release: **v0.2.15**; **0.3.0 in development** (DeskDive base, refs #811; no 0.3.0 tag/npm yet). Roadmap: [roadmap.md](roadmap.md). 40 mods ship in
 `mods/` (39 runnable + the converter fixture); each is
 snapshotted in CI, previewed in the gallery, and labelled
 for herdr-app support there and in `mods/README.md`.
