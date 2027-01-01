@@ -24,12 +24,24 @@
 //! discovery, never auto-created. Agent presence + ask
 //! (refs #789): non-pane agents register/heartbeat by
 //! CLI, and a space page can ask its master agent.
+//! Markdown (refs #790): every `pages/*.md` renders as
+//! a page (`?raw=1` is the exact file), a root
+//! `README.md` is the index fallback serving referenced
+//! files only, reports share the renderer, card bodies
+//! get inline markdown only. `web.pages: false` stops
+//! markdown/README serving and listing too.
 //!
 //! Principle: Honesty (primary), Agent communication (secondary), UI (secondary).
 //! Class: just-us.
 //! Boundary: loopback + token only, never LAN/public in v1; declared actions only, no generic exec, space-config safe keys only (no env/command/code from .herdr/config.json), no terminal-in-browser.
 //! Stock upstream: no equivalent in in-repo upstream docs (herdr-app GUI UNVERIFIED); `"web": false` opts out entirely.
 
+mod markdown;
+
+use markdown::{
+    escape_html, extract_local_refs, render_markdown, MdOptions, MdRendered,
+    MdTrust,
+};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -216,6 +228,14 @@ struct Inner {
     pane_status_since: HashMap<String, (String, u64)>,
     /// Global defaults under per-space config (#787).
     space_defaults: SpaceDefaults,
+    /// Daemon config for the Global tab (refs #787
+    /// slice 2): effective values/sources, theme names,
+    /// and the settings.json write path (daemon-resolved,
+    /// never client-supplied). Reloaded after each write
+    /// with the daemon's own overrides, so CLI wins stay
+    /// named. None = no config wired (tests).
+    global_cfg: Option<crate::config::Config>,
+    global_overrides: crate::config::Overrides,
     /// Per-space config read cache (refs #787): space
     /// dir -> (config path, mtime, len, parsed). An
     /// external edit changes mtime/len and applies on
@@ -250,6 +270,9 @@ struct Inner {
     reports: Vec<Report>,
     html_pages: Vec<HtmlPage>,
     next_seq: u64,
+    /// Web desktop card Stop (refs #820 follow-up):
+    /// human stopped desktop face from dashboard.
+    desktop_stopped: bool,
 }
 
 #[derive(Clone)]
@@ -800,6 +823,8 @@ impl Brain {
                 static_pages_cache: None,
                 pane_status_since: HashMap::new(),
                 space_defaults: SpaceDefaults::default(),
+                global_cfg: None,
+                global_overrides: crate::config::Overrides::default(),
                 space_config_cache: HashMap::new(),
                 registered_agents: Vec::new(),
                 questions: Vec::new(),
@@ -809,6 +834,7 @@ impl Brain {
                 reports: Vec::new(),
                 html_pages: Vec::new(),
                 next_seq: 0,
+                desktop_stopped: false,
             }),
             changed: Condvar::new(),
         }))
@@ -1657,6 +1683,105 @@ impl Brain {
         inner.space_config_cache.clear();
         inner.static_pages_cache = None;
         inner.serial += 1;
+    }
+
+    /// Wire the daemon config for the Global tab (refs
+    /// #787 slice 2); also refreshes the per-space
+    /// defaults from the same config truth.
+    pub fn set_global_config(
+        &self,
+        cfg: crate::config::Config,
+        overrides: crate::config::Overrides,
+    ) {
+        let mut inner = self.inner.lock().unwrap();
+        inner.space_defaults = space_defaults_from_cfg(&cfg);
+        inner.global_cfg = Some(cfg);
+        inner.global_overrides = overrides;
+        inner.space_config_cache.clear();
+        inner.static_pages_cache = None;
+        inner.serial += 1;
+    }
+
+    /// Web Config Global-tab write (refs #787 slice 2):
+    /// validate one scalar/prefix key against the same
+    /// rules `/config` uses, write/remove it in the
+    /// daemon-resolved settings.json (unknown keys
+    /// preserved, invalid file never clobbered), reload
+    /// the daemon config, and broadcast `config.changed`
+    /// so registered TUIs reload live (restart-labelled
+    /// keys say so). `value: None` = Reset (removes only
+    /// that key). Never a client-supplied path.
+    pub fn global_config_write(
+        &self,
+        key: &str,
+        value: Option<&Value>,
+    ) -> Result<Value, String> {
+        let (cfg, overrides) = {
+            let inner = self.inner.lock().unwrap();
+            (
+                inner.global_cfg.clone().ok_or_else(|| {
+                    "global config: daemon has no config wired"
+                        .to_string()
+                })?,
+                inner.global_overrides.clone(),
+            )
+        };
+        if let Some(reason) = cfg.config_read_only_reason() {
+            return Err(format!("global config: {reason}"));
+        }
+        // Editable set = /config scalars + prefix capture.
+        let rows = cfg.config_rows();
+        let row = rows.iter().find(|r| r.key == key);
+        let editable = key == "prefix"
+            || row.is_some_and(|r| r.editable);
+        if !editable {
+            return Err(format!(
+                "global config: key {key:?} is not editable here (prefix, theme and the /config scalars only; complex keys stay in settings.json)"
+            ));
+        }
+        let path = match value {
+            Some(v) => {
+                let text = match v {
+                    Value::String(s) => s.clone(),
+                    Value::Bool(b) => b.to_string(),
+                    Value::Number(n) => n.to_string(),
+                    _ => {
+                        return Err(format!(
+                            "global config: {key} value must be a string, boolean or number"
+                        ))
+                    }
+                };
+                let json = cfg.validate_config_value(key, &text)?;
+                cfg.persist_setting(key, json)?
+            }
+            None => cfg.remove_setting(key)?,
+        };
+        let restart = row.is_some_and(|r| r.restart);
+        let entry = {
+            let mut inner = self.inner.lock().unwrap();
+            let fresh = crate::config::Config::load(&overrides);
+            inner.space_defaults = space_defaults_from_cfg(&fresh);
+            inner.global_cfg = Some(fresh);
+            inner.space_config_cache.clear();
+            inner.static_pages_cache = None;
+            inner.serial += 1;
+            global_config_locked(&inner)
+        };
+        self.changed.notify_all();
+        self.broadcast(json!({
+            "type": "event", "event": "snapshot.invalidated",
+        }));
+        self.broadcast(json!({
+            "type": "event", "event": "config.changed",
+            "key": key,
+        }));
+        Ok(json!({
+            "ok": true,
+            "path": path.display().to_string(),
+            "key": key,
+            "restart": restart,
+            "global_config": entry,
+        }))
     }
 
     /// Web Config Space-tab write (refs #787 slice 1):
@@ -2524,6 +2649,92 @@ fn space_config_cached(
     cfg
 }
 
+/// Per-space defaults from the daemon config (refs
+/// #787): settings.json values + source badges.
+pub fn space_defaults_from_cfg(
+    cfg: &crate::config::Config,
+) -> SpaceDefaults {
+    let source = |key: &str| {
+        if cfg.config_source(key) == "settings" {
+            "settings.json".to_string()
+        } else {
+            "default".to_string()
+        }
+    };
+    SpaceDefaults {
+        stack_default: cfg.stack_default,
+        stack_source: source("stack_default"),
+        space_colors: cfg.space_colors.clone(),
+        pinned_mods: cfg
+            .pinned_mods
+            .iter()
+            .map(|p| p.name.clone())
+            .collect(),
+        pinned_source: source("pinned_mods"),
+        installed_mods: cfg.mods.iter().map(|m| m.name.clone()).collect(),
+    }
+}
+
+/// Global-tab editor entry (refs #787 slice 2):
+/// effective value + source badge (`settings.json` |
+/// `default` | `CLI`) per editable row — prefix first
+/// (press-to-capture), then theme + the `/config`
+/// scalars — plus the settings path, read-only reason
+/// and config warnings, all named.
+fn global_config_locked(inner: &Inner) -> Value {
+    let Some(cfg) = &inner.global_cfg else {
+        return json!({
+            "available": false,
+            "reason": "daemon has no config wired",
+            "rows": [], "warnings": [],
+        });
+    };
+    fn badge(source: &str) -> &str {
+        match source {
+            "settings" => "settings.json",
+            other => other,
+        }
+    }
+    let mut rows: Vec<Value> = vec![json!({
+        "key": "prefix",
+        "value": crate::config::validate_prefix(&cfg.prefix.describe())
+            .unwrap_or_else(|_| cfg.prefix.describe()),
+        "source": badge(cfg.config_source("prefix")),
+        "hint": "press to capture a ctrl/alt/cmd chord; plain keys and ctrl+g (lock) are refused",
+        "values": [],
+        "kind": "prefix",
+        "restart": false,
+    })];
+    for row in cfg.config_rows().into_iter().filter(|r| r.editable) {
+        let kind = if row.values == ["true", "false"] {
+            "bool"
+        } else {
+            "choice"
+        };
+        rows.push(json!({
+            "key": row.key,
+            "value": row.value,
+            "source": badge(&row.source),
+            "hint": row.hint,
+            "values": row.values,
+            "kind": kind,
+            "restart": row.restart,
+        }));
+    }
+    let (path, exists) = match &cfg.persist_path {
+        Some(path) => (path.display().to_string(), path.exists()),
+        None => (String::new(), false),
+    };
+    json!({
+        "available": true,
+        "path": path,
+        "exists": exists,
+        "read_only": cfg.config_read_only_reason(),
+        "rows": rows,
+        "warnings": cfg.report.errors,
+    })
+}
+
 /// One Config-editor entry per local space with a dir:
 /// effective value + source badge per safe key
 /// (`this space` | `settings.json` | `default`), the
@@ -2649,6 +2860,74 @@ struct SpaceEntry {
     label: String,
     root: Option<PathBuf>,
     space_id: String,
+    /// Canonical working dir (root README jail).
+    space_dir: PathBuf,
+    /// `README.md`/`readme.md` at the space root
+    /// (refs #790), None when absent or pages off.
+    root_readme: Option<String>,
+    /// Per-space `web.pages: false` (refs #787): no
+    /// static/markdown/README serving or listing; the
+    /// #789 front door still answers at the root.
+    pages_off: bool,
+}
+
+impl SpaceEntry {
+    fn pages_index(&self) -> Option<PathBuf> {
+        let root = self.root.as_ref()?;
+        let index = root.join("index.html");
+        index.is_file().then_some(index)
+    }
+    fn pages_readme(&self) -> Option<String> {
+        readme_in(self.root.as_ref()?)
+    }
+    /// Root README is the index entry (no pages
+    /// index/README ahead of it, refs #790):
+    /// referenced-only serving is active, dashboard
+    /// lists it.
+    fn root_readme_active(&self) -> bool {
+        !self.pages_off
+            && self.root_readme.is_some()
+            && self.pages_index().is_none()
+            && self.pages_readme().is_none()
+    }
+}
+
+/// Actual on-disk README filename in a dir, or None
+/// (refs #790): case-insensitive match preserving the
+/// real case, because a case-insensitive filesystem
+/// (Windows/macOS) answers `README.md` for a file
+/// actually named `readme.md` and the listing/breadcrumb
+/// must name the real file. Exact `README.md` wins,
+/// then `readme.md`, then any other case variant. A
+/// symlinked README is refused, like a symlinked
+/// `pages/`.
+fn readme_in(dir: &Path) -> Option<String> {
+    let mut found: Vec<String> = Vec::new();
+    for entry in std::fs::read_dir(dir).ok()?.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !name.eq_ignore_ascii_case("readme.md") {
+            continue;
+        }
+        if entry
+            .file_type()
+            .map(|t| t.is_file())
+            .unwrap_or(false)
+        {
+            found.push(name);
+        }
+    }
+    for preferred in ["README.md", "readme.md"] {
+        if found.iter().any(|n| n == preferred) {
+            return Some(preferred.to_string());
+        }
+    }
+    found.sort();
+    found.into_iter().next()
+}
+
+/// Root README for a space dir (refs #790).
+fn root_readme(dir: &str) -> Option<String> {
+    readme_in(Path::new(dir))
 }
 
 /// Slug for `/localhost/<slug>/`: last label segment
@@ -2716,14 +2995,14 @@ fn pages_root(dir: &str, rel: &str) -> Option<PathBuf> {
 /// `/localhost/<slug>/` namespace. Pass 1: spaces
 /// with a served pages folder, assigned first exactly
 /// as #784/#787 did, so an existing pages slug never
-/// changes when a no-pages space appears. Per-space
-/// config applies (refs #787): `web.pages: false`
-/// means no static serving, `web.pages_dir` renames
-/// the folder. Pass 2: every other local space takes
-/// the remaining slugs for the #789 agent front door
-/// only (`root: None`, generated page + ask, never
-/// static files — a pages-off space serves no static
-/// content). Remote spaces are absent, never faked.
+/// changes when another space appears. Pass 2:
+/// root-README-only spaces (refs #790). Pass 3: every
+/// other local space takes the remaining slugs for
+/// the #789 agent front door only (never static
+/// files). Per-space config applies (refs #787):
+/// `web.pages: false` means no static/markdown/README
+/// serving or listing, `web.pages_dir` renames the
+/// folder. Remote spaces are absent, never faked.
 fn space_entries(
     snapshot: &Value,
     configs: &HashMap<String, crate::space_config::SpaceConfig>,
@@ -2741,18 +3020,16 @@ fn space_entries(
             sp.get("machine").and_then(Value::as_str) == Some("local")
         })
         .collect();
-    // Pass 1: served-pages spaces (#784 slug order).
-    // Pass 2: the rest (#789 front door only).
-    for want_pages in [true, false] {
+    for pass in 0..3 {
         for space in &local {
             let dir = space
                 .get("dir")
                 .and_then(Value::as_str)
                 .unwrap_or("");
             let cfg = configs.get(dir);
-            let root = if dir.is_empty()
-                || cfg.and_then(|c| c.web_pages) == Some(false)
-            {
+            let pages_off =
+                cfg.and_then(|c| c.web_pages) == Some(false);
+            let root = if dir.is_empty() || pages_off {
                 None
             } else {
                 let rel = cfg
@@ -2760,7 +3037,17 @@ fn space_entries(
                     .unwrap_or("pages");
                 pages_root(dir, rel)
             };
-            if root.is_some() != want_pages {
+            let readme = if dir.is_empty() || pages_off {
+                None
+            } else {
+                root_readme(dir)
+            };
+            let want = match pass {
+                0 => root.is_some(),
+                1 => root.is_none() && readme.is_some(),
+                _ => root.is_none() && readme.is_none(),
+            };
+            if !want {
                 continue;
             }
             let label = space
@@ -2781,24 +3068,34 @@ fn space_entries(
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_string();
-            out.push(SpaceEntry { slug, label, root, space_id });
+            let space_dir = Path::new(dir)
+                .canonicalize()
+                .unwrap_or_else(|_| PathBuf::from(dir));
+            out.push(SpaceEntry {
+                slug,
+                label,
+                root,
+                space_id,
+                space_dir,
+                root_readme: readme,
+                pages_off,
+            });
         }
     }
     out
 }
 
-/// Local spaces with a served pages folder, snapshot
-/// order (stable rows), collision-safe slugs
-/// (refs #784, per-space config refs #787). Only
-/// spaces with served pages are returned; a space
-/// without one is absent, never auto-created.
+/// Local spaces with a served pages folder and/or a
+/// root README, snapshot order (stable rows),
+/// collision-safe slugs (refs #784/#790, per-space
+/// config refs #787).
 fn space_pages(
     snapshot: &Value,
     configs: &HashMap<String, crate::space_config::SpaceConfig>,
 ) -> Vec<SpaceEntry> {
     space_entries(snapshot, configs)
         .into_iter()
-        .filter(|e| e.root.is_some())
+        .filter(|e| e.root.is_some() || e.root_readme.is_some())
         .collect()
 }
 
@@ -2814,12 +3111,28 @@ fn percent_encode_segment(segment: &str) -> String {
     out
 }
 
-/// HTML pages under a pages root for the dashboard
-/// grouping: recursive, depth/entry/listing capped,
-/// symlinks skipped (escape is refused at serve time
-/// too), sorted by relative path for stable rows.
+/// Pages under a space for the dashboard grouping
+/// (refs #784/#790): `pages/` HTML + markdown,
+/// recursive, depth/entry/listing capped, symlinks
+/// skipped (escape is refused at serve time too),
+/// sorted by relative path for stable rows. A root
+/// README entry appears only when it is the index
+/// entry; referenced files are never listed, so the
+/// dashboard cannot leak unreferenced paths.
 /// Returns (pages, truncated).
-fn list_space_pages(slug: &str, root: &Path) -> (Vec<Value>, bool) {
+fn list_space_pages(space: &SpaceEntry) -> (Vec<Value>, bool) {
+    let slug = &space.slug;
+    let Some(root) = &space.root else {
+        // README-only space: the one row is the README.
+        let name = space.root_readme.clone().unwrap_or_default();
+        return (
+            vec![json!({
+                "name": name,
+                "href": format!("/localhost/{slug}/{name}"),
+            })],
+            false,
+        );
+    };
     const MAX_DEPTH: usize = 4;
     const MAX_SCAN: usize = 1000;
     const MAX_LIST: usize = 50;
@@ -2856,7 +3169,10 @@ fn list_space_pages(slug: &str, root: &Path) -> (Vec<Value>, bool) {
                 }
             } else if file_type.is_file() {
                 let lower = name.to_ascii_lowercase();
-                if lower.ends_with(".html") || lower.ends_with(".htm") {
+                if lower.ends_with(".html")
+                    || lower.ends_with(".htm")
+                    || lower.ends_with(".md")
+                {
                     found.push(rel);
                 }
             }
@@ -2869,6 +3185,11 @@ fn list_space_pages(slug: &str, root: &Path) -> (Vec<Value>, bool) {
     if found.len() > MAX_LIST {
         truncated = true;
         found.truncate(MAX_LIST);
+    }
+    if space.root_readme_active() {
+        if let Some(name) = &space.root_readme {
+            found.insert(0, name.clone());
+        }
     }
     let pages = found
         .iter()
@@ -2963,10 +3284,7 @@ fn static_pages_cached(inner: &mut Inner) -> Vec<Value> {
     let values: Vec<Value> = space_pages(&inner.snapshot, &configs)
         .iter()
         .map(|sp| {
-            let (pages, truncated) = list_space_pages(
-                &sp.slug,
-                sp.root.as_ref().expect("space_pages root"),
-            );
+            let (pages, truncated) = list_space_pages(sp);
             json!({
                 "slug": sp.slug,
                 "space_id": sp.space_id,
@@ -3239,6 +3557,19 @@ fn enrich_locked(inner: &mut Inner) -> Value {
         out = json!({"type": "snapshot", "live": false});
     }
     out["web"] = web_value_locked(inner, false);
+    // Desktop card (live): phase from daemon truth —
+    // stopped by human, else hc live = COMMAND, else
+    // BLOCKED. Observe only here; no helper process.
+    out["desktop"] = json!({
+        "phase": if inner.desktop_stopped { "STOPPED" }
+            else if out.get("live").and_then(Value::as_bool).unwrap_or(false) { "COMMAND" }
+            else { "BLOCKED" },
+        "stopped": inner.desktop_stopped,
+        "observe": {
+            "live": out.get("live").cloned().unwrap_or(json!(false)),
+            "panes": out.get("panes").and_then(Value::as_array).map(|a| a.len()).unwrap_or(0),
+        },
+    });
     let now = now_unix_secs();
     let mut cards: Vec<&Card> = inner.cards.iter().collect();
     cards.sort_by_key(|c| c.seq);
@@ -3329,6 +3660,7 @@ fn enrich_locked(inner: &mut Inner) -> Value {
         }
     }
     out["space_configs"] = Value::Array(space_configs);
+    out["global_config"] = global_config_locked(inner);
     let static_pages = static_pages_cached(inner);
     let configs = space_configs_map_locked(inner);
     let entries = space_entries(&inner.snapshot, &configs);
@@ -3449,6 +3781,7 @@ pub fn serve(brain: Arc<Brain>) {
 struct Request {
     method: String,
     path: String,
+    query: String,
     headers: HashMap<String, String>,
     body: Vec<u8>,
 }
@@ -3479,11 +3812,10 @@ fn read_request(stream: &mut TcpStream) -> Option<Request> {
     let mut parts = first.split_whitespace();
     let method = parts.next()?.to_string();
     let raw_path = parts.next()?.to_string();
-    let path = raw_path
-        .split('?')
-        .next()
-        .unwrap_or("/")
-        .to_string();
+    let (path, query) = match raw_path.split_once('?') {
+        Some((p, q)) => (p.to_string(), q.to_string()),
+        None => (raw_path.clone(), String::new()),
+    };
     let mut headers = HashMap::new();
     for line in lines {
         if let Some((k, v)) = line.split_once(':') {
@@ -3509,7 +3841,7 @@ fn read_request(stream: &mut TcpStream) -> Option<Request> {
         }
     }
     body.truncate(content_length);
-    Some(Request { method, path, headers, body })
+    Some(Request { method, path, query, headers, body })
 }
 
 /// DNS-rebinding defence: Host must name this loopback
@@ -3580,6 +3912,19 @@ fn respond_json(stream: &mut TcpStream, status: &str, value: &Value) {
 }
 
 const DASHBOARD_CSP: &str = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; frame-src 'self'; base-uri 'none'; form-action 'self'";
+
+/// Strict CSP for safe-trust markdown (root README,
+/// refs #790): no scripts, no external fetch.
+const MD_SAFE_CSP: &str = "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'";
+/// Reports keep their sandbox (refs #782/#790);
+/// allow-popups lets an external link open its new
+/// tab out of the sandboxed document on click.
+const MD_REPORT_CSP: &str = "sandbox allow-popups allow-popups-to-escape-sandbox; default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'";
+
+/// `?raw=1` asks for the exact file (refs #790).
+fn query_raw(query: &str) -> bool {
+    query.split('&').any(|pair| pair == "raw=1" || pair == "raw")
+}
 
 fn handle_connection(brain: &Brain, mut stream: TcpStream, port: u16) {
     let Some(req) = read_request(&mut stream) else {
@@ -3693,6 +4038,12 @@ fn handle_connection(brain: &Brain, mut stream: TcpStream, port: u16) {
                     Some(pane) => brain.request_focus(pane, &actor),
                     None => Err("focus: pane required".into()),
                 },
+                Some("desktop-stop") => {
+                    let mut inner = brain.inner.lock().unwrap();
+                    inner.desktop_stopped = true;
+                    inner.serial += 1;
+                    Ok(json!({"ok": true, "desktop": {"phase": "STOPPED", "stopped": true}}))
+                }
                 Some("ack") => match body.get("pane").and_then(Value::as_str) {
                     Some(pane) => brain.ack_pane(pane, &actor),
                     None => Err("ack: pane required".into()),
@@ -3746,6 +4097,36 @@ fn handle_connection(brain: &Brain, mut stream: TcpStream, port: u16) {
                 }
                 _ => Err(
                     "space config: space + key required (value null = Reset)"
+                        .into(),
+                ),
+            };
+            match result {
+                Ok(value) => respond_json(&mut stream, "200 OK", &value),
+                Err(e) => respond_json(
+                    &mut stream,
+                    "400 Bad Request",
+                    &json!({"error": e}),
+                ),
+            }
+        }
+        ("POST", "/api/global-config") => {
+            if !authed(brain, &req, port) {
+                respond_json(
+                    &mut stream,
+                    "401 Unauthorized",
+                    &json!({"error": "web: token required"}),
+                );
+                return;
+            }
+            let body: Value =
+                serde_json::from_slice(&req.body).unwrap_or(Value::Null);
+            let result = match body.get("key").and_then(Value::as_str) {
+                Some(key) => {
+                    let value = body.get("value").filter(|v| !v.is_null());
+                    brain.global_config_write(key, value)
+                }
+                None => Err(
+                    "global config: key required (value null = Reset)"
                         .into(),
                 ),
             };
@@ -3856,7 +4237,7 @@ fn handle_connection(brain: &Brain, mut stream: TcpStream, port: u16) {
                     markdown_html(&title, &source, &markdown).as_bytes(),
                     &[
                         ("Content-Security-Policy",
-                         "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:".into()),
+                         MD_REPORT_CSP.into()),
                         ("Cache-Control", "no-store".into()),
                     ],
                 ),
@@ -3896,7 +4277,7 @@ fn handle_connection(brain: &Brain, mut stream: TcpStream, port: u16) {
                     &json!({"error": "web: token required"}));
                 return;
             }
-            serve_static(brain, &mut stream, path);
+            serve_static(brain, &mut stream, path, query_raw(&req.query));
         }
         ("GET", path)
             if path == "/localhost/agent"
@@ -3918,7 +4299,7 @@ fn handle_connection(brain: &Brain, mut stream: TcpStream, port: u16) {
                 respond_login(brain, &mut stream);
                 return;
             }
-            serve_space_pages(brain, &mut stream, path);
+            serve_space_pages(brain, &mut stream, path, query_raw(&req.query));
         }
         _ => {
             respond_json(
@@ -3983,120 +4364,269 @@ fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// Serve a file jailed under a canonical root (refs
-/// #782 static_dir, #784 space pages): token required
-/// by caller, `..`/backslash refused, symlink escape
-/// refused by canonical check, index.html for
-/// directories, no directory listing ever, 16MiB cap.
-/// `what` names the surface in errors ("static"/"page").
-fn serve_jailed(
-    stream: &mut TcpStream,
-    root: &Path,
-    raw_rel: &str,
-    what: &str,
-    inject_agent: bool,
-) {
-    let rel = percent_decode(raw_rel);
+/// Result of resolving a request path inside a jail.
+enum Jailed {
+    /// Canonical file + normalized relative path.
+    File(PathBuf, String),
+    /// Normalized relative path of a directory.
+    Dir(String),
+    /// `..` / backslash / symlink escape: 403.
+    Escape,
+    /// No such file (no listing ever): 404.
+    Missing,
+}
+
+/// Resolve `raw_rel` jailed under a canonical root
+/// (refs #782 static_dir, #784 space pages, #790
+/// markdown): percent-decoded, `..`/backslash refused,
+/// symlink escape refused by canonical check.
+fn resolve_jailed(root: &Path, raw_rel: &str) -> Jailed {
+    let rel = markdown::percent_decode(raw_rel);
     let mut target = root.to_path_buf();
+    let mut segments: Vec<String> = Vec::new();
     for part in rel.split('/') {
         if part.is_empty() || part == "." {
             continue;
         }
         if part == ".." || part.contains('\\') {
-            respond_json(
-                stream,
-                "403 Forbidden",
-                &json!({"error": format!("web: {what} path escape refused")}),
-            );
-            return;
+            return Jailed::Escape;
         }
         target.push(part);
+        segments.push(part.to_string());
     }
     let Ok(root_canon) = root.canonicalize() else {
-        respond_json(
-            stream,
-            "404 Not Found",
-            &json!({"error": format!("web: {what} root does not exist")}),
-        );
-        return;
+        return Jailed::Missing;
     };
-    if target.is_dir() {
-        target = target.join("index.html");
-    }
     let Ok(canon) = target.canonicalize() else {
-        respond_json(
-            stream,
-            "404 Not Found",
-            &json!({"error": format!("web: no such {what} file (no directory listing)")}),
-        );
-        return;
+        return Jailed::Missing;
     };
-    if !canon.starts_with(&root_canon) || !canon.is_file() {
+    if !canon.starts_with(&root_canon) {
+        return Jailed::Escape;
+    }
+    // Normalized relative path from the canonical
+    // target, so symlinks inside the jail report the
+    // real file they serve.
+    let rel_norm = canon
+        .strip_prefix(&root_canon)
+        .map(|p| {
+            p.components()
+                .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+                .join("/")
+        })
+        .unwrap_or_else(|_| segments.join("/"));
+    if canon.is_dir() {
+        Jailed::Dir(rel_norm)
+    } else if canon.is_file() {
+        Jailed::File(canon, rel_norm)
+    } else {
+        Jailed::Missing
+    }
+}
+
+fn jailed_error(stream: &mut TcpStream, what: &str, escape: bool) {
+    if escape {
         respond_json(
             stream,
             "403 Forbidden",
             &json!({"error": format!("web: {what} path escape refused")}),
         );
-        return;
+    } else {
+        respond_json(
+            stream,
+            "404 Not Found",
+            &json!({"error": format!(
+                "web: no such {what} file (no directory listing)"
+            )}),
+        );
     }
-    match std::fs::read(&canon) {
-        Ok(bytes) if bytes.len() <= 16 * 1024 * 1024 => {
-            let content_type = match canon
-                .extension()
-                .and_then(|e| e.to_str())
-                .unwrap_or("")
-                .to_ascii_lowercase()
-                .as_str()
+}
+
+/// How a markdown file in a jail renders (refs #790).
+struct MdServe {
+    trust: MdTrust,
+    /// URL prefix local links rewrite under.
+    url_prefix: String,
+    /// Breadcrumb label (space label / "static").
+    label: String,
+    /// Safe-trust non-markdown assets (root README
+    /// referenced HTML/SVG) serve sandboxed.
+    sandbox_assets: bool,
+    /// Inject the #789 space-agent widget into HTML
+    /// (space pages only; never safe-trust markdown,
+    /// whose CSP would block the script anyway).
+    inject_agent: bool,
+}
+
+/// Serve one jailed file: 16MiB cap, `no-store` so a
+/// reload shows edits (read-only v1, refs #790).
+/// `.md` renders as a page unless `raw` asks for the
+/// exact file as text.
+fn serve_file(
+    stream: &mut TcpStream,
+    canon: &Path,
+    rel_norm: &str,
+    what: &str,
+    raw: bool,
+    md: Option<&MdServe>,
+) {
+    let bytes = match std::fs::read(canon) {
+        Ok(bytes) if bytes.len() <= 16 * 1024 * 1024 => bytes,
+        Ok(_) => {
+            respond_json(
+                stream,
+                "413 Payload Too Large",
+                &json!({"error": format!("web: {what} file over 16MiB cap")}),
+            );
+            return;
+        }
+        Err(e) => {
+            respond_json(
+                stream,
+                "404 Not Found",
+                &json!({"error": format!("web: {what} read failed: {e}")}),
+            );
+            return;
+        }
+    };
+    let ext = canon
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if ext == "md" && !raw {
+        if let Some(md) = md {
+            let source = String::from_utf8_lossy(&bytes);
+            let base_dir: Vec<String> = rel_norm
+                .rsplit_once('/')
+                .map(|(dir, _)| {
+                    dir.split('/').map(str::to_string).collect()
+                })
+                .unwrap_or_default();
+            let rendered = render_markdown(
+                &source,
+                &MdOptions {
+                    trust: md.trust,
+                    url_prefix: Some(md.url_prefix.clone()),
+                    base_dir,
+                },
+            );
+            let filename = rel_norm.rsplit('/').next().unwrap_or(rel_norm);
+            let title = rendered
+                .title
+                .clone()
+                .unwrap_or_else(|| filename.to_string());
+            let breadcrumb = format!(
+                "{} / {}",
+                escape_html(&md.label),
+                escape_html(rel_norm)
+            );
+            let html = md_page_html(
+                &title,
+                Some(&breadcrumb),
+                true,
+                &rendered,
+            );
+            let html = if md.inject_agent
+                && md.trust == MdTrust::FullHtml
             {
-                "html" | "htm" => "text/html; charset=utf-8",
-                "css" => "text/css",
-                "js" => "text/javascript",
-                "json" => "application/json",
-                "md" | "txt" => "text/plain; charset=utf-8",
-                "svg" => "image/svg+xml",
-                "png" => "image/png",
-                "jpg" | "jpeg" => "image/jpeg",
-                "gif" => "image/gif",
-                "webp" => "image/webp",
-                "wasm" => "application/wasm",
-                _ => "application/octet-stream",
-            };
-            // Space pages get the agent widget injected
-            // (refs #789 front door); static_dir and
-            // sandboxed published HTML never do.
-            let injected;
-            let body: &[u8] = if inject_agent
-                && content_type.starts_with("text/html")
-            {
-                match inject_agent_script(&bytes) {
-                    Some(html) => {
-                        injected = html.into_bytes();
-                        &injected
-                    }
-                    None => &bytes,
-                }
+                inject_agent_script(html.as_bytes()).unwrap_or(html)
             } else {
-                &bytes
+                html
             };
+            let mut headers: Vec<(&str, String)> =
+                vec![("Cache-Control", "no-store".into())];
+            if md.trust == MdTrust::SafeHtml {
+                headers.push((
+                    "Content-Security-Policy",
+                    MD_SAFE_CSP.into(),
+                ));
+            }
+            // FullHtml pages/*.md: no CSP, same trust
+            // and shape as pages/*.html (explicit
+            // publish, noted in the user guide).
             respond(
                 stream,
                 "200 OK",
-                content_type,
-                body,
-                &[("Cache-Control", "no-store".into())],
+                "text/html; charset=utf-8",
+                html.as_bytes(),
+                &headers,
             );
+            return;
         }
-        Ok(_) => respond_json(
-            stream,
-            "413 Payload Too Large",
-            &json!({"error": format!("web: {what} file over 16MiB cap")}),
-        ),
-        Err(e) => respond_json(
-            stream,
-            "404 Not Found",
-            &json!({"error": format!("web: {what} read failed: {e}")}),
-        ),
     }
+    let content_type = if raw && matches!(ext.as_str(), "md" | "html" | "htm") {
+        "text/plain; charset=utf-8"
+    } else {
+        match ext.as_str() {
+            "html" | "htm" => "text/html; charset=utf-8",
+            "css" => "text/css",
+            "js" => "text/javascript",
+            "json" => "application/json",
+            "md" | "txt" => "text/plain; charset=utf-8",
+            "svg" => "image/svg+xml",
+            "png" => "image/png",
+            "jpg" | "jpeg" => "image/jpeg",
+            "gif" => "image/gif",
+            "webp" => "image/webp",
+            "wasm" => "application/wasm",
+            _ => "application/octet-stream",
+        }
+    };
+    let mut headers: Vec<(&str, String)> =
+        vec![("Cache-Control", "no-store".into())];
+    if md.is_some_and(|m| m.sandbox_assets)
+        && matches!(ext.as_str(), "html" | "htm" | "svg")
+        && !raw
+    {
+        // A referenced HTML/SVG document must not run
+        // script on the dashboard origin.
+        headers.push(("Content-Security-Policy", "sandbox".into()));
+    }
+    // Space pages get the agent widget injected
+    // (refs #789); static_dir, raw files and
+    // sandboxed referenced HTML never do.
+    let injected;
+    let body: &[u8] = if md.is_some_and(|m| m.inject_agent)
+        && !raw
+        && content_type.starts_with("text/html")
+    {
+        match inject_agent_script(&bytes) {
+            Some(html) => {
+                injected = html.into_bytes();
+                &injected
+            }
+            None => &bytes,
+        }
+    } else {
+        &bytes
+    };
+    respond(stream, "200 OK", content_type, body, &headers);
+}
+
+/// Directory index inside a jail (refs #784/#790):
+/// `index.html` first, then `README.md`/`readme.md`
+/// rendered. Returns true when something served.
+fn serve_dir_index(
+    stream: &mut TcpStream,
+    root: &Path,
+    dir_rel: &str,
+    what: &str,
+    raw: bool,
+    md: &MdServe,
+) -> bool {
+    for name in ["index.html", "README.md", "readme.md"] {
+        let rel = if dir_rel.is_empty() {
+            name.to_string()
+        } else {
+            format!("{dir_rel}/{name}")
+        };
+        if let Jailed::File(canon, rel_norm) = resolve_jailed(root, &rel) {
+            serve_file(stream, &canon, &rel_norm, what, raw, Some(md));
+            return true;
+        }
+    }
+    false
 }
 
 /// Inject the space-agent widget script into a space
@@ -4142,8 +4672,14 @@ this page (the agent widget is injected there too).</p>
 }
 
 /// Serve a configured static_dir under /static/ (refs
-/// #782), unchanged by space pages (#784).
-fn serve_static(brain: &Brain, stream: &mut TcpStream, raw_path: &str) {
+/// #782), markdown rendered like space pages (#790):
+/// the folder is explicit publish, full raw HTML.
+fn serve_static(
+    brain: &Brain,
+    stream: &mut TcpStream,
+    raw_path: &str,
+    raw: bool,
+) {
     let Some(root) = brain.static_dir() else {
         respond_json(
             stream,
@@ -4164,20 +4700,134 @@ fn serve_static(brain: &Brain, stream: &mut TcpStream, raw_path: &str) {
         .strip_prefix("/static")
         .unwrap_or("")
         .trim_start_matches('/');
-    serve_jailed(stream, &root, rel, "static", false);
+    let md = MdServe {
+        trust: MdTrust::FullHtml,
+        url_prefix: "/static/".into(),
+        label: "static".into(),
+        sandbox_assets: false,
+        inject_agent: false,
+    };
+    match resolve_jailed(&root, rel) {
+        Jailed::File(canon, rel_norm) => {
+            serve_file(stream, &canon, &rel_norm, "static", raw, Some(&md))
+        }
+        Jailed::Dir(rel_norm) => {
+            if !serve_dir_index(stream, &root, &rel_norm, "static", raw, &md)
+            {
+                jailed_error(stream, "static", false);
+            }
+        }
+        Jailed::Escape => jailed_error(stream, "static", true),
+        Jailed::Missing => jailed_error(stream, "static", false),
+    }
+}
+
+/// Files a root README (transitively, through linked
+/// markdown) references, as space-relative paths
+/// (refs #790). Only these serve in referenced-only
+/// mode: unreferenced paths, dotfiles and `.git`
+/// never do. Extracted from rendered bodies, so only
+/// links/images a reader can actually click count.
+fn referenced_files(space: &SpaceEntry) -> std::collections::HashSet<String> {
+    let mut allowed: std::collections::HashSet<String> =
+        std::collections::HashSet::new();
+    let Some(readme) = &space.root_readme else {
+        return allowed;
+    };
+    let prefix = format!("/localhost/{}/", space.slug);
+    allowed.insert(readme.clone());
+    let mut queue: Vec<String> = vec![readme.clone()];
+    let mut parsed = 0usize;
+    while let Some(rel) = queue.pop() {
+        parsed += 1;
+        if parsed > 64 {
+            break; // named cap: deeper chains stop here
+        }
+        let Jailed::File(canon, rel_norm) =
+            resolve_jailed(&space.space_dir, &rel)
+        else {
+            continue;
+        };
+        if !rel_norm.to_ascii_lowercase().ends_with(".md") {
+            continue;
+        }
+        let Ok(bytes) = std::fs::read(&canon) else {
+            continue;
+        };
+        if bytes.len() > 16 * 1024 * 1024 {
+            continue;
+        }
+        let base_dir: Vec<String> = rel_norm
+            .rsplit_once('/')
+            .map(|(dir, _)| dir.split('/').map(str::to_string).collect())
+            .unwrap_or_default();
+        let rendered = render_markdown(
+            &String::from_utf8_lossy(&bytes),
+            &MdOptions {
+                trust: MdTrust::SafeHtml,
+                url_prefix: Some(prefix.clone()),
+                base_dir,
+            },
+        );
+        for target in extract_local_refs(&rendered.body, &prefix) {
+            // Dotfiles/.git never enter the allowed set.
+            if target.split('/').any(|seg| seg.starts_with('.')) {
+                continue;
+            }
+            let target = target.trim_end_matches('/').to_string();
+            if target.is_empty() {
+                continue;
+            }
+            // A linked directory references its index.
+            let candidates = match resolve_jailed(&space.space_dir, &target)
+            {
+                Jailed::Dir(dir_rel) => [
+                    "index.html",
+                    "README.md",
+                    "readme.md",
+                ]
+                .iter()
+                .map(|name| {
+                    if dir_rel.is_empty() {
+                        name.to_string()
+                    } else {
+                        format!("{dir_rel}/{name}")
+                    }
+                })
+                .collect::<Vec<_>>(),
+                _ => vec![target],
+            };
+            for candidate in candidates {
+                if candidate.split('/').any(|seg| seg.starts_with('.')) {
+                    continue;
+                }
+                if allowed.insert(candidate.clone())
+                    && candidate.to_ascii_lowercase().ends_with(".md")
+                {
+                    queue.push(candidate);
+                }
+            }
+        }
+    }
+    allowed
 }
 
 /// Serve a local space at `/localhost/<slug>/...`
-/// (refs #784 pages, #789 agent front door): machine
-/// segment first (other machines later), slug is not
-/// a path, unknown slug is a named 404, bare slug
-/// redirects to the trailing-slash form so relative
-/// links resolve. A space with `pages/` serves it
-/// jailed with the agent widget injected into HTML;
-/// a space without one (or without index.html) gets
-/// the generated agent front door at the root only.
-/// Fresh lookup per request (no cache).
-fn serve_space_pages(brain: &Brain, stream: &mut TcpStream, raw_path: &str) {
+/// (refs #784 pages, #789 agent front door, #790
+/// markdown): machine segment first (other machines
+/// later), slug is not a path, unknown slug is a
+/// named 404, bare slug redirects to the
+/// trailing-slash form so relative links resolve.
+/// Fresh lookup per request (no cache). Index
+/// precedence `pages/index.html` > `pages/README.md`
+/// > root `README.md` (referenced files only) >
+/// generated agent front door.
+fn serve_space_pages(
+    brain: &Brain,
+    stream: &mut TcpStream,
+    raw_path: &str,
+    raw: bool,
+) {
     let rest = raw_path
         .strip_prefix("/localhost")
         .unwrap_or("")
@@ -4186,7 +4836,7 @@ fn serve_space_pages(brain: &Brain, stream: &mut TcpStream, raw_path: &str) {
         Some((slug, rel)) => (slug, Some(rel)),
         None => (rest, None),
     };
-    let slug = percent_decode(slug_raw);
+    let slug = markdown::percent_decode(slug_raw);
     let snapshot = brain.base_snapshot();
     // Per-space config at request time (refs #787):
     // web.pages off / pages_dir rename apply live, no
@@ -4222,7 +4872,7 @@ fn serve_space_pages(brain: &Brain, stream: &mut TcpStream, raw_path: &str) {
     }
     let Some(space) = space_entries(&snapshot, &configs)
         .into_iter()
-        .find(|e| e.slug == slug)
+        .find(|sp| sp.slug == slug)
     else {
         respond_json(
             stream,
@@ -4233,40 +4883,155 @@ fn serve_space_pages(brain: &Brain, stream: &mut TcpStream, raw_path: &str) {
         );
         return;
     };
-    match rel {
-        None => respond(
+    let Some(rel) = rel else {
+        respond(
             stream,
             "301 Moved Permanently",
             "text/plain; charset=utf-8",
             b"",
             &[("Location", format!("/localhost/{}/", space.slug))],
-        ),
-        Some(rel) => {
-            let at_root = rel.is_empty() || rel == "index.html";
-            match &space.root {
-                Some(root) => {
-                    if at_root && !root.join("index.html").is_file() {
-                        respond_front_door(brain, stream, &space);
+        );
+        return;
+    };
+    let prefix = format!("/localhost/{}/", space.slug);
+    let pages_md = MdServe {
+        trust: MdTrust::FullHtml,
+        url_prefix: prefix.clone(),
+        label: space.label.clone(),
+        sandbox_assets: false,
+        inject_agent: true,
+    };
+    let readme_md = MdServe {
+        trust: MdTrust::SafeHtml,
+        url_prefix: prefix,
+        label: space.label.clone(),
+        sandbox_assets: true,
+        inject_agent: false,
+    };
+    // 1. The pages/ jail, when the space has one.
+    if let Some(root) = &space.root {
+        match resolve_jailed(root, rel) {
+            Jailed::File(canon, rel_norm) => {
+                serve_file(
+                    stream,
+                    &canon,
+                    &rel_norm,
+                    "page",
+                    raw,
+                    Some(&pages_md),
+                );
+                return;
+            }
+            Jailed::Dir(rel_norm) => {
+                if serve_dir_index(
+                    stream, root, &rel_norm, "page", raw, &pages_md,
+                ) {
+                    return;
+                }
+                // No pages index: fall through to the
+                // root README entry at the space root.
+                if !rel_norm.is_empty() {
+                    jailed_error(stream, "page", false);
+                    return;
+                }
+            }
+            Jailed::Escape => {
+                jailed_error(stream, "page", true);
+                return;
+            }
+            Jailed::Missing => {}
+        }
+    }
+    // 2. Root README entry: referenced files only.
+    if space.root_readme_active() {
+        let allowed = referenced_files(&space);
+        match resolve_jailed(&space.space_dir, rel) {
+            Jailed::File(canon, rel_norm) => {
+                let dotfile =
+                    rel_norm.split('/').any(|seg| seg.starts_with('.'));
+                if !dotfile && allowed.contains(&rel_norm) {
+                    serve_file(
+                        stream,
+                        &canon,
+                        &rel_norm,
+                        "page",
+                        raw,
+                        Some(&readme_md),
+                    );
+                    return;
+                }
+            }
+            Jailed::Dir(rel_norm) => {
+                // Space root or a referenced directory
+                // index; anything else is not listed.
+                for name in ["index.html", "README.md", "readme.md"] {
+                    let candidate = if rel_norm.is_empty() {
+                        name.to_string()
                     } else {
-                        serve_jailed(stream, root, rel, "page", true);
+                        format!("{rel_norm}/{name}")
+                    };
+                    if allowed.contains(&candidate) {
+                        if let Jailed::File(canon, file_rel) =
+                            resolve_jailed(&space.space_dir, &candidate)
+                        {
+                            serve_file(
+                                stream,
+                                &canon,
+                                &file_rel,
+                                "page",
+                                raw,
+                                Some(&readme_md),
+                            );
+                            return;
+                        }
                     }
                 }
-                None => {
-                    if at_root {
-                        respond_front_door(brain, stream, &space);
-                    } else {
-                        respond_json(
-                            stream,
-                            "404 Not Found",
-                            &json!({"error": format!(
-                                "web: space {slug:?} has no pages/ folder (agent front door at /localhost/{slug}/ only)"
-                            )}),
-                        );
+                // The root README itself is the index
+                // even when named readme.md.
+                if rel_norm.is_empty() {
+                    if let Some(readme) = &space.root_readme {
+                        if let Jailed::File(canon, file_rel) =
+                            resolve_jailed(&space.space_dir, readme)
+                        {
+                            serve_file(
+                                stream,
+                                &canon,
+                                &file_rel,
+                                "page",
+                                raw,
+                                Some(&readme_md),
+                            );
+                            return;
+                        }
                     }
                 }
             }
+            Jailed::Escape => {
+                jailed_error(stream, "page", true);
+                return;
+            }
+            Jailed::Missing => {}
         }
     }
+    // #789 front door: a space with no pages index
+    // and no root README entry still lands on its
+    // agent at the root, never a bare 404. Non-root
+    // paths stay honest 404s.
+    if rel.is_empty() || rel == "index.html" {
+        respond_front_door(brain, stream, &space);
+        return;
+    }
+    if space.root.is_none() && !space.root_readme_active() {
+        respond_json(
+            stream,
+            "404 Not Found",
+            &json!({"error": format!(
+                "web: space {slug:?} has no pages/ folder (agent front door at /localhost/{slug}/ only)"
+            )}),
+        );
+        return;
+    }
+    jailed_error(stream, "page", false);
 }
 
 fn respond_front_door(brain: &Brain, stream: &mut TcpStream, space: &SpaceEntry) {
@@ -4341,85 +5106,92 @@ fn serve_agent_detail(brain: &Brain, stream: &mut TcpStream, raw_path: &str) {
     );
 }
 
-/// Minimal safe markdown -> HTML for reports: everything
-/// escaped first, then headings/lists/code/paragraphs.
-/// No scripts, no external fetch (CSP also enforces).
-fn markdown_html(title: &str, source: &str, markdown: &str) -> String {
-    let mut body = String::new();
-    let mut in_code = false;
-    let mut in_list = false;
-    for line in markdown.lines() {
-        if line.trim_start().starts_with("```") {
-            if in_list {
-                body.push_str("</ul>");
-                in_list = false;
+/// Page chrome for a rendered markdown document
+/// (refs #790): breadcrumb + Raw + Dashboard nav,
+/// TOC only when the document has >= 4 headings,
+/// readable column, dashboard-dark styling.
+fn md_page_html(
+    title: &str,
+    breadcrumb: Option<&str>,
+    raw_link: bool,
+    rendered: &MdRendered,
+) -> String {
+    let nav = match breadcrumb {
+        Some(crumb) => format!(
+            "<nav class=\"md-nav\">{crumb}<span class=\"md-nav-links\">\
+             {}<a href=\"/\">Dashboard</a></span></nav>",
+            if raw_link {
+                "<a href=\"?raw=1\">Raw</a> · "
+            } else {
+                ""
             }
-            body.push_str(if in_code { "</code></pre>" } else { "<pre><code>" });
-            in_code = !in_code;
-            continue;
-        }
-        if in_code {
-            body.push_str(&escape_html(line));
-            body.push('\n');
-            continue;
-        }
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            if in_list {
-                body.push_str("</ul>");
-                in_list = false;
-            }
-            continue;
-        }
-        if let Some(rest) = trimmed.strip_prefix("- ").or_else(|| trimmed.strip_prefix("* ")) {
-            if !in_list {
-                body.push_str("<ul>");
-                in_list = true;
-            }
-            body.push_str(&format!("<li>{}</li>", escape_html(rest)));
-            continue;
-        }
-        if in_list {
-            body.push_str("</ul>");
-            in_list = false;
-        }
-        let hashes = trimmed.chars().take_while(|c| *c == '#').count();
-        if (1..=6).contains(&hashes)
-            && trimmed[hashes..].starts_with(' ')
-        {
-            body.push_str(&format!(
-                "<h{hashes}>{}</h{hashes}>",
-                escape_html(trimmed[hashes..].trim())
+        ),
+        None => String::new(),
+    };
+    let toc = if rendered.headings.len() >= 4 {
+        let mut items = String::new();
+        for (level, text, id) in &rendered.headings {
+            items.push_str(&format!(
+                "<li class=\"md-toc-{level}\"><a href=\"#{}\">{}</a></li>",
+                escape_html(id),
+                escape_html(text)
             ));
-        } else {
-            body.push_str(&format!("<p>{}</p>", escape_html(trimmed)));
         }
-    }
-    if in_code {
-        body.push_str("</code></pre>");
-    }
-    if in_list {
-        body.push_str("</ul>");
-    }
+        format!("<nav class=\"md-toc\"><ul>{items}</ul></nav>")
+    } else {
+        String::new()
+    };
     format!(
         "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
          <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\
-         <title>{}</title><style>body{{font-family:ui-monospace,monospace;\
-         background:#101216;color:#d8dee9;margin:2rem;line-height:1.5}}\
-         pre{{background:#161a21;padding:1rem;overflow:auto;border-radius:.4rem}}\
-         .dim{{color:#8fa3bf}}</style></head><body>\
-         <p class=\"dim\">report · {} · sandboxed, no scripts</p>{}</body></html>",
+         <title>{}</title><style>{}</style></head><body>\
+         <main class=\"md\">{nav}{toc}{}</main></body></html>",
         escape_html(title),
-        escape_html(source),
-        body
+        MD_CSS,
+        rendered.body
     )
 }
 
-fn escape_html(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
+const MD_CSS: &str = "body{font-family:ui-sans-serif,system-ui,sans-serif;background:#101216;color:#d8dee9;margin:0;line-height:1.6}\
+.md{max-width:56rem;margin:0 auto;padding:1.5rem 1rem 3rem}\
+.md a{color:#7aa2f7}.md img{max-width:100%}\
+.md-nav{display:flex;justify-content:space-between;gap:1rem;flex-wrap:wrap;color:#8fa3bf;font-size:.9rem;border-bottom:1px solid #262b36;padding-bottom:.6rem;margin-bottom:1rem}\
+.md-toc{border:1px solid #262b36;border-radius:.4rem;padding:.6rem 1rem;margin-bottom:1rem;background:#161a21}\
+.md-toc ul{list-style:none;margin:0;padding:0}.md-toc-2{margin-left:1rem}.md-toc-3{margin-left:2rem}.md-toc-4,.md-toc-5,.md-toc-6{margin-left:3rem}\
+.md-anchor{opacity:0;text-decoration:none;font-size:.8em}h1:hover .md-anchor,h2:hover .md-anchor,h3:hover .md-anchor,h4:hover .md-anchor{opacity:.7}\
+.md table{border-collapse:collapse;margin:1rem 0;display:block;overflow-x:auto}\
+.md th,.md td{border:1px solid #39415a;padding:.35rem .7rem}\
+.md th{background:#161a21}\
+.md-code{background:#161a21;border-radius:.4rem;margin:1rem 0}\
+.md-code-lang{color:#8fa3bf;font-size:.8rem;padding:.3rem .8rem 0;font-family:ui-monospace,monospace}\
+.md pre{overflow:auto;padding:.8rem 1rem;margin:0}\
+.md code{font-family:ui-monospace,SFMono-Regular,monospace;font-size:.92em;background:#1c212c;padding:.1em .3em;border-radius:.3em}\
+.md pre code{background:none;padding:0}\
+.md blockquote{border-left:3px solid #39415a;margin:1rem 0;padding:.2rem 1rem;color:#aebacd}\
+.md hr{border:none;border-top:1px solid #39415a;margin:1.5rem 0}\
+.md li.md-task{list-style:none;margin-left:-1.2rem}\
+.md-ext-img{border:1px dashed #39415a;border-radius:.3em;padding:.05em .4em}\
+.md details{border:1px solid #262b36;border-radius:.4rem;padding:.6rem 1rem;margin:1rem 0}\
+.md summary{cursor:pointer}";
+
+/// Published report page (refs #782/#790): same
+/// renderer, safe trust, sandboxed by CSP. Relative
+/// links have no jail, so they stay plain text;
+/// external links and anchors work.
+fn markdown_html(title: &str, source: &str, markdown: &str) -> String {
+    let rendered = render_markdown(
+        markdown,
+        &MdOptions {
+            trust: MdTrust::SafeHtml,
+            url_prefix: None,
+            base_dir: Vec::new(),
+        },
+    );
+    let breadcrumb = format!(
+        "report · {} · sandboxed, no scripts",
+        escape_html(source)
+    );
+    md_page_html(title, Some(&breadcrumb), false, &rendered)
 }
 
 fn login_html(session: &str) -> String {
@@ -4466,7 +5238,7 @@ h1{{font-size:1rem;margin:0 0 .25rem}} h2{{font-size:.85rem;text-transform:upper
 .error .dot{{background:#e05d5d}} .done .dot{{background:#4c8dff}}
 .dim{{color:#8fa3bf}} .grow{{flex:1}} a{{color:#7aa2f7}} a:focus-visible,button:focus-visible{{outline:2px solid #7aa2f7;outline-offset:1px}}
 button{{background:#232936;color:#d8dee9;border:1px solid #39415a;border-radius:.35rem;padding:.2rem .6rem;cursor:pointer;font:inherit}}
-button:disabled{{opacity:.45;cursor:default}} .body{{white-space:pre-wrap;flex-basis:100%}}
+button:disabled{{opacity:.45;cursor:default}} .body{{flex-basis:100%}} .body code{{background:#161a21;padding:.05rem .3rem;border-radius:.25rem}}
 #stale{{color:#e8b13c}}
 </style></head><body>
 <p><a href="/">&larr; dashboard</a></p>
@@ -4501,13 +5273,76 @@ function actionButton(label, body) {{
   b.onclick = () => postAction(body, b);
   return b;
 }}
+// Card body inline markdown (refs #790): bold,
+// italic, code, links, line breaks only — no
+// headings/tables/images/raw HTML. DOM nodes only,
+// card text is never parsed as HTML.
+function appendInline(parent, text) {{
+  const lines = String(text).split('\n');
+  lines.forEach((line, idx) => {{
+    if (idx > 0) parent.appendChild(document.createElement('br'));
+    parseInlineInto(parent, line);
+  }});
+}}
+function parseInlineInto(parent, s) {{
+  let i = 0, buf = '';
+  const flush = () => {{ if (buf) {{ parent.appendChild(
+    document.createTextNode(buf)); buf = ''; }} }};
+  while (i < s.length) {{
+    const rest = s.slice(i);
+    let m;
+    if (rest[0] === '\\' && rest[1] && /[\\`*_[\]()#+\-.!<>]/.test(rest[1])) {{
+      buf += rest[1]; i += 2; continue;
+    }}
+    if ((m = rest.match(/^`([^`]+)`/))) {{
+      flush();
+      const code = el('code', null, m[1]);
+      parent.appendChild(code); i += m[0].length; continue;
+    }}
+    if ((m = rest.match(/^\[([^\]]+)\]\(([^)\s]+)\)/))) {{
+      flush();
+      const url = m[2];
+      if (/^(https?:|mailto:)/i.test(url)) {{
+        const a = el('a'); a.href = url; a.target = '_blank';
+        a.rel = 'noopener noreferrer';
+        parseInlineInto(a, m[1]); parent.appendChild(a);
+      }} else if (/^#[^\s]*$/.test(url) || /^\/(?!\/)/.test(url)) {{
+        const a = el('a'); a.href = url;
+        parseInlineInto(a, m[1]); parent.appendChild(a);
+      }} else {{
+        parseInlineInto(parent, m[1]);
+      }}
+      i += m[0].length; continue;
+    }}
+    if ((m = rest.match(/^\*\*(.+?)\*\*/)) ||
+        (m = rest.match(/^__(.+?)__/))) {{
+      flush();
+      const strong = el('strong');
+      parseInlineInto(strong, m[1]); parent.appendChild(strong);
+      i += m[0].length; continue;
+    }}
+    if ((m = rest.match(/^\*(.+?)\*/)) ||
+        (rest[0] === '_' &&
+         (i === 0 || !/[A-Za-z0-9]/.test(s[i - 1])) &&
+         (m = rest.match(/^_(.+?)_/)) &&
+         !/[A-Za-z0-9]/.test(s[i + m[0].length] || ''))) {{
+      flush();
+      const em = el('em');
+      parseInlineInto(em, m[1]); parent.appendChild(em);
+      i += m[0].length; continue;
+    }}
+    buf += rest[0]; i += 1;
+  }}
+  flush();
+}}
 function cardRow(c) {{
   const r = row(c.status);
   r.appendChild(el('span','grow', c.title));
   r.appendChild(el('span','dim', c.source + ' · ' + age(c.updated_at) +
     (c.stale ? ' · stale' : '') +
     (c.action_state && c.action_state !== 'none' ? ' · ' + c.action_state : '')));
-  if (c.body) r.appendChild(el('div','body', c.body));
+  if (c.body) {{ const bodyEl = el('div','body');
+    appendInline(bodyEl, c.body); r.appendChild(bodyEl); }}
   const answered = !!c.action;
   for (const a of c.actions || []) {{
     if (a.kind === 'choose') {{
@@ -4949,8 +5784,8 @@ h1{{font-size:1rem;margin:0 0 .25rem}} h2{{font-size:.85rem;text-transform:upper
 .dot{{width:.6rem;height:.6rem;border-radius:50%;background:#5b6577;flex:none;align-self:center}}
 .blocked .dot,.needs-you .dot{{background:#e8b13c}} .working .dot{{background:#57c785}}
 .error .dot{{background:#e05d5d}} .done .dot{{background:#4c8dff}}
-.dim{{color:#8fa3bf}} .grow{{flex:1}} a{{color:#7aa2f7}} a.row{{text-decoration:none;color:inherit;cursor:pointer}} a.row:hover{{border-color:#39415a}} a.row:focus-visible{{outline:2px solid #7aa2f7;outline-offset:1px}} a.page-link{{margin-left:1.4rem}} button{{background:#232936;color:#d8dee9;border:1px solid #39415a;border-radius:.35rem;padding:.2rem .6rem;cursor:pointer;font:inherit}}
-button:disabled{{opacity:.45;cursor:default}} .body{{white-space:pre-wrap;flex-basis:100%}}
+.dim{{color:#8fa3bf}} .grow{{flex:1}} a{{color:#7aa2f7}} a.row{{text-decoration:none;color:inherit;cursor:pointer}} a.row:hover{{border-color:#39415a}} a.row:focus-visible{{outline:2px solid #7aa2f7;outline-offset:1px}} a.page-link{{margin-left:1.4rem}} button.tab-active{{background:#7aa2f7;color:#0b0e14;border-color:#7aa2f7;font-weight:700}} button.tab-inactive{{opacity:.55}} button{{background:#232936;color:#d8dee9;border:1px solid #39415a;border-radius:.35rem;padding:.2rem .6rem;cursor:pointer;font:inherit}}
+button:disabled{{opacity:.45;cursor:default}} .body{{flex-basis:100%}} .body code{{background:#161a21;padding:.05rem .3rem;border-radius:.25rem}}
 #stale{{color:#e8b13c}} iframe{{width:100%;height:24rem;border:1px solid #262b36;border-radius:.4rem;background:#fff}}
 .badge{{color:#8fa3bf;border:1px solid #39415a;border-radius:.6rem;padding:.05rem .45rem;font-size:.75rem}}
 input,select{{background:#232936;color:#d8dee9;border:1px solid #39415a;border-radius:.35rem;padding:.2rem .4rem;font:inherit}}
@@ -5056,6 +5891,12 @@ function render() {{
   if (snap.handover) {{ any = true; const r = row('working');
     r.appendChild(el('span','grow','handover: ' + snap.handover.pane +
       ' held by ' + snap.handover.owner)); box.appendChild(r); }}
+  if (snap.desktop) {{ any = true; const r = row('working');
+    r.appendChild(el('span','grow','desktop · ' + snap.desktop.phase +
+      ' · panes ' + ((snap.desktop.observe||{{}}).panes ?? 0)));
+    if (!snap.desktop.stopped)
+      r.appendChild(actionButton('Stop', {{action:'desktop-stop'}}));
+    box.appendChild(r); }}
   for (const c of cards.filter(c => c.status === 'working' && c.kind !== 'plan-item')) {{
     any = true; box.appendChild(cardRow(c));
   }}
@@ -5160,28 +6001,37 @@ function render() {{
   renderConfig();
 }}
 
-// Config (refs #787 slice 1): Space tab edits each
-// space's .herdr/config.json safe keys through the
-// daemon; Global tab is slice 2, labelled not faked.
-// Re-render guard: unchanged entries or focus inside
-// the editor keeps in-progress input across WebSocket
-// snapshot updates.
+// Config (refs #787): Global tab edits settings.json
+// (prefix press-to-capture, theme, /config scalars),
+// Space tab edits each space's .herdr/config.json safe
+// keys — both through the daemon, source badge +
+// Reset per row. Re-render guard: unchanged entries or
+// focus inside the editor keeps in-progress input
+// across WebSocket snapshot updates.
 let configSpaceId = null;
 let configGuard = '';
-async function postSpaceConfig(body, btn) {{
+let configTab = 'global';
+async function postConfig(url, body, btn, label) {{
   if (btn) btn.disabled = true;
   try {{
-    const r = await fetch('/api/space-config', {{method:'POST',
+    const r = await fetch(url, {{method:'POST',
       headers:{{'Content-Type':'application/json'}}, body: JSON.stringify(body)}});
     const v = await r.json().catch(() => ({{}}));
-    if (!r.ok) alert(v.error || ('space config save failed: ' + r.status));
+    if (!r.ok) alert(v.error || (label + ' save failed: ' + r.status));
     else {{
       configGuard = '';
+      if (document.activeElement) document.activeElement.blur();
       const s = await fetch('/api/snapshot');
       if (s.ok) applySnapshot(await s.json());
     }}
-  }} catch (e) {{ alert('space config save failed: ' + e); }}
+  }} catch (e) {{ alert(label + ' save failed: ' + e); }}
   if (btn) btn.disabled = false;
+}}
+function postSpaceConfig(body, btn) {{
+  return postConfig('/api/space-config', body, btn, 'space config');
+}}
+function postGlobalConfig(body, btn) {{
+  return postConfig('/api/global-config', body, btn, 'global config');
 }}
 function configRow(entry, key, label, control, readValue) {{
   const info = entry.values[key] || {{value:null, source:'default'}};
@@ -5201,27 +6051,152 @@ function configRow(entry, key, label, control, readValue) {{
   r.appendChild(reset);
   return r;
 }}
+// Browser keydown -> chord spec the daemon validator
+// parses (same grammar as settings.json). Pure
+// modifiers wait; Esc alone cancels capture.
+function captureSpec(e) {{
+  const named = {{Escape:'esc', Enter:'enter', Tab:'tab',
+    Backspace:'backspace', Delete:'delete', ' ':'space',
+    ArrowUp:'up', ArrowDown:'down', ArrowLeft:'left',
+    ArrowRight:'right', Home:'home', End:'end',
+    PageUp:'pageup', PageDown:'pagedown'}};
+  let key = named[e.key] || e.key.toLowerCase();
+  if (['control','alt','shift','meta'].includes(key)) return null;
+  const mods = [];
+  if (e.ctrlKey) mods.push('ctrl');
+  if (e.altKey) mods.push('alt');
+  if (e.metaKey) mods.push('cmd');
+  if (e.shiftKey) mods.push('shift');
+  return mods.concat([key]).join('+');
+}}
+function globalRow(rowData, readOnly) {{
+  const r = el('div','row');
+  const label = el('span','grow', rowData.key +
+    (rowData.restart ? ' (restart to apply)' : ''));
+  label.title = rowData.hint || '';
+  r.appendChild(label);
+  let control, readValue;
+  if (rowData.kind === 'prefix') {{
+    control = el('span');
+    const input = document.createElement('input');
+    input.type = 'text'; input.size = 12;
+    input.value = rowData.value;
+    input.title = 'Type a chord, or press to capture';
+    const capture = el('button', null, 'Press to capture');
+    capture.title = 'Click, then press the new prefix chord (Esc cancels)';
+    capture.onclick = () => {{
+      capture.textContent = 'press chord…';
+      const onKey = (e) => {{
+        e.preventDefault(); e.stopPropagation();
+        if (e.key === 'Escape' && !e.ctrlKey && !e.altKey &&
+            !e.metaKey) {{
+          document.removeEventListener('keydown', onKey, true);
+          capture.textContent = 'Press to capture';
+          return;
+        }}
+        const spec = captureSpec(e);
+        if (!spec) return;
+        document.removeEventListener('keydown', onKey, true);
+        input.value = spec;
+        capture.textContent = 'Press to capture';
+        postGlobalConfig({{key:'prefix', value:spec}}, capture);
+      }};
+      document.addEventListener('keydown', onKey, true);
+    }};
+    control.appendChild(input);
+    control.appendChild(capture);
+    readValue = () => input.value.trim();
+  }} else if (rowData.kind === 'bool') {{
+    const input = document.createElement('input');
+    input.type = 'checkbox';
+    input.checked = rowData.value === 'true';
+    control = input;
+    readValue = () => input.checked;
+  }} else {{
+    const select = document.createElement('select');
+    for (const v of rowData.values || []) {{
+      const opt = document.createElement('option');
+      opt.value = v; opt.textContent = v;
+      opt.selected = v === rowData.value;
+      select.appendChild(opt);
+    }}
+    control = select;
+    readValue = () => select.value;
+  }}
+  r.appendChild(control);
+  r.appendChild(el('span','badge', rowData.source));
+  const save = el('button', null, 'Save');
+  save.disabled = !!readOnly;
+  save.onclick = () => postGlobalConfig(
+    {{key: rowData.key, value: readValue()}}, save);
+  r.appendChild(save);
+  const reset = el('button', null, 'Reset');
+  reset.disabled = !!readOnly || rowData.source !== 'settings.json';
+  reset.title = 'Remove this key from settings.json (other keys kept)';
+  reset.onclick = () => postGlobalConfig(
+    {{key: rowData.key, value:null}}, reset);
+  r.appendChild(reset);
+  return r;
+}}
+function renderGlobalConfig(box) {{
+  const g = snap.global_config || {{}};
+  if (!g.available) {{
+    box.appendChild(el('div','dim',
+      'global config unavailable: ' + (g.reason || 'unknown')));
+    return;
+  }}
+  box.appendChild(el('div','dim', g.path + (g.exists ? '' :
+    ' — not created yet, created on first save')));
+  if (g.read_only) {{
+    const r = row('error');
+    r.appendChild(el('span','grow', g.read_only));
+    box.appendChild(r);
+  }}
+  for (const w of g.warnings || []) {{
+    const r = row('error');
+    r.appendChild(el('span','grow', w));
+    box.appendChild(r);
+  }}
+  for (const rowData of g.rows || []) {{
+    box.appendChild(globalRow(rowData, g.read_only));
+  }}
+  box.appendChild(el('div','dim',
+    'saved to settings.json and applied live in connected TUIs; ' +
+    'restart-labelled rows apply on restart; complex keys stay in settings.json'));
+}}
 function renderConfig() {{
   const box = document.getElementById('config');
   if (!box || !snap) return;
   const entries = snap.space_configs || [];
-  const guard = JSON.stringify(entries);
+  const guard = configTab + JSON.stringify(entries) +
+    JSON.stringify(snap.global_config || null);
   if (guard === configGuard) return;
   if (box.contains(document.activeElement)) return;
   configGuard = guard;
   box.textContent = '';
   box.appendChild(el('h2', null, 'Config'));
   const tabs = el('div','row');
-  const globalTab = el('button', null, 'Global (slice 2)');
-  globalTab.disabled = true;
-  globalTab.title = 'Global settings.json editor lands in slice 2 (#787)';
+  const globalTab = el('button',
+    configTab === 'global' ? 'tab-active' : 'tab-inactive', 'Global');
+  globalTab.setAttribute('aria-pressed', configTab === 'global');
+  globalTab.onclick = () => {{
+    configTab = 'global'; configGuard = '';
+    globalTab.blur(); renderConfig();
+  }};
   tabs.appendChild(globalTab);
-  const spaceTab = el('button', null, 'Space');
-  spaceTab.disabled = true;
+  const spaceTab = el('button',
+    configTab === 'space' ? 'tab-active' : 'tab-inactive', 'Space');
+  spaceTab.setAttribute('aria-pressed', configTab === 'space');
+  spaceTab.onclick = () => {{
+    configTab = 'space'; configGuard = '';
+    spaceTab.blur(); renderConfig();
+  }};
   tabs.appendChild(spaceTab);
-  tabs.appendChild(el('span','dim',
-    '.herdr/config.json safe keys; settings.json stays the global default'));
+  tabs.appendChild(el('span','dim', configTab === 'global'
+    ? 'settings.json: prefix, theme, scalars'
+    : '.herdr/config.json safe keys; settings.json stays the global default'));
   box.appendChild(tabs);
+  if (configTab === 'global') {{ renderGlobalConfig(box); return; }}
   if (!entries.length) {{
     box.appendChild(el('div','dim',
       'no local spaces with a working dir yet'));
@@ -5307,6 +6282,67 @@ function renderConfig() {{
     pinnedWrap,
     () => pinnedBoxes.filter(b => b.checked).map(b => b.value)));
 }}
+// Card body inline markdown (refs #790): bold,
+// italic, code, links, line breaks only — no
+// headings/tables/images/raw HTML. DOM nodes only,
+// card text is never parsed as HTML.
+function appendInline(parent, text) {{
+  const lines = String(text).split('\n');
+  lines.forEach((line, idx) => {{
+    if (idx > 0) parent.appendChild(document.createElement('br'));
+    parseInlineInto(parent, line);
+  }});
+}}
+function parseInlineInto(parent, s) {{
+  let i = 0, buf = '';
+  const flush = () => {{ if (buf) {{ parent.appendChild(
+    document.createTextNode(buf)); buf = ''; }} }};
+  while (i < s.length) {{
+    const rest = s.slice(i);
+    let m;
+    if (rest[0] === '\\' && rest[1] && /[\\`*_[\]()#+\-.!<>]/.test(rest[1])) {{
+      buf += rest[1]; i += 2; continue;
+    }}
+    if ((m = rest.match(/^`([^`]+)`/))) {{
+      flush();
+      const code = el('code', null, m[1]);
+      parent.appendChild(code); i += m[0].length; continue;
+    }}
+    if ((m = rest.match(/^\[([^\]]+)\]\(([^)\s]+)\)/))) {{
+      flush();
+      const url = m[2];
+      if (/^(https?:|mailto:)/i.test(url)) {{
+        const a = el('a'); a.href = url; a.target = '_blank';
+        a.rel = 'noopener noreferrer';
+        parseInlineInto(a, m[1]); parent.appendChild(a);
+      }} else if (/^#[^\s]*$/.test(url) || /^\/(?!\/)/.test(url)) {{
+        const a = el('a'); a.href = url;
+        parseInlineInto(a, m[1]); parent.appendChild(a);
+      }} else {{
+        parseInlineInto(parent, m[1]);
+      }}
+      i += m[0].length; continue;
+    }}
+    if ((m = rest.match(/^\*\*(.+?)\*\*/)) ||
+        (m = rest.match(/^__(.+?)__/))) {{
+      flush();
+      const strong = el('strong');
+      parseInlineInto(strong, m[1]); parent.appendChild(strong);
+      i += m[0].length; continue;
+    }}
+    if ((m = rest.match(/^\*(.+?)\*/)) ||
+        (rest[0] === '_' &&
+         (i === 0 || !/[A-Za-z0-9]/.test(s[i - 1])) &&
+         (m = rest.match(/^_(.+?)_/)) &&
+         !/[A-Za-z0-9]/.test(s[i + m[0].length] || ''))) {{
+      flush();
+      const em = el('em');
+      parseInlineInto(em, m[1]); parent.appendChild(em);
+      i += m[0].length; continue;
+    }}
+    buf += rest[0]; i += 1;
+  }}
+  flush();
 function planRow(c) {{
   const r = row(c.column === 'needs-you' ? 'needs-you' : c.column === 'doing' ? 'working' : '');
   if (c.url) {{ const a = el('a','grow', c.title); a.href = c.url;
@@ -5345,7 +6381,8 @@ function cardRow(c) {{
   r.appendChild(el('span','dim', c.source + ' · ' + age(c.updated_at) +
     (c.stale ? ' · stale' : '') +
     (c.action_state && c.action_state !== 'none' ? ' · ' + c.action_state : '')));
-  if (c.body) r.appendChild(el('div','body', c.body));
+  if (c.body) {{ const bodyEl = el('div','body');
+    appendInline(bodyEl, c.body); r.appendChild(bodyEl); }}
   const answered = !!c.action;
   for (const a of c.actions || []) {{
     if (a.kind === 'choose') {{
@@ -5756,6 +6793,10 @@ pub enum TuiEvent {
     /// subset count in the strip; board lives on web.
     PlanNeedsYou { count: usize },
     Notice(String),
+    /// Global config changed in the web editor (refs
+    /// #787 slice 2): reload config live, same path as
+    /// prefix+Shift+r.
+    ConfigChanged { key: String },
     /// Fresh daemon-info (web url/link/error for the menu).
     Info(Value),
 }
@@ -5856,6 +6897,16 @@ pub fn spawn_tui_link(
                                     },
                                 );
                             }
+                        }
+                        Some("config.changed") => {
+                            let key = value
+                                .get("key")
+                                .and_then(Value::as_str)
+                                .unwrap_or("config")
+                                .to_string();
+                            let _ = reader_event_tx.send(
+                                TuiEvent::ConfigChanged { key },
+                            );
                         }
                         Some("plan.needs-you") => {
                             let count = value
@@ -6344,6 +7395,7 @@ mod tests {
     #[test]
     fn host_origin_rebinding_rejected() {
         let mut req = Request {
+            query: String::new(),
             method: "GET".into(),
             path: "/".into(),
             headers: HashMap::new(),
@@ -6675,7 +7727,7 @@ mod tests {
             let mut client =
                 TcpStream::connect(("127.0.0.1", port)).unwrap();
             let (mut server, _) = listener.accept().unwrap();
-            serve_static(&brain2, &mut server, path);
+            serve_static(&brain2, &mut server, path, false);
             drop(server);
             let mut out = String::new();
             client.read_to_string(&mut out).unwrap();
@@ -7139,14 +8191,167 @@ mod tests {
             "#39c5cf"
         );
 
-        // Dashboard carries the Config editor (Space tab
-        // functional, Global labelled slice 2).
+        // Dashboard carries the Config editor (Global +
+        // Space tabs, refs #787 slice 2).
         let dash = dashboard_html("test");
-        assert!(dash.contains("Global (slice 2)"));
+        assert!(dash.contains("Press to capture"));
+        assert!(dash.contains("/api/global-config"));
         assert!(dash.contains("/api/space-config"));
         assert!(dash.contains("renderConfig"));
     }
 
+
+    #[test]
+    fn global_config_editor_prefix_theme_reset_787() {
+        let base = std::env::temp_dir().join(format!(
+            "herdr-rtui-web-test-{}-global-config",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        let rtui = base.join("rtui-home");
+        std::fs::create_dir_all(&rtui).unwrap();
+        std::fs::write(
+            rtui.join("settings.json"),
+            r##"{"theme":"paper","unknown_keep":123}"##,
+        )
+        .unwrap();
+        let overrides = crate::config::Overrides {
+            app_home: Some(base.join("app")),
+            rtui_home: Some(rtui.clone()),
+            ..Default::default()
+        };
+        let brain = test_brain("global-config-brain");
+        brain.set_global_config(
+            crate::config::Config::load(&overrides),
+            overrides.clone(),
+        );
+        brain.set_snapshot(json!({
+            "type": "snapshot", "live": true, "source": "hc",
+            "machines": [], "spaces": [], "panes": [], "mods": [],
+            "handover": null,
+        }));
+        let snap = brain.snapshot_value();
+        let g = &snap["global_config"];
+        assert_eq!(g["available"], true, "{g}");
+        let row = |k: &str| {
+            g["rows"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|r| r["key"] == k)
+                .unwrap()
+                .clone()
+        };
+        assert_eq!(row("prefix")["value"], "ctrl+b");
+        assert_eq!(row("prefix")["source"], "default");
+        assert_eq!(row("theme")["value"], "paper");
+        assert_eq!(row("theme")["source"], "settings.json");
+        assert!(row("theme")["values"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v == "ink"));
+        assert_eq!(row("motion")["kind"], "bool");
+        assert_eq!(row("start_mode")["restart"], true);
+
+        // Capture ctrl+a: saved, live in snapshot, unknown
+        // keys preserved.
+        let out = brain
+            .global_config_write("prefix", Some(&json!("ctrl+a")))
+            .unwrap();
+        assert_eq!(out["global_config"]["rows"][0]["value"], "ctrl+a");
+        assert_eq!(
+            out["global_config"]["rows"][0]["source"],
+            "settings.json"
+        );
+        let raw: Value = serde_json::from_str(
+            &std::fs::read_to_string(rtui.join("settings.json"))
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(raw["prefix"], "ctrl+a");
+        assert_eq!(raw["unknown_keep"], 123);
+        assert_eq!(raw["theme"], "paper");
+
+        // Invalid chords refused by name, never saved.
+        for bad in ["a", "ctrl+g", "shift+a"] {
+            let err = brain
+                .global_config_write("prefix", Some(&json!(bad)))
+                .unwrap_err();
+            assert!(err.contains("refused"), "{bad}: {err}");
+        }
+        let raw: Value = serde_json::from_str(
+            &std::fs::read_to_string(rtui.join("settings.json"))
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(raw["prefix"], "ctrl+a");
+
+        // Theme + toggle live; complex/unknown keys refused.
+        brain
+            .global_config_write("theme", Some(&json!("ink")))
+            .unwrap();
+        brain
+            .global_config_write("motion", Some(&json!(false)))
+            .unwrap();
+        assert!(brain
+            .global_config_write("colors", Some(&json!({})))
+            .is_err());
+        assert!(brain
+            .global_config_write("nope", Some(&json!(1)))
+            .is_err());
+        assert!(brain
+            .global_config_write("theme", Some(&json!("bogus")))
+            .is_err());
+        let snap = brain.snapshot_value();
+        let rows = snap["global_config"]["rows"].as_array().unwrap();
+        let get = |k: &str| {
+            rows.iter().find(|r| r["key"] == k).unwrap()["value"]
+                .clone()
+        };
+        assert_eq!(get("theme"), "ink");
+        assert_eq!(get("motion"), "false");
+        // Space defaults follow the global write.
+        brain
+            .global_config_write("stack_default", Some(&json!(false)))
+            .unwrap();
+        assert!(
+            !brain.inner.lock().unwrap().space_defaults.stack_default
+        );
+
+        // Reset removes only that key.
+        brain.global_config_write("theme", None).unwrap();
+        let raw: Value = serde_json::from_str(
+            &std::fs::read_to_string(rtui.join("settings.json"))
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(raw.get("theme").is_none(), "{raw}");
+        assert_eq!(raw["prefix"], "ctrl+a");
+        assert_eq!(raw["unknown_keep"], 123);
+
+        // Invalid existing JSON: refused, never clobbered.
+        std::fs::write(rtui.join("settings.json"), "not json {")
+            .unwrap();
+        brain.set_global_config(
+            crate::config::Config::load(&overrides),
+            overrides,
+        );
+        let err = brain
+            .global_config_write("theme", Some(&json!("ink")))
+            .unwrap_err();
+        assert!(err.contains("not a JSON object"), "{err}");
+        assert_eq!(
+            std::fs::read_to_string(rtui.join("settings.json"))
+                .unwrap(),
+            "not json {"
+        );
+        let snap = brain.snapshot_value();
+        assert!(snap["global_config"]["read_only"]
+            .as_str()
+            .unwrap()
+            .contains("not a JSON object"));
+    }
 
     #[test]
     fn registered_agent_presence_heartbeat_and_stale() {
@@ -7499,6 +8704,223 @@ mod tests {
         // No-pages space front door over HTTP.
         let front = req("GET", "/localhost/beta/", None, true);
         assert!(front.contains("front door"), "{front}");
+    }
+    #[test]
+    fn markdown_pages_readme_fallback_referenced_only() {
+        let base = std::env::temp_dir().join(format!(
+            "herdr-rtui-web-test-{}-md-pages",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        // alpha: pages/guide.md, no index -> guide renders,
+        // root README is the index entry.
+        let alpha = base.join("alpha");
+        std::fs::create_dir_all(alpha.join("pages")).unwrap();
+        std::fs::write(
+            alpha.join("pages/guide.md"),
+            "# Guide\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n\n- [x] done\n\n<div id=\"raw\">raw html</div>\n",
+        )
+        .unwrap();
+        std::fs::write(
+            alpha.join("README.md"),
+            "# Alpha\n\n[doc](docs/deep.md) ![logo](img/logo.png) \
+             [ext-img](https://example.com/x.png)\n\n\
+             ![badge](https://example.com/badge.svg)\n\n\
+             <script>alert(1)</script>\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(alpha.join("docs")).unwrap();
+        std::fs::write(
+            alpha.join("docs/deep.md"),
+            "# Deep\n\n[back](../README.md) [asset](../files/note.txt)\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(alpha.join("img")).unwrap();
+        std::fs::write(alpha.join("img/logo.png"), b"\x89PNG").unwrap();
+        std::fs::create_dir_all(alpha.join("files")).unwrap();
+        std::fs::write(alpha.join("files/note.txt"), "note").unwrap();
+        std::fs::write(alpha.join("secret.txt"), "secret").unwrap();
+        std::fs::write(alpha.join(".env"), "TOKEN=x").unwrap();
+        std::fs::create_dir_all(alpha.join(".git")).unwrap();
+        std::fs::write(alpha.join(".git/config"), "gitconfig").unwrap();
+        // beta: README only, no pages/.
+        let beta = base.join("beta");
+        std::fs::create_dir_all(&beta).unwrap();
+        std::fs::write(beta.join("readme.md"), "# Beta\n").unwrap();
+        // gamma: pages/index.html wins over root README;
+        // root README must not serve.
+        let gamma = base.join("gamma");
+        std::fs::create_dir_all(gamma.join("pages")).unwrap();
+        std::fs::write(gamma.join("pages/index.html"), "gamma index")
+            .unwrap();
+        std::fs::write(gamma.join("README.md"), "# Gamma readme\n")
+            .unwrap();
+
+        let brain = test_brain("md-pages-brain");
+        let space = |id: &str, label: &str, dir: &PathBuf| {
+            json!({"id": id, "label": label, "machine": "local",
+                   "dir": dir.display().to_string(), "panes": 1,
+                   "status": null})
+        };
+        brain.set_snapshot(json!({
+            "type": "snapshot", "live": true, "source": "hc",
+            "machines": [], "panes": [], "mods": [], "handover": null,
+            "spaces": [
+                space("s1", "~/p/alpha", &alpha),
+                space("s2", "~/p/beta", &beta),
+                space("s3", "~/p/gamma", &gamma),
+            ],
+        }));
+        let snap = brain.snapshot_value();
+        let pages = snap["static_pages"].as_array().unwrap();
+        assert_eq!(pages.len(), 3, "{pages:?}");
+        let names = |i: usize| -> Vec<&str> {
+            pages[i]["pages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|p| p["name"].as_str().unwrap())
+                .collect()
+        };
+        // .md listed; root README first for alpha;
+        // README-only beta listed; gamma no README row.
+        // Served-pages spaces list first (#789 slug
+        // order), README-only beta after gamma.
+        assert_eq!(names(0), ["README.md", "guide.md"]);
+        assert_eq!(names(1), ["index.html"]);
+        assert_eq!(names(2), ["readme.md"]);
+        // Listing never leaks unreferenced files.
+        let listing = serde_json::to_string(&pages).unwrap();
+        assert!(!listing.contains("secret"), "{listing}");
+        assert!(!listing.contains(".env"), "{listing}");
+
+        let token = brain.inner.lock().unwrap().token.clone();
+        let get = |path: &str, cookie: bool| -> String {
+            let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let mut client =
+                TcpStream::connect(("127.0.0.1", port)).unwrap();
+            let (server, _) = listener.accept().unwrap();
+            let mut req = format!(
+                "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n"
+            );
+            if cookie {
+                req.push_str(&format!(
+                    "Cookie: rtui_web_{port}={token}\r\n"
+                ));
+            }
+            req.push_str("\r\n");
+            client.write_all(req.as_bytes()).unwrap();
+            handle_connection(&brain, server, port);
+            let mut buf = Vec::new();
+            client.read_to_end(&mut buf).unwrap();
+            String::from_utf8_lossy(&buf).into_owned()
+        };
+        // No token: login page (#789), no page leak.
+        let anon = get("/localhost/alpha/guide.md", false);
+        assert!(anon.contains("needs its token link"), "{anon}");
+        assert!(!anon.contains("<table>"), "{anon}");
+        // pages/*.md renders: table/task/raw HTML/nav.
+        let guide = get("/localhost/alpha/guide.md", true);
+        assert!(guide.contains("200 OK"), "{guide}");
+        assert!(guide.contains("<table>"), "{guide}");
+        assert!(guide.contains("checkbox\" disabled checked"), "{guide}");
+        assert!(guide.contains("<div id=\"raw\">"), "{guide}");
+        // #789 agent widget injected into space pages.
+        assert!(guide.contains("/agent.js"), "{guide}");
+        assert!(guide.contains("?raw=1"), "{guide}");
+        assert!(guide.contains("Cache-Control: no-store"), "{guide}");
+        // ?raw=1 is the exact file as text.
+        let raw = get("/localhost/alpha/guide.md?raw=1", true);
+        assert!(raw.contains("text/plain"), "{raw}");
+        assert!(raw.contains("# Guide"), "{raw}");
+        assert!(!raw.contains("<table>"), "{raw}");
+        // Root README index renders safe: script escaped,
+        // strict CSP, external image not auto-loaded.
+        let index = get("/localhost/alpha/", true);
+        assert!(index.contains("<h1 id=\"alpha\">"), "{index}");
+        assert!(index.contains("&lt;script&gt;"), "{index}");
+        assert!(!index.contains("<script>alert"), "{index}");
+        assert!(
+            index.contains("Content-Security-Policy: default-src 'none'"),
+            "{index}"
+        );
+        assert!(!index.contains("<img src=\"https://"), "{index}");
+        assert!(index.contains("md-ext-img"), "{index}");
+        // Referenced doc/image + transitive asset serve.
+        let deep = get("/localhost/alpha/docs/deep.md", true);
+        assert!(deep.contains("<h1 id=\"deep\">"), "{deep}");
+        assert!(get("/localhost/alpha/img/logo.png", true)
+            .contains("image/png"));
+        assert!(get("/localhost/alpha/files/note.txt", true)
+            .contains("note"));
+        // Unreferenced + dotfiles + .git refused.
+        for path in [
+            "/localhost/alpha/secret.txt",
+            "/localhost/alpha/.env",
+            "/localhost/alpha/.git/config",
+        ] {
+            let out = get(path, true);
+            assert!(out.contains("404"), "{path}: {out}");
+            assert!(!out.contains("secret"), "{path}: {out}");
+            assert!(!out.contains("TOKEN=x"), "{path}: {out}");
+        }
+        // README-only space renders at its slug.
+        let beta_page = get("/localhost/beta/", true);
+        assert!(beta_page.contains("<h1 id=\"beta\">"), "{beta_page}");
+        // pages/index.html wins; gamma root README 404.
+        assert!(get("/localhost/gamma/", true).contains("gamma index"));
+        assert!(get("/localhost/gamma/README.md", true).contains("404"));
+        // Per-space web.pages: false (refs #787) stops
+        // markdown/README serving and listing too.
+        std::fs::create_dir_all(beta.join(".herdr")).unwrap();
+        std::fs::write(
+            beta.join(".herdr/config.json"),
+            r#"{"web":{"pages":false}}"#,
+        )
+        .unwrap();
+        // Root falls back to the #789 agent front door;
+        // the README itself no longer serves.
+        let beta_root = get("/localhost/beta/", true);
+        assert!(beta_root.contains("front door"), "{beta_root}");
+        assert!(get("/localhost/beta/readme.md", true)
+            .contains("404"));
+        let snap = brain.snapshot_value();
+        let listing =
+            serde_json::to_string(&snap["static_pages"]).unwrap();
+        assert!(!listing.contains("beta"), "{listing}");
+        // Card body inline markdown: DOM nodes, no
+        // innerHTML with card text, on both pages.
+        for html in [dashboard_html("test"), agent_detail_html("t", "a")] {
+            assert!(html.contains("appendInline"), "card inline missing");
+            assert!(html.contains("createElement('br')"));
+            assert!(!html.contains(".innerHTML"));
+        }
+    }
+
+    #[test]
+    fn readme_lookup_preserves_actual_case() {
+        // Windows/macOS case-insensitive FS: a file
+        // named readme.md must list as readme.md, not
+        // README.md (refs #790 dev-publish failure).
+        let base = std::env::temp_dir().join(format!(
+            "herdr-rtui-web-test-{}-readme-case",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        std::fs::write(base.join("readme.md"), "# lower\n").unwrap();
+        assert_eq!(readme_in(&base).as_deref(), Some("readme.md"));
+        // Exact README.md preferred when both exist
+        // (case-sensitive FS only; elsewhere this is
+        // the same file and still README.md/readme.md).
+        std::fs::write(base.join("README.md"), "# upper\n").unwrap();
+        let got = readme_in(&base).unwrap();
+        assert!(
+            got == "README.md" || got == "readme.md",
+            "{got}"
+        );
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

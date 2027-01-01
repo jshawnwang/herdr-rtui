@@ -81,6 +81,11 @@ pub struct HeadlessOpts {
     /// `.herdr-mods/` entries join the catalog from live
     /// pane cwds, trust-gated. None in tests / disabled.
     pub project_cfg: Option<crate::config::Config>,
+    /// CLI overrides the daemon config was loaded with
+    /// (refs #787 slice 2): the Global tab reloads with
+    /// exactly these after a settings.json write, so a
+    /// CLI-won value stays CLI and named.
+    pub config_overrides: crate::config::Overrides,
     /// Static `HerdrData` fields for panel mods (refs
     /// #686 slice 0): home/config roots/prefix/help built
     /// from config at startup; live terminals/machines/
@@ -103,6 +108,11 @@ pub struct HeadlessOpts {
     /// a newer build names a stale daemon instead of
     /// silently using it.
     pub version: String,
+    /// `--desktop` (refs #811 slice 2): show the rtui
+    /// phase on the desktop HUD via the vendored
+    /// DeskDive crate. Needs the `desktop` Cargo
+    /// feature; named unavailable otherwise.
+    pub desktop: bool,
 }
 
 /// One universal mod on the wire (refs #673 slice A).
@@ -3370,7 +3380,7 @@ pub fn handle_request(
                         "snapshot", "events", "notify", "focus",
                         "ask", "send", "handover", "space",
                         "open-terminal", "mods", "panel",
-                        "web", "daemon-info", "cards",
+                        "web", "daemon-info", "cards", "desktop",
                     ],
                     "read_only": false,
                     "frontend": frontend.name,
@@ -3433,6 +3443,21 @@ pub fn handle_request(
                 "space": frontend.space,
             });
             (out, Vec::new(), Vec::new())
+        }
+        Some("desktop-approve") => {
+            // Human approval from a face (refs #820):
+            // exact plan id+hash or named refusal.
+            let plan_id = v.get("planId").and_then(Value::as_str).unwrap_or("");
+            let hash = v.get("hash").and_then(Value::as_str).unwrap_or("");
+            match ratatui_shell::desktop::approve(plan_id, hash) {
+                Ok(result) => (
+                    json!({"id": id, "type": "ok",
+                           "verb": "desktop-approve",
+                           "result": result}),
+                    Vec::new(), Vec::new(),
+                ),
+                Err(e) => (error_reply(&id, e), Vec::new(), Vec::new()),
+            }
         }
         Some("focus") => {
             let pane = match v.get("pane").and_then(Value::as_str) {
@@ -4462,6 +4487,7 @@ mod unix {
         panel: &PanelHost,
         brain: &Arc<crate::web::Brain>,
         opts: &HeadlessOpts,
+        hud: Option<&crate::desktop::DesktopHud>,
         first: bool,
     ) -> Option<PathBuf> {
         let mut snap = hc::snapshot_with(
@@ -4478,6 +4504,14 @@ mod unix {
         // broadcast panel.changed, which locks shared.
         panel.set_data(panel_herdr_data(&snap, &opts.panel_data));
         panel.set_live(snap.socket.clone(), snap.live);
+        // Desktop HUD phase (refs #811): daemon truth —
+        // handover held wins, else hc liveness.
+        if let Some(hud) = hud {
+            hud.set_phase(crate::desktop::phase_for(
+                snap.live,
+                handover.lock().unwrap().is_some(),
+            ));
+        }
         let socket = snap.socket.clone();
         // Project catalog (refs #686): key = pane cwds +
         // trust-file stamp, so a TUI trust decision or a
@@ -4569,6 +4603,7 @@ mod unix {
         panel: Arc<PanelHost>,
         brain: Arc<crate::web::Brain>,
         opts: HeadlessOpts,
+        hud: Option<crate::desktop::DesktopHud>,
     ) {
         let (tx, rx) = std::sync::mpsc::channel::<hc::LiveEvent>();
         let mut events_stop: Option<Arc<AtomicBool>> = None;
@@ -4580,7 +4615,7 @@ mod unix {
             if STOP.load(Ordering::SeqCst) {
                 break;
             }
-            let socket = refresh(&shared, &handover, &panel, &brain, &opts, first);
+            let socket = refresh(&shared, &handover, &panel, &brain, &opts, hud.as_ref(), first);
             first = false;
             if socket != events_socket {
                 if let Some(stop) = events_stop.take() {
@@ -5028,6 +5063,34 @@ mod unix {
             libc::signal(libc::SIGINT, on_signal as *const () as usize);
             libc::signal(libc::SIGTERM, on_signal as *const () as usize);
         }
+        // Desktop HUD face (refs #811): explicit
+        // --desktop on a build without the feature is a
+        // named hard error; with the feature but no
+        // reachable display, log named and keep serving.
+        let hud: Option<crate::desktop::DesktopHud> =
+            if opts.desktop {
+                match crate::desktop::start() {
+                    Ok(hud) => {
+                        ratatui_shell::desktop::set_available(true, "");
+                        println!(
+                            "herdr-rtui headless: desktop HUD on (phase from daemon state)"
+                        );
+                        Some(hud)
+                    }
+                    Err(e) => {
+                        #[cfg(not(feature = "desktop"))]
+                        return Err(e);
+                        #[cfg(feature = "desktop")]
+                        {
+                            ratatui_shell::desktop::set_available(false, &e);
+                            eprintln!("herdr-rtui headless: {e}; serving without HUD");
+                            None
+                        }
+                    }
+                }
+            } else {
+                None
+            };
         let shared: SharedState = Arc::new(Mutex::new(Shared {
             snapshot: snapshot_value(
                 &hc::Snapshot {
@@ -5109,29 +5172,10 @@ mod unix {
         // web Config editor badges, installed mod names
         // pinned_mods may name.
         if let Some(cfg) = &opts.project_cfg {
-            let source = |key: &str| {
-                if cfg.config_source(key) == "settings" {
-                    "settings.json".to_string()
-                } else {
-                    "default".to_string()
-                }
-            };
-            brain.set_space_defaults(crate::web::SpaceDefaults {
-                stack_default: cfg.stack_default,
-                stack_source: source("stack_default"),
-                space_colors: cfg.space_colors.clone(),
-                pinned_mods: cfg
-                    .pinned_mods
-                    .iter()
-                    .map(|p| p.name.clone())
-                    .collect(),
-                pinned_source: source("pinned_mods"),
-                installed_mods: cfg
-                    .mods
-                    .iter()
-                    .map(|m| m.name.clone())
-                    .collect(),
-            });
+            brain.set_global_config(
+                cfg.clone(),
+                opts.config_overrides.clone(),
+            );
         }
         {
             let shared_sink = shared.clone();
@@ -5144,7 +5188,7 @@ mod unix {
         // First snapshot before announcing, so the first
         // client already sees real state (or honest
         // live:false), never a placeholder.
-        refresh(&shared, &handover, &panel, &brain, &opts, true);
+        refresh(&shared, &handover, &panel, &brain, &opts, hud.as_ref(), true);
         println!(
             "herdr-rtui headless: protocol v{PROTOCOL_VERSION} \
              commands, socket {}",
@@ -5164,8 +5208,9 @@ mod unix {
         }
         let panel2 = panel.clone();
         let brain2 = brain.clone();
+        let hud2 = hud.clone();
         let refresher = std::thread::spawn(move || {
-            refresh_loop(shared2, handover2, panel2, brain2, refresh_opts)
+            refresh_loop(shared2, handover2, panel2, brain2, refresh_opts, hud2)
         });
         let next_id = AtomicU64::new(1);
         let mut result = Ok(());
@@ -5209,6 +5254,9 @@ mod unix {
             }
         }
         STOP.store(true, Ordering::SeqCst);
+        if let Some(hud) = &hud {
+            hud.set_phase(crate::desktop::DesktopPhase::Stopped);
+        }
         let _ = refresher.join();
         // Clean up our socket file; a successor may bind
         // the same path immediately.
@@ -5382,7 +5430,7 @@ mod tests {
             json!(["snapshot", "events", "notify", "focus",
                    "ask", "send", "handover", "space",
                    "open-terminal", "mods", "panel", "web",
-                   "daemon-info", "cards"])
+                   "daemon-info", "cards", "desktop"])
         );
         assert_eq!(fe.name, "vscode");
         assert!(self_ev.is_empty() && bcast.is_empty());

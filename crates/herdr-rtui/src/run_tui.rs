@@ -3055,6 +3055,20 @@ pub(crate) fn run_tui(mut args: Args) -> Result<(), String> {
                             last_action = Some(msg);
                             frame_dirty = true;
                         }
+                        crate::web::TuiEvent::ConfigChanged { key } => {
+                            // Web Global tab saved (refs
+                            // #787 slice 2): same live
+                            // reload as prefix+Shift+r,
+                            // toast names the key.
+                            app.config_apply_key = Some(key.clone());
+                            app.config_toast = Some(format!(
+                                "config {key} changed in web · reloaded"
+                            ));
+                            pending_actions.push_back(
+                                config::Action::ReloadConfig,
+                            );
+                            frame_dirty = true;
+                        }
                         crate::web::TuiEvent::Focus { pane } => {
                             if let Some(i) = snap
                                 .terminals

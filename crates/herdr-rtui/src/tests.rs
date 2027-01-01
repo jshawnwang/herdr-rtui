@@ -9773,6 +9773,7 @@
             snapshot: false,
             headless: false,
             headless_socket: None,
+            desktop: false,
             tab_share_daemon: false,
             tab_share_listen: None,
             join_tab: None,
@@ -9812,6 +9813,7 @@
             snapshot: false,
             headless: false,
             headless_socket: None,
+            desktop: false,
             tab_share_daemon: false,
             tab_share_listen: None,
             join_tab: None,
@@ -9849,6 +9851,7 @@
             snapshot: false,
             headless: false,
             headless_socket: None,
+            desktop: false,
             tab_share_daemon: false,
             tab_share_listen: None,
             join_tab: None,
@@ -9905,6 +9908,7 @@
             snapshot: false,
             headless: false,
             headless_socket: None,
+            desktop: false,
             tab_share_daemon: false,
             tab_share_listen: None,
             join_tab: None,
@@ -9937,6 +9941,7 @@
                 snapshot: false,
                 headless: false,
                 headless_socket: None,
+                desktop: false,
                 tab_share_daemon: false,
                 tab_share_listen: None,
                 join_tab: None,
@@ -10018,7 +10023,13 @@
         assert!(md.starts_with("# Changelog"));
         // Changelog tracks the base release, not a dev stamp
         // (VERSION may be 0.2.10-pr111-12122229 in dev builds).
-        assert!(md.contains(&format!("## {BASE_VERSION}")));
+        // Released base has its section; a version switched
+        // ahead of release (0.3.0 dev) has Unreleased instead.
+        assert!(
+            md.contains(&format!("## {BASE_VERSION}"))
+                || md.contains("## Unreleased"),
+            "changelog has current or Unreleased section"
+        );
         let entries = ratatui_shell::changelog::entries();
         // Unreleased, or the next patch's release-prep section
         // (version lines sync only after it ships), may precede
@@ -10038,7 +10049,9 @@
                 || entries[0].version == next_patch,
             "{entries:?}"
         );
-        assert!(entries.iter().any(|e| e.current && e.version == BASE_VERSION));
+        assert!(entries.iter().any(|e| {
+            e.current && (e.version == BASE_VERSION || e.version == "Unreleased")
+        }));
     }
 
     #[test]
@@ -10055,6 +10068,7 @@
             snapshot: false,
             headless: false,
             headless_socket: None,
+            desktop: false,
             tab_share_daemon: false,
             tab_share_listen: None,
             join_tab: None,
