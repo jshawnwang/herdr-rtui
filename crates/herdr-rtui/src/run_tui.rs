@@ -2917,6 +2917,58 @@ pub(crate) fn run_tui(mut args: Args) -> Result<(), String> {
                         _ => {}
                     }
                 }
+                // Child sessions (refs #812): sweep stale
+                // owners first (hot reload / switch / overlay
+                // close kills the process group, no orphans),
+                // then deliver streamed lines/exit. Drain is
+                // bounded per frame; the bounded host queue
+                // backpressures a flooding child.
+                ratatui_shell::child::retain_owners(
+                    "dock:",
+                    &[format!("dock:{}", watcher.generation())],
+                );
+                ratatui_shell::child::retain_owners(
+                    "overlay:",
+                    &overlays.child_owners(),
+                );
+                for event in ratatui_shell::child::drain_events(
+                    "dock:", 256,
+                ) {
+                    if event.owner
+                        == format!("dock:{}", watcher.generation())
+                    {
+                        frame_dirty |= watcher.deliver_child(
+                            event.child_id,
+                            &event.kind,
+                            &event.payload,
+                        );
+                    }
+                }
+                for event in ratatui_shell::child::drain_events(
+                    "overlay:", 256,
+                ) {
+                    // overlay:<id>:<generation>; ids are
+                    // host-minted without colons.
+                    let rest = event
+                        .owner
+                        .strip_prefix("overlay:")
+                        .unwrap_or_default();
+                    if let Some((id, generation)) =
+                        rest.rsplit_once(':')
+                    {
+                        if let Ok(generation) =
+                            generation.parse::<u64>()
+                        {
+                            frame_dirty |= overlays.deliver_child(
+                                id,
+                                generation,
+                                event.child_id,
+                                &event.kind,
+                                &event.payload,
+                            );
+                        }
+                    }
+                }
                 // Deliveries may have queued notify/copy/open
                 // effects from async continuations.
                 let mut effects: Vec<(

@@ -4037,8 +4037,9 @@ fn guest_footer_lines(
 
 pub fn render_guest_frame(
     snapshot: &serde_json::Value,
-    role: &str,
-    ui: &GuestUi,
+    width: u16,
+    height: u16,
+    stale: bool,
 ) -> Vec<String> {
     render_guest_frame_ui(snapshot, width, height, stale, &GuestUi::default())
 }

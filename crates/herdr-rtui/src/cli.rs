@@ -1253,8 +1253,29 @@ pub(crate) fn run_mod_cmd(args: &Args, path: &std::path::Path) -> Result<(), Str
     let deadline =
         std::time::Instant::now() + std::time::Duration::from_secs(30 * 60);
     loop {
+        // Child sessions (refs #812): deliver streamed
+        // lines/exit; stale-generation owners swept.
+        ratatui_shell::child::retain_owners(
+            "dock:",
+            &[format!("dock:{}", watcher.generation())],
+        );
+        for event in ratatui_shell::child::drain_events("dock:", 256) {
+            if event.owner
+                == format!("dock:{}", watcher.generation())
+            {
+                watcher.deliver_child(
+                    event.child_id,
+                    &event.kind,
+                    &event.payload,
+                );
+            }
+        }
         for req in watcher.take_requests() {
-            let result = if matches!(req.op.as_str(), "bundle" | "exec") {
+            let result = if matches!(
+                req.op.as_str(),
+                "bundle" | "exec" | "childSpawn" | "childWrite"
+                    | "childClose" | "childKill"
+            ) {
                 execute_host_request(&HostRequestJob {
                     target: RequestTarget::Dock {
                         generation: watcher.generation(),
@@ -1270,7 +1291,7 @@ pub(crate) fn run_mod_cmd(args: &Args, path: &std::path::Path) -> Result<(), Str
                 })
             } else {
                 Err(format!(
-                    "headless --run-mod: herdr.{} unavailable                      (only herdr.bundle + herdr.exec are live headless)",
+                    "headless --run-mod: herdr.{} unavailable                      (only herdr.bundle + herdr.exec + herdr.child are live headless)",
                     req.op
                 ))
             };
@@ -1282,6 +1303,11 @@ pub(crate) fn run_mod_cmd(args: &Args, path: &std::path::Path) -> Result<(), Str
                 if !output.is_empty() {
                     print_text(&output);
                 }
+                // No child outlives --run-mod (refs #812).
+                ratatui_shell::child::kill_owner(&format!(
+                    "dock:{}",
+                    watcher.generation()
+                ));
                 if code != 0 {
                     std::process::exit(code);
                 }
