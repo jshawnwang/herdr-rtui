@@ -219,6 +219,7 @@ mkdir -p herdr-rtui-dev &amp;&amp; tar xzf herdr-rtui-dev.tar.gz -C herdr-rtui-d
       <li>Windows dev leg：dir_mods <code>~</code> expand 測試改為預期 canonical identity（verbatim prefix）而非 lexical path；production matching 本來就兩邊 canonicalize（refs #839）。</li>
       <li>Dev AlmaLinux leg 安裝 <code>python3</code>（workspace hc auto-launch 測試會啟動 python fake hc；缺少時 dev publish test step 失敗）（refs #839）。</li>
       <li>Dev AlmaLinux leg：exec timeout-kill 測試將 zombie grandchild 視為已死（container init 可能不 reap orphans）（refs #839）。</li>
+      <li>Flowchart loop/back edge 不再膨脹 layer depth（refs #848）：retry loop 在 cells 與 SVG pixels 畫成有 label 的側邊回程（<code>retry ↩</code>），VS Code 畫在方框下方的回程 lane，第一個 node 直接貼在下一個 node 上方，下方 forward layout 不變。UNVERIFIED：真實桌面/Rio pixels 執行。</li>
     </ul>
     <!-- END GENERATED whats-new -->
     <p class="muted">已發布條目在 <a href="https://github.com/jshawnwang/herdr-rtui/blob/main/CHANGELOG.md">CHANGELOG</a>（英文）；這份清單是下一個 release 從各 PR fragments 組裝的內容。</p>
