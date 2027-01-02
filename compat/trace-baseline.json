@@ -1043,6 +1043,7 @@
     "div",
     "h_flex",
     "image",
+    "input",
     "list",
     "text",
     "v_flex"
