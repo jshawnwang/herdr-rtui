@@ -4765,6 +4765,11 @@
    "scope": "just-us",
    "note": "register a mod hotkey; no upstream equivalent"
   },
+  "httpGet": {
+   "class": "same",
+   "scope": "just-us",
+   "note": "GET-only JSON fetch, token by env-var name host-side (refs #795); no upstream equivalent"
+  },
   "inviteCancel": {
    "class": "same",
    "scope": "just-us",

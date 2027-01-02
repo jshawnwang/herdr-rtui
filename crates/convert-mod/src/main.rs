@@ -358,6 +358,7 @@ const HERDR_APIS: &[(&str, Category, &str)] = &[
     ("llmComplete", Category::Approximated, "typed configured provider/model only (OpenAI-compatible/Anthropic/mock), keys host-side via api_key_env, budgets + allowlist, structured value + usage/cost, rejects in demo/snapshot; no generic fetch, non-streaming (#222)"),
     ("webPublish", Category::Supported, "rtui-only: publish plan items to daemon brain / web Plan page, replace-by-source stable id, caps + ttl stale, rejects in demo/snapshot/check; no upstream equivalent (#794)"),
     ("webWaitAction", Category::Supported, "rtui-only: wait for declared plan action click from web, one click wins; no upstream equivalent (#794)"),
+    ("httpGet", Category::Supported, "rtui-only: GET-only JSON fetch, token by env-var name host-side, https/http-loopback, no redirects, 2MiB cap, rejects in demo/snapshot/check; no upstream equivalent (#795)"),
     ("webAckAction", Category::Supported, "rtui-only: ack delivered plan action; no upstream equivalent (#794)"),
     ("readTextFile", Category::Approximated, "guarded read under workdir/config roots, 64 KiB cap, promise of text"),
     ("workdir", Category::Supported, "selected terminal cwd (or labelled process cwd; demo fixture)"),
