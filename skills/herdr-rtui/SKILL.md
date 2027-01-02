@@ -536,7 +536,7 @@ export default v_flex([text(source()), table([["terminal","detail"],
   64 KiB read/diff caps. Compat `readTextFile(path)` resolves
   through the same guard; `watchFolder` unsupported. Viewer:
   `mods/files-diff/mod.js` (click select, `prefix+d` toggle).
-- Examples: `mods/README.md` indexes 41 mods (40 runnable + converter
+- Examples: `mods/README.md` indexes 42 mods (41 runnable + converter
   fixture), each labelled herdr-app yes* (gpui style,
   code-compatible, GUI unverified), partial (herdr-cm
   only: live/source imports + relative ./lib unverified
