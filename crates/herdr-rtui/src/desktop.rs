@@ -1663,8 +1663,8 @@ mod tests {
         assert!(ancestors.len() <= 32);
         // Start time parses field 22 and verifies self;
         // missing/mismatched identity is named. /proc is
-        // Unix-only; Windows identity is UNVERIFIED here.
-        #[cfg(unix)]
+        // Linux-only; other platforms skip this part.
+        #[cfg(target_os = "linux")]
         {
         let stat = std::fs::read_to_string("/proc/self/stat").unwrap();
         let start = parse_start_time(&stat).unwrap();
