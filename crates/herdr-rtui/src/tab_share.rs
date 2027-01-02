@@ -1,12 +1,16 @@
-//! Layout tab sharing: daemon share state (refs #735 slice 1a).
+//! Layout tab sharing: daemon share state (refs #735,
+//! roam Participant refs #832 sub-slice 1a).
 //!
 //! Picked design: the headless daemon is the sharing host
 //! (hc mostly unchanged, no hc layout scope), guests join
 //! via rtui first as Viewer (watch + point, action buttons
-//! hidden, typing never sent), mods run once in the daemon
-//! with private mods excluded by default, and `?ask` in a
-//! later Participant slice goes to the guest's own agent,
-//! never the owner's. This module is the transport-free
+//! hidden, typing never sent) or Participant (plus mark,
+//! declared mod actions, and `?ask` to the guest's own
+//! agent, never the owner's), mods run once in the daemon
+//! with private mods excluded by default. Editor
+//! (HANDOVER typing) and any desktop grant are later
+//! slices and are refused by name here. This module is
+//! the transport-free
 //! state core the daemon slices build on: tab descriptor
 //! validation, per-guest token/role/expiry/revoke, live
 //! membership updates by revision, and default-deny guest
@@ -48,24 +52,32 @@ pub const MAX_LABEL_CHARS: usize = 64;
 /// existing one-pane sharing default.
 pub const DEFAULT_GUEST_TTL_MS: u64 = 60 * 60 * 1000;
 
-/// Slice 1 role. Participant (`?ask` to the guest's own
-/// agent, capability-gated mod clicks) and Editor
-/// (host-approved HANDOVER) are later slices; parsing any
-/// other role name fails instead of approximating it.
+/// Guest role (refs #832). Viewer watches and points.
+/// Participant additionally marks, invokes declared mod
+/// actions, and `?ask`s their own agent. Editor
+/// (host-approved HANDOVER typing, one writer) is a later
+/// slice; parsing it (or any other name) fails instead of
+/// approximating it, so an Editor invite can never be
+/// silently downgraded to a role that exists.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GuestRole {
     Viewer,
+    Participant,
 }
 
 impl GuestRole {
     pub fn parse(name: &str) -> Result<Self, ShareError> {
         match name {
             "viewer" => Ok(GuestRole::Viewer),
+            "participant" => Ok(GuestRole::Participant),
             other => Err(ShareError::UnsupportedRole(other.to_string())),
         }
     }
     pub fn name(self) -> &'static str {
-        "viewer"
+        match self {
+            GuestRole::Viewer => "viewer",
+            GuestRole::Participant => "participant",
+        }
     }
 }
 
@@ -118,6 +130,12 @@ impl TabDescriptor {
     }
 
     pub fn validate(&self) -> Result<(), ShareError> {
+        check_guest_text("tab name", &self.name, false)
+            .map_err(|_| ShareError::BadDescriptor("tab name control characters".into()))?;
+        for m in &self.included_mods {
+            check_guest_text("mod name", &m.name, false)
+                .map_err(|_| ShareError::BadDescriptor("mod name control characters".into()))?;
+        }
         if self.tab_id.trim().is_empty() || self.tab_id.chars().count() > MAX_LABEL_CHARS {
             return Err(ShareError::BadDescriptor("tab id".into()));
         }
@@ -227,11 +245,17 @@ pub enum GuestVerb {
     Diff,
     Pointer,
     Roster,
-    // Everything below is denied for a Viewer guest.
-    Input,
+    // Participant verbs (refs #832 sub-slice 1a).
+    Mark,
+    MarkClear,
     Ask,
+    AskPoll,
+    AskAnswer,
     ModClick,
+    // Denied for every guest role in this slice, by name.
+    Input,
     Handover,
+    Desktop,
     CreateShare,
     UpdateShare,
     RevokeShare,
@@ -246,30 +270,96 @@ impl GuestVerb {
             "diff" => GuestVerb::Diff,
             "pointer" => GuestVerb::Pointer,
             "roster" => GuestVerb::Roster,
-            "input" | "send" | "type" => GuestVerb::Input,
+            "mark" => GuestVerb::Mark,
+            "mark.clear" => GuestVerb::MarkClear,
             "ask" => GuestVerb::Ask,
+            "ask.poll" => GuestVerb::AskPoll,
+            "ask.answer" => GuestVerb::AskAnswer,
             "mod.click" => GuestVerb::ModClick,
+            "input" | "send" | "type" => GuestVerb::Input,
             "handover" => GuestVerb::Handover,
+            "desktop.observe" | "desktop.act" | "desktop" => GuestVerb::Desktop,
             "share.create" => GuestVerb::CreateShare,
             "share.update" => GuestVerb::UpdateShare,
             "share.revoke" => GuestVerb::RevokeShare,
             _ => GuestVerb::Unknown,
         }
     }
-    fn viewer_allowed(self) -> bool {
-        matches!(
+    /// Role/kind gate. `agent_for` is the participant guest
+    /// id a guest agent is bound to, if any: only that
+    /// agent may poll/answer that participant's `?ask`s,
+    /// and an agent guest never gains human verbs (it is
+    /// never silently master, and never asks itself).
+    fn allowed_for(self, role: GuestRole, kind: GuestKind, agent_for: Option<&str>) -> bool {
+        let watch = matches!(
             self,
             GuestVerb::Hello
                 | GuestVerb::Snapshot
                 | GuestVerb::Diff
                 | GuestVerb::Pointer
                 | GuestVerb::Roster
-        )
+        );
+        if watch {
+            return true;
+        }
+        match kind {
+            GuestKind::Agent => {
+                agent_for.is_some() && matches!(self, GuestVerb::AskPoll | GuestVerb::AskAnswer)
+            }
+            GuestKind::Human => {
+                role == GuestRole::Participant
+                    && matches!(
+                        self,
+                        GuestVerb::Mark
+                            | GuestVerb::MarkClear
+                            | GuestVerb::Ask
+                            | GuestVerb::ModClick
+                    )
+            }
+        }
+    }
+    /// Named refusal for a valid guest presenting a verb
+    /// their role/kind does not carry. Only ever returned
+    /// after the token proved valid, so it is not a
+    /// probing oracle for bad tokens.
+    fn refusal(self, role: GuestRole, kind: GuestKind) -> String {
+        let who = match kind {
+            GuestKind::Agent => "guest agent".to_string(),
+            GuestKind::Human => role.name().to_string(),
+        };
+        match self {
+            GuestVerb::Input => {
+                format!(
+                    "refused: {who} cannot type into host panes (no Editor HANDOVER in this slice)"
+                )
+            }
+            GuestVerb::Handover => {
+                "refused: HANDOVER is not available in this slice (Editor is a later slice)"
+                    .to_string()
+            }
+            GuestVerb::Desktop => {
+                "refused: desktop needs its own separate grant (view tab is not view desktop)"
+                    .to_string()
+            }
+            GuestVerb::Ask if kind == GuestKind::Agent => {
+                "refused: a guest agent answers its human's ?ask, it does not ask".to_string()
+            }
+            GuestVerb::Ask | GuestVerb::Mark | GuestVerb::MarkClear | GuestVerb::ModClick => {
+                format!("refused: {who} cannot do that (participant only)")
+            }
+            GuestVerb::AskPoll | GuestVerb::AskAnswer => {
+                "refused: only the guest's own bound agent may poll/answer ?ask".to_string()
+            }
+            GuestVerb::CreateShare | GuestVerb::UpdateShare | GuestVerb::RevokeShare => {
+                "refused: share management is owner-only".to_string()
+            }
+            _ => "refused: unknown guest verb".to_string(),
+        }
     }
     /// Verbs that name a pane and must be checked against
     /// the share's current membership.
     fn names_pane(self) -> bool {
-        matches!(self, GuestVerb::Pointer)
+        matches!(self, GuestVerb::Pointer | GuestVerb::Mark)
     }
 }
 
@@ -283,6 +373,11 @@ pub enum ShareError {
     /// One denial shape for bad/expired/revoked tokens and
     /// out-of-share panes, so a guest cannot probe which.
     Denied,
+    /// Named refusal for a proven guest whose role/kind
+    /// does not carry the verb (refs #832): a Viewer
+    /// `?ask`, Participant typing, desktop without its
+    /// separate grant. Never returned for a bad token.
+    Refused(String),
     VersionMismatch {
         guest: u64,
         daemon: u64,
@@ -300,9 +395,10 @@ impl std::fmt::Display for ShareError {
             ShareError::UnsupportedRole(name) => {
                 write!(
                     f,
-                    "role {name} is not available in this slice (viewer only)"
+                    "role {name} is not available in this slice (viewer or participant)"
                 )
             }
+            ShareError::Refused(why) => write!(f, "{why}"),
             ShareError::NoSuchShare(id) => write!(f, "no such share {id}"),
             ShareError::NoSuchGuest(id) => write!(f, "no such guest {id}"),
             ShareError::Denied => write!(f, "denied"),
@@ -333,7 +429,61 @@ struct Guest {
     /// Last pointer presence (pane, x, y, at_ms).
     /// Cleared when its pane leaves the share.
     pointer: Option<(String, u16, u16, u64)>,
+    /// For a guest agent: the participant guest id whose
+    /// `?ask`s this agent alone may poll/answer (the
+    /// guest's own agent, never the owner's). `None` for
+    /// humans and for unbound agent guests, who then get
+    /// watch verbs only.
+    agent_for: Option<String>,
 }
+
+/// One participant mark: a labelled point that stays
+/// until cleared, revoked, expired, or its pane leaves
+/// the share (refs #832 point/mark).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Mark {
+    pub guest_id: String,
+    pub label: String,
+    pub color: String,
+    pub pane: String,
+    pub x: u16,
+    pub y: u16,
+    pub note: Option<String>,
+    pub at_ms: u64,
+}
+
+/// One `?ask` from a participant to their own bound
+/// agent. Visible only to that participant and that
+/// agent: never to other guests, never on the owner
+/// socket, never routed to a host pane agent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ask {
+    pub id: String,
+    pub from_guest: String,
+    pub text: String,
+    pub answer: Option<String>,
+    pub at_ms: u64,
+}
+
+/// One declared mod action a participant invoked, queued
+/// for the host side to dispatch to the mod's QuickJS
+/// handler. The daemon checks role and that the action
+/// is declared in the relayed panel before queueing;
+/// guest code never runs (refs #832; action descriptor
+/// role/effect/confirm formalization is sub-slice 1b).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModClick {
+    pub guest_id: String,
+    pub mod_name: String,
+    pub action: String,
+    pub at_ms: u64,
+}
+
+pub const MAX_MARKS: usize = 128;
+pub const MAX_ASKS: usize = 64;
+pub const MAX_ASK_CHARS: usize = 2000;
+pub const MAX_MARK_NOTE_CHARS: usize = 140;
+pub const MAX_MOD_CLICKS: usize = 64;
 
 /// Roster row: everything a guest may see about another
 /// guest. No token, no hash, by construction.
@@ -345,6 +495,7 @@ pub struct RosterEntry {
     pub role: GuestRole,
     pub color: String,
     pub pointer: Option<(String, u16, u16, u64)>,
+    pub expires_at_ms: u64,
 }
 
 struct Share {
@@ -356,6 +507,13 @@ struct Share {
     /// by the host side (mod runs once host-side; guests
     /// only render). Keyed by mod name.
     mod_panels: std::collections::HashMap<String, serde_json::Value>,
+    /// Per-mod panel revision + declared action
+    /// descriptors extracted at push (refs #832 1b).
+    mod_panel_meta:
+        std::collections::HashMap<String, (u64, Vec<ActionDescriptor>)>,
+    marks: Vec<Mark>,
+    asks: Vec<Ask>,
+    mod_clicks: Vec<ModClick>,
 }
 
 /// Membership change from a live descriptor update, for
@@ -377,6 +535,200 @@ pub struct Authorized {
     pub share_id: String,
     pub guest_id: String,
     pub revision: u64,
+    pub role: GuestRole,
+    pub kind: GuestKind,
+    pub agent_for: Option<String>,
+}
+
+/// One declared action descriptor extracted from a
+/// relayed panel (refs #832 sub-slice 1b). The daemon
+/// checks role/effect/confirm from this stored descriptor
+/// before queueing a click for host QuickJS dispatch;
+/// a bare `on_click` string in data payloads declares
+/// nothing (1a core check replaced, -R blocker 3).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActionDescriptor {
+    pub id: String,
+    pub label: String,
+    pub role: String,
+    pub effect: String,
+    pub confirm: bool,
+}
+
+/// Annotate a relayed panel tree in place (refs #832):
+/// every node object gets a stable `id` (authored id
+/// kept, else tree path `mod:0.2.1`), and every node
+/// with an `on_click` dispatch name gets an `action`
+/// descriptor (authored descriptor kept with defaults
+/// filled, else synthesized participant/mod/no-confirm).
+/// Returns the descriptors. Bounded walk; panel was
+/// size-capped on push.
+fn annotate_panel(
+    panel: &mut serde_json::Value,
+    mod_name: &str,
+) -> Vec<ActionDescriptor> {
+    fn walk(
+        value: &mut serde_json::Value,
+        mod_name: &str,
+        path: &str,
+        depth: usize,
+        out: &mut Vec<ActionDescriptor>,
+    ) {
+        if depth > 32 {
+            return;
+        }
+        match value {
+            serde_json::Value::Object(map) => {
+                let is_node = map.contains_key("type");
+                if is_node {
+                    if !map.get("id").is_some_and(|v| v.is_string()) {
+                        map.insert(
+                            "id".into(),
+                            serde_json::json!(format!("{mod_name}:{path}")),
+                        );
+                    }
+                    let on_click = map
+                        .get("on_click")
+                        .and_then(|v| v.as_str())
+                        .map(str::to_string);
+                    if let Some(dispatch) = on_click {
+                        let label = map
+                            .get("text")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or(&dispatch)
+                            .to_string();
+                        let authored = map.get("action").and_then(|v| v.as_object()).cloned();
+                        let descriptor = match authored {
+                            Some(a) => ActionDescriptor {
+                                // Descriptor id is the dispatch
+                                // id (host handler lookup);
+                                // authored role/effect/confirm/
+                                // label are kept as restricted.
+                                id: dispatch.clone(),
+                                label: a
+                                    .get("label")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or(&label)
+                                    .to_string(),
+                                role: a
+                                    .get("role")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("participant")
+                                    .to_string(),
+                                effect: a
+                                    .get("effect")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("mod")
+                                    .to_string(),
+                                confirm: a
+                                    .get("confirm")
+                                    .and_then(|v| v.as_bool())
+                                    .unwrap_or(false),
+                            },
+                            None => ActionDescriptor {
+                                id: dispatch.clone(),
+                                label,
+                                role: "participant".into(),
+                                effect: "mod".into(),
+                                confirm: false,
+                            },
+                        };
+                        map.insert(
+                            "action".into(),
+                            serde_json::json!({
+                                "id": descriptor.id,
+                                "label": descriptor.label,
+                                "role": descriptor.role,
+                                "effect": descriptor.effect,
+                                "confirm": descriptor.confirm,
+                            }),
+                        );
+                        out.push(descriptor);
+                    }
+                }
+                let keys: Vec<String> = map.keys().cloned().collect();
+                for (i, key) in keys.iter().enumerate() {
+                    if let Some(child) = map.get_mut(key) {
+                        walk(child, mod_name, &format!("{path}.{i}"), depth + 1, out);
+                    }
+                }
+            }
+            serde_json::Value::Array(items) => {
+                for (i, item) in items.iter_mut().enumerate() {
+                    walk(item, mod_name, &format!("{path}.{i}"), depth + 1, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    walk(panel, mod_name, "0", 0, &mut out);
+    out
+}
+
+/// Node kinds a text-grid guest face cannot paint fully:
+/// named degradation, never silently dropped (refs #832).
+fn panel_degraded(panel: &serde_json::Value) -> Vec<String> {
+    fn walk(value: &serde_json::Value, depth: usize, out: &mut Vec<String>) {
+        if depth > 32 {
+            return;
+        }
+        match value {
+            serde_json::Value::Object(map) => {
+                if let Some(kind) = map.get("type").and_then(|v| v.as_str()) {
+                    let note = match kind {
+                        "canvas" => Some("canvas: text fallback on guest face"),
+                        "pty_pane" => Some("pty_pane: text lines only on guest face"),
+                        "image" | "svg" => {
+                            Some("image/svg: fallback glyph on guest face")
+                        }
+                        "flowchart" => {
+                            Some("flowchart: text summary on guest face")
+                        }
+                        "input" | "textarea" => {
+                            Some("input: read-only on guest face")
+                        }
+                        _ => None,
+                    };
+                    if let Some(note) = note {
+                        if !out.iter().any(|n| n == note) {
+                            out.push(note.to_string());
+                        }
+                    }
+                }
+                for child in map.values() {
+                    walk(child, depth + 1, out);
+                }
+            }
+            serde_json::Value::Array(items) => {
+                for item in items {
+                    walk(item, depth + 1, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    walk(panel, 0, &mut out);
+    out
+}
+
+/// Refuse terminal escape/control injection in guest-
+/// supplied text (refs #832 -R blocker): mark notes, ask
+/// text/answers, and guest labels are rendered in other
+/// people's terminals, so ESC/C0/C1/DEL never store.
+/// Ask text may keep newline/tab; nothing else.
+fn check_guest_text(what: &str, text: &str, allow_newline_tab: bool) -> Result<(), ShareError> {
+    let bad = text.chars().any(|c| {
+        (c.is_control() && !(allow_newline_tab && matches!(c, '\n' | '\t')))
+            || ('\u{80}'..='\u{9f}').contains(&c)
+    });
+    if bad {
+        return Err(ShareError::Refused(format!(
+            "refused: {what} contains terminal control characters"
+        )));
+    }
+    Ok(())
 }
 
 /// Pointer colours cycle per guest so two guests never
@@ -391,6 +743,7 @@ pub struct ShareStore {
     shares: HashMap<String, Share>,
     next_share: u64,
     next_guest: u64,
+    next_ask: u64,
     /// LAN endpoint (addr, cert fingerprint hex) when
     /// the daemon was started with --tab-share-listen.
     lan: Option<(String, String)>,
@@ -413,6 +766,10 @@ impl ShareStore {
                 revision: 1,
                 guests: Vec::new(),
                 mod_panels: std::collections::HashMap::new(),
+                mod_panel_meta: std::collections::HashMap::new(),
+                marks: Vec::new(),
+                asks: Vec::new(),
+                mod_clicks: Vec::new(),
             },
         );
         Ok(id)
@@ -456,6 +813,7 @@ impl ShareStore {
                 }
             }
         }
+        share.marks.retain(|m| !removed.contains(&m.pane));
         share.descriptor = descriptor;
         share.revision += 1;
         Ok(MembershipChange {
@@ -496,12 +854,67 @@ impl ShareStore {
         now_ms: u64,
         require_accept: bool,
     ) -> Result<(String, String), ShareError> {
-        let mut raw = [0u8; 32];
-        fill_entropy(&mut raw)?;
-        self.mint_guest_with_token_accept(
+        self.mint_guest_role(
             share_id,
             label,
             kind,
+            GuestRole::Viewer,
+            None,
+            ttl_ms,
+            now_ms,
+            require_accept,
+        )
+    }
+
+    /// Mint a guest with an explicit role (refs #832).
+    /// `agent_for` binds a guest agent to the participant
+    /// whose `?ask`s it alone may answer; it is refused
+    /// for humans and for a target that is not a live
+    /// participant human on this share, so an agent can
+    /// never be bound to the owner or to a Viewer.
+    #[allow(clippy::too_many_arguments)]
+    pub fn mint_guest_role(
+        &mut self,
+        share_id: &str,
+        label: &str,
+        kind: GuestKind,
+        role: GuestRole,
+        agent_for: Option<&str>,
+        ttl_ms: u64,
+        now_ms: u64,
+        require_accept: bool,
+    ) -> Result<(String, String), ShareError> {
+        if let Some(target) = agent_for {
+            if kind != GuestKind::Agent {
+                return Err(ShareError::BadDescriptor(
+                    "agent_for is only for a guest agent".into(),
+                ));
+            }
+            let share = self
+                .shares
+                .get(share_id)
+                .ok_or_else(|| ShareError::NoSuchShare(share_id.to_string()))?;
+            let ok = share.guests.iter().any(|g| {
+                g.id == target
+                    && g.kind == GuestKind::Human
+                    && g.role == GuestRole::Participant
+                    && !g.revoked
+                    && now_ms < g.expires_at_ms
+            });
+            if !ok {
+                return Err(ShareError::BadDescriptor(
+                    "agent_for must name a live participant guest on this share".into(),
+                ));
+            }
+        }
+        let mut raw = [0u8; 32];
+        fill_entropy(&mut raw)?;
+        self.mint_guest_with_token_role(
+            share_id,
+            label,
+            kind,
+            role,
+            agent_for.map(str::to_string),
             ttl_ms,
             now_ms,
             &raw,
@@ -533,14 +946,27 @@ impl ShareStore {
         now_ms: u64,
         raw_token: &[u8; 32],
     ) -> Result<(String, String), ShareError> {
-        self.mint_guest_with_token_accept(share_id, label, kind, ttl_ms, now_ms, raw_token, false)
+        self.mint_guest_with_token_role(
+            share_id,
+            label,
+            kind,
+            GuestRole::Viewer,
+            None,
+            ttl_ms,
+            now_ms,
+            raw_token,
+            false,
+        )
     }
 
-    fn mint_guest_with_token_accept(
+    #[allow(clippy::too_many_arguments)]
+    fn mint_guest_with_token_role(
         &mut self,
         share_id: &str,
         label: &str,
         kind: GuestKind,
+        role: GuestRole,
+        agent_for: Option<String>,
         ttl_ms: u64,
         now_ms: u64,
         raw_token: &[u8; 32],
@@ -549,6 +975,7 @@ impl ShareStore {
         if label.trim().is_empty() || label.chars().count() > MAX_LABEL_CHARS {
             return Err(ShareError::BadDescriptor("guest label".into()));
         }
+        check_guest_text("guest label", label, false)?;
         if ttl_ms == 0 {
             return Err(ShareError::BadDescriptor("guest ttl".into()));
         }
@@ -563,13 +990,14 @@ impl ShareStore {
             id: guest_id.clone(),
             label: label.to_string(),
             kind,
-            role: GuestRole::Viewer,
+            role,
             color,
             token_hash: sha256(raw_token),
             expires_at_ms: now_ms.saturating_add(ttl_ms),
             revoked: false,
             accepted: !require_accept,
             pointer: None,
+            agent_for,
         });
         Ok((guest_id, hex(raw_token)))
     }
@@ -587,7 +1015,39 @@ impl ShareStore {
             .find(|g| g.id == guest_id)
             .ok_or_else(|| ShareError::NoSuchGuest(guest_id.to_string()))?;
         guest.revoked = true;
+        guest.pointer = None;
+        // Revoke cuts the guest immediately and clears
+        // everything they left in the share (refs #832):
+        // marks, their ?ask thread, queued mod clicks.
+        share.marks.retain(|m| m.guest_id != guest_id);
+        share.asks.retain(|a| a.from_guest != guest_id);
+        share.mod_clicks.retain(|c| c.guest_id != guest_id);
         Ok(())
+    }
+
+    /// Drop marks/asks/clicks/pointers of guests whose
+    /// invite has expired, so expiry clears the guest
+    /// cache the same way revoke does (refs #832).
+    pub fn purge_expired(&mut self, share_id: &str, now_ms: u64) {
+        if let Some(share) = self.shares.get_mut(share_id) {
+            let dead: Vec<String> = share
+                .guests
+                .iter()
+                .filter(|g| g.revoked || now_ms >= g.expires_at_ms)
+                .map(|g| g.id.clone())
+                .collect();
+            if dead.is_empty() {
+                return;
+            }
+            for guest in &mut share.guests {
+                if dead.contains(&guest.id) {
+                    guest.pointer = None;
+                }
+            }
+            share.marks.retain(|m| !dead.contains(&m.guest_id));
+            share.asks.retain(|a| !dead.contains(&a.from_guest));
+            share.mod_clicks.retain(|c| !dead.contains(&c.guest_id));
+        }
     }
 
     pub fn roster(&self, share_id: &str, now_ms: u64) -> Result<Vec<RosterEntry>, ShareError> {
@@ -606,6 +1066,7 @@ impl ShareStore {
                 role: g.role,
                 color: g.color.clone(),
                 pointer: g.pointer.clone(),
+                expires_at_ms: g.expires_at_ms,
             })
             .collect())
     }
@@ -635,8 +1096,8 @@ impl ShareStore {
         &mut self,
         share_id: &str,
         mod_name: &str,
-        panel: serde_json::Value,
-    ) -> Result<(), ShareError> {
+        mut panel: serde_json::Value,
+    ) -> Result<u64, ShareError> {
         let share = self
             .shares
             .get_mut(share_id)
@@ -654,8 +1115,48 @@ impl ShareStore {
         if panel.to_string().len() > 64 * 1024 {
             return Err(ShareError::BadDescriptor("mod panel too large".into()));
         }
+        let descriptors = annotate_panel(&mut panel, mod_name);
+        let revision = share
+            .mod_panel_meta
+            .get(mod_name)
+            .map(|(r, _)| r + 1)
+            .unwrap_or(1);
+        share
+            .mod_panel_meta
+            .insert(mod_name.to_string(), (revision, descriptors));
         share.mod_panels.insert(mod_name.to_string(), panel);
-        Ok(())
+        Ok(revision)
+    }
+
+    /// Relayed panels with revision + descriptors, for
+    /// snapshot/diff (refs #832): guests render the
+    /// annotated tree and know its revision; descriptors
+    /// say which actions exist and what they need.
+    pub fn mod_panels_wire(&self, share_id: &str) -> serde_json::Value {
+        let Some(share) = self.shares.get(share_id) else {
+            return serde_json::json!({});
+        };
+        let mut out = serde_json::Map::new();
+        for (name, tree) in &share.mod_panels {
+            let (revision, descriptors) = share
+                .mod_panel_meta
+                .get(name)
+                .cloned()
+                .unwrap_or((0, Vec::new()));
+            out.insert(
+                name.clone(),
+                serde_json::json!({
+                    "revision": revision,
+                    "tree": tree,
+                    "actions": descriptors.iter().map(|d| serde_json::json!({
+                        "id": d.id, "label": d.label, "role": d.role,
+                        "effect": d.effect, "confirm": d.confirm,
+                    })).collect::<Vec<_>>(),
+                    "degraded": panel_degraded(tree),
+                }),
+            );
+        }
+        serde_json::Value::Object(out)
     }
 
     pub fn mod_panels(
@@ -665,6 +1166,40 @@ impl ShareStore {
         self.shares
             .get(share_id)
             .map(|s| s.mod_panels.clone())
+            .unwrap_or_default()
+    }
+
+    /// Named degradation notes for this share's panels
+    /// on a text-grid guest face (refs #832).
+    pub fn degraded_notes(&self, share_id: &str) -> Vec<String> {
+        let Some(share) = self.shares.get(share_id) else {
+            return Vec::new();
+        };
+        let mut out: Vec<String> = Vec::new();
+        for tree in share.mod_panels.values() {
+            for note in panel_degraded(tree) {
+                if !out.contains(&note) {
+                    out.push(note);
+                }
+            }
+        }
+        out
+    }
+
+    pub fn share_ids(&self) -> Vec<String> {
+        self.shares.keys().cloned().collect()
+    }
+
+    pub fn included_mod_names(&self, share_id: &str) -> Vec<String> {
+        self.shares
+            .get(share_id)
+            .map(|s| {
+                s.descriptor
+                    .included_mods
+                    .iter()
+                    .map(|m| m.name.clone())
+                    .collect()
+            })
             .unwrap_or_default()
     }
 
@@ -689,9 +1224,6 @@ impl ShareStore {
         pane: Option<&str>,
         now_ms: u64,
     ) -> Result<Authorized, ShareError> {
-        if !verb.viewer_allowed() {
-            return Err(ShareError::Denied);
-        }
         let raw = unhex32(token_hex).ok_or(ShareError::Denied)?;
         let presented = sha256(&raw);
         for share in self.shares.values() {
@@ -708,6 +1240,12 @@ impl ShareStore {
                 if !guest.accepted && verb != GuestVerb::Hello {
                     return Err(ShareError::Denied);
                 }
+                // Role/kind gate (refs #832), checked only
+                // after the token proved valid so a named
+                // refusal never oracles a bad token.
+                if !verb.allowed_for(guest.role, guest.kind, guest.agent_for.as_deref()) {
+                    return Err(ShareError::Refused(verb.refusal(guest.role, guest.kind)));
+                }
                 if verb.names_pane() {
                     let pane = pane.ok_or(ShareError::Denied)?;
                     if !share.descriptor.tree.contains(pane) {
@@ -718,10 +1256,276 @@ impl ShareStore {
                     share_id: share.id.clone(),
                     guest_id: guest.id.clone(),
                     revision: share.revision,
+                    role: guest.role,
+                    kind: guest.kind,
+                    agent_for: guest.agent_for.clone(),
                 });
             }
         }
         Err(ShareError::Denied)
+    }
+
+    /// Participant mark (caller authorized verb + pane).
+    pub fn add_mark(
+        &mut self,
+        share_id: &str,
+        guest_id: &str,
+        pane: &str,
+        x: u16,
+        y: u16,
+        note: Option<String>,
+        now_ms: u64,
+    ) -> Result<(), ShareError> {
+        if note
+            .as_deref()
+            .is_some_and(|n| n.chars().count() > MAX_MARK_NOTE_CHARS)
+        {
+            return Err(ShareError::BadDescriptor("mark note too long".into()));
+        }
+        if let Some(note) = note.as_deref() {
+            check_guest_text("mark note", note, false)?;
+        }
+        let share = self
+            .shares
+            .get_mut(share_id)
+            .ok_or_else(|| ShareError::NoSuchShare(share_id.to_string()))?;
+        let (label, color) = share
+            .guests
+            .iter()
+            .find(|g| g.id == guest_id)
+            .map(|g| (g.label.clone(), g.color.clone()))
+            .ok_or_else(|| ShareError::NoSuchGuest(guest_id.to_string()))?;
+        if share.marks.len() >= MAX_MARKS {
+            share.marks.remove(0);
+        }
+        share.marks.push(Mark {
+            guest_id: guest_id.to_string(),
+            label,
+            color,
+            pane: pane.to_string(),
+            x,
+            y,
+            note,
+            at_ms: now_ms,
+        });
+        Ok(())
+    }
+
+    pub fn clear_marks(&mut self, share_id: &str, guest_id: &str) {
+        if let Some(share) = self.shares.get_mut(share_id) {
+            share.marks.retain(|m| m.guest_id != guest_id);
+        }
+    }
+
+    pub fn marks(&self, share_id: &str) -> Vec<Mark> {
+        self.shares
+            .get(share_id)
+            .map(|s| s.marks.clone())
+            .unwrap_or_default()
+    }
+
+    /// Participant `?ask` to their own bound agent. The
+    /// ask is stored per participant; only that
+    /// participant and their bound agent can read it.
+    pub fn add_ask(
+        &mut self,
+        share_id: &str,
+        guest_id: &str,
+        text: &str,
+        now_ms: u64,
+    ) -> Result<String, ShareError> {
+        let text = text.trim();
+        if text.is_empty() || text.chars().count() > MAX_ASK_CHARS {
+            return Err(ShareError::BadDescriptor("ask text".into()));
+        }
+        check_guest_text("ask text", text, true)?;
+        self.next_ask += 1;
+        let id = format!("ask-{}", self.next_ask);
+        let share = self
+            .shares
+            .get_mut(share_id)
+            .ok_or_else(|| ShareError::NoSuchShare(share_id.to_string()))?;
+        if share.asks.len() >= MAX_ASKS {
+            share.asks.remove(0);
+        }
+        share.asks.push(Ask {
+            id: id.clone(),
+            from_guest: guest_id.to_string(),
+            text: text.to_string(),
+            answer: None,
+            at_ms: now_ms,
+        });
+        Ok(id)
+    }
+
+    /// Asks visible to one guest: a participant sees
+    /// their own thread; a bound agent sees its human's.
+    /// Everyone else (Viewer, other guests, owner) sees
+    /// none — there is no owner read path by construction.
+    pub fn asks_for(&self, share_id: &str, auth: &Authorized) -> Vec<Ask> {
+        let owner = match auth.kind {
+            GuestKind::Human => Some(auth.guest_id.as_str()),
+            GuestKind::Agent => auth.agent_for.as_deref(),
+        };
+        let Some(owner) = owner else {
+            return Vec::new();
+        };
+        if auth.kind == GuestKind::Human && auth.role != GuestRole::Participant {
+            return Vec::new();
+        }
+        self.shares
+            .get(share_id)
+            .map(|s| {
+                s.asks
+                    .iter()
+                    .filter(|a| a.from_guest == owner)
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Bound agent answers one of its human's asks.
+    /// Answering another participant's ask is refused.
+    pub fn answer_ask(
+        &mut self,
+        share_id: &str,
+        auth: &Authorized,
+        ask_id: &str,
+        text: &str,
+    ) -> Result<(), ShareError> {
+        let text = text.trim();
+        if text.is_empty() || text.chars().count() > MAX_ASK_CHARS {
+            return Err(ShareError::BadDescriptor("answer text".into()));
+        }
+        check_guest_text("answer text", text, true)?;
+        let owner = auth.agent_for.as_deref().ok_or_else(|| {
+            ShareError::Refused(GuestVerb::AskAnswer.refusal(auth.role, auth.kind))
+        })?;
+        let share = self
+            .shares
+            .get_mut(share_id)
+            .ok_or_else(|| ShareError::NoSuchShare(share_id.to_string()))?;
+        let ask = share
+            .asks
+            .iter_mut()
+            .find(|a| a.id == ask_id && a.from_guest == owner)
+            .ok_or(ShareError::Denied)?;
+        ask.answer = Some(text.to_string());
+        Ok(())
+    }
+
+    /// Participant invokes a declared mod action. The
+    /// daemon checks the stored action descriptor
+    /// (refs #832 1b) before queueing for host QuickJS
+    /// dispatch: mod included, descriptor declared,
+    /// descriptor role carried by this guest, effect
+    /// `mod` only (pane-input/desktop/owner/exec refused
+    /// by name), confirm satisfied. Guest code never
+    /// runs; dispatch wiring is the host-surface slice,
+    /// queued clicks drain via owner `mod.clicks`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn queue_mod_click(
+        &mut self,
+        share_id: &str,
+        guest_id: &str,
+        role: GuestRole,
+        mod_name: &str,
+        action: &str,
+        confirmed: bool,
+        now_ms: u64,
+    ) -> Result<(), ShareError> {
+        let share = self
+            .shares
+            .get_mut(share_id)
+            .ok_or_else(|| ShareError::NoSuchShare(share_id.to_string()))?;
+        if !share
+            .descriptor
+            .included_mods
+            .iter()
+            .any(|m| m.name == mod_name)
+        {
+            return Err(ShareError::Refused(format!(
+                "refused: mod {mod_name} is not included in this share"
+            )));
+        }
+        let descriptor = share
+            .mod_panel_meta
+            .get(mod_name)
+            .and_then(|(_, ds)| ds.iter().find(|d| d.id == action).cloned());
+        let Some(descriptor) = descriptor else {
+            return Err(ShareError::Refused(format!(
+                "refused: action {action} is not declared by mod {mod_name}"
+            )));
+        };
+        let role_ok = match descriptor.role.as_str() {
+            "viewer" => true,
+            "participant" => role == GuestRole::Participant,
+            other => {
+                return Err(ShareError::Refused(format!(
+                    "refused: action {action} needs role {other}, not available to guests"
+                )))
+            }
+        };
+        if !role_ok {
+            return Err(ShareError::Refused(format!(
+                "refused: action {action} needs {} (you are {})",
+                descriptor.role,
+                role.name()
+            )));
+        }
+        if descriptor.effect != "mod" {
+            return Err(ShareError::Refused(format!(
+                "refused: action {action} effect {} is not guest-invokable (mod-local only)",
+                descriptor.effect
+            )));
+        }
+        if descriptor.confirm && !confirmed {
+            return Err(ShareError::Refused(format!(
+                "refused: action {action} needs confirm first"
+            )));
+        }
+        if share.mod_clicks.len() >= MAX_MOD_CLICKS {
+            share.mod_clicks.remove(0);
+        }
+        share.mod_clicks.push(ModClick {
+            guest_id: guest_id.to_string(),
+            mod_name: mod_name.to_string(),
+            action: action.to_string(),
+            at_ms: now_ms,
+        });
+        Ok(())
+    }
+
+    /// Host side drains queued participant mod clicks to
+    /// dispatch to the mods' QuickJS handlers.
+    pub fn drain_mod_clicks(&mut self, share_id: &str) -> Vec<ModClick> {
+        self.shares
+            .get_mut(share_id)
+            .map(|s| std::mem::take(&mut s.mod_clicks))
+            .unwrap_or_default()
+    }
+
+    /// Drain only one mod's queued clicks (dispatch loop
+    /// must never drop another mod's clicks).
+    pub fn drain_mod_clicks_for(
+        &mut self,
+        share_id: &str,
+        mod_name: &str,
+    ) -> Vec<ModClick> {
+        let Some(share) = self.shares.get_mut(share_id) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        share.mod_clicks.retain(|click| {
+            if click.mod_name == mod_name {
+                out.push(click.clone());
+                false
+            } else {
+                true
+            }
+        });
+        out
     }
 
     /// Guest hello version gate, kept beside authorize so
@@ -886,11 +1690,14 @@ mod tests {
             GuestVerb::RevokeShare,
             GuestVerb::Unknown,
         ] {
-            assert_eq!(
-                store.authorize(&token, verb, Some("a"), 2_000),
-                Err(ShareError::Denied),
-                "{verb:?} must be denied for a Viewer"
-            );
+            // Named refusal for a proven Viewer (refs
+            // #832), never silently dropped.
+            match store.authorize(&token, verb, Some("a"), 2_000) {
+                Err(ShareError::Refused(why)) => {
+                    assert!(why.starts_with("refused:"), "{verb:?}: {why}")
+                }
+                other => panic!("{verb:?} must be refused for a Viewer, got {other:?}"),
+            }
         }
         // Wire names map onto the same deny path.
         assert_eq!(GuestVerb::parse("send"), GuestVerb::Input);
@@ -1109,15 +1916,30 @@ mod tests {
         let roster = store.roster(&share, 1).unwrap();
         assert_eq!(roster[0].kind, GuestKind::Agent);
         assert_eq!(roster[0].role, GuestRole::Viewer);
-        // No input, no ask, no handover for the agent guest.
-        for verb in [GuestVerb::Input, GuestVerb::Ask, GuestVerb::Handover] {
-            assert_eq!(
-                store.authorize(&token, verb, Some("a"), 1),
-                Err(ShareError::Denied)
-            );
+        // No input, no ask, no handover for the agent
+        // guest: named refusal, never silently dropped
+        // (refs #832). An unbound agent cannot poll either.
+        for verb in [
+            GuestVerb::Input,
+            GuestVerb::Ask,
+            GuestVerb::Handover,
+            GuestVerb::AskPoll,
+            GuestVerb::ModClick,
+            GuestVerb::Desktop,
+        ] {
+            match store.authorize(&token, verb, Some("a"), 1) {
+                Err(ShareError::Refused(why)) => {
+                    assert!(why.starts_with("refused:"), "{why}")
+                }
+                other => panic!("{verb:?} should be refused by name, got {other:?}"),
+            }
         }
-        // Later-slice roles do not parse into Viewer.
-        assert!(GuestRole::parse("participant").is_err());
+        // Participant parses (refs #832); Editor still
+        // does not parse into a lesser role.
+        assert_eq!(
+            GuestRole::parse("participant").unwrap(),
+            GuestRole::Participant
+        );
         assert!(GuestRole::parse("editor").is_err());
         assert_eq!(GuestRole::parse("viewer").unwrap(), GuestRole::Viewer);
     }
@@ -1298,6 +2120,14 @@ pub fn handle_owner_line(store: &mut ShareStore, line: &str, now_ms: u64) -> Str
     let id = req.get("id").cloned().unwrap_or(serde_json::Value::Null);
     let verb = req.get("verb").and_then(|v| v.as_str()).unwrap_or("");
     let str_field = |name: &str| req.get(name).and_then(|v| v.as_str()).map(str::to_string);
+    // Role for guest.mint / guest.invite (refs #832):
+    // default viewer; editor/unknown refused by name.
+    let role_field = |req: &serde_json::Value| -> Result<GuestRole, ShareError> {
+        match req.get("role").and_then(|v| v.as_str()) {
+            None => Ok(GuestRole::Viewer),
+            Some(name) => GuestRole::parse(name),
+        }
+    };
     let result: Result<serde_json::Value, ShareError> = (|| match verb {
         "hello" => {
             let version = req.get("version").and_then(|v| v.as_u64()).unwrap_or(0);
@@ -1362,8 +2192,18 @@ pub fn handle_owner_line(store: &mut ShareStore, line: &str, now_ms: u64) -> Str
                 .get("require_accept")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false);
-            let (guest_id, token) =
-                store.mint_guest_accept(&share, &label, kind, ttl_ms, now_ms, require_accept)?;
+            let role = role_field(&req)?;
+            let agent_for = str_field("agent_for");
+            let (guest_id, token) = store.mint_guest_role(
+                &share,
+                &label,
+                kind,
+                role,
+                agent_for.as_deref(),
+                ttl_ms,
+                now_ms,
+                require_accept,
+            )?;
             // Token shown once, to the owner, over the
             // owner-only socket. Never listed again. The
             // label may bind a named member identity for
@@ -1373,7 +2213,7 @@ pub fn handle_owner_line(store: &mut ShareStore, line: &str, now_ms: u64) -> Str
                 "share": share,
                 "guest": guest_id,
                 "token": token,
-                "role": GuestRole::Viewer.name(),
+                "role": role.name(),
                 "kind": kind.name(),
                 "expires_at_ms": now_ms.saturating_add(ttl_ms),
                 "accepted": !require_accept,
@@ -1388,8 +2228,11 @@ pub fn handle_owner_line(store: &mut ShareStore, line: &str, now_ms: u64) -> Str
                 .get("panel")
                 .cloned()
                 .ok_or_else(|| ShareError::BadDescriptor("panel".into()))?;
-            store.set_mod_panel(&share, &mod_name, panel)?;
-            Ok(serde_json::json!({"share": share, "mod": mod_name, "relayed": true}))
+            let revision = store.set_mod_panel(&share, &mod_name, panel)?;
+            Ok(serde_json::json!({
+                "share": share, "mod": mod_name,
+                "relayed": true, "revision": revision,
+            }))
         }
         "guest.invite" => {
             // Mint + package as an invite the guest can
@@ -1417,15 +2260,25 @@ pub fn handle_owner_line(store: &mut ShareStore, line: &str, now_ms: u64) -> Str
                 .unwrap_or(false);
             let socket =
                 str_field("socket").ok_or_else(|| ShareError::BadDescriptor("socket".into()))?;
-            let (guest_id, token) =
-                store.mint_guest_accept(&share, &label, kind, ttl_ms, now_ms, require_accept)?;
+            let role = role_field(&req)?;
+            let agent_for = str_field("agent_for");
+            let (guest_id, token) = store.mint_guest_role(
+                &share,
+                &label,
+                kind,
+                role,
+                agent_for.as_deref(),
+                ttl_ms,
+                now_ms,
+                require_accept,
+            )?;
             let invite = format_local_tab_invite(&share, &socket, &token);
             Ok(serde_json::json!({
                 "share": share,
                 "guest": guest_id,
                 "invite": invite,
                 "qr": crate::sharing::qr_lines(&invite),
-                "role": GuestRole::Viewer.name(),
+                "role": role.name(),
                 "kind": kind.name(),
                 "expires_at_ms": now_ms.saturating_add(ttl_ms),
                 "accepted": !require_accept,
@@ -1459,9 +2312,31 @@ pub fn handle_owner_line(store: &mut ShareStore, line: &str, now_ms: u64) -> Str
                     "kind": r.kind.name(),
                     "role": r.role.name(),
                     "color": r.color,
+                    "expires_at_ms": r.expires_at_ms,
+                })).collect::<Vec<_>>(),
+                "marks": marks_json(&store.marks(&share)),
+            }))
+        }
+        "mod.clicks" => {
+            // Host drains participant-declared mod actions
+            // to dispatch to QuickJS handlers host-side.
+            let share =
+                str_field("share").ok_or_else(|| ShareError::BadDescriptor("share".into()))?;
+            let clicks = store.drain_mod_clicks(&share);
+            Ok(serde_json::json!({
+                "share": share,
+                "clicks": clicks.iter().map(|c| serde_json::json!({
+                    "guest": c.guest_id, "mod": c.mod_name,
+                    "action": c.action, "at_ms": c.at_ms,
                 })).collect::<Vec<_>>()
             }))
         }
+        // ?ask belongs to the guest and their own agent:
+        // the owner socket has no read/answer path, by name.
+        "ask" | "ask.list" | "ask.poll" | "ask.answer" => Err(ShareError::Refused(
+            "refused: ?ask goes to the guest's own agent; the owner cannot read or answer it"
+                .into(),
+        )),
         // Guest verbs do not belong on the owner socket,
         // and unknown verbs are errors, never ignored.
         "snapshot" | "diff" | "pointer" | "roster" => Err(ShareError::BadDescriptor(format!(
@@ -1716,10 +2591,12 @@ mod owner_tests {
             assert!(guard
                 .authorize(&token, GuestVerb::Pointer, Some("a"), now)
                 .is_ok());
-            assert_eq!(
-                guard.authorize(&token, GuestVerb::Input, Some("a"), now),
-                Err(ShareError::Denied)
-            );
+            match guard.authorize(&token, GuestVerb::Input, Some("a"), now) {
+                Err(ShareError::Refused(why)) => {
+                    assert!(why.contains("cannot type"), "{why}")
+                }
+                other => panic!("agent input must be refused by name, got {other:?}"),
+            }
         }
 
         // List/roster carry no token material.
@@ -1823,10 +2700,12 @@ mod accept_tests {
         };
         let share = store.create_share(descriptor).unwrap();
         let (guest, token) = store
-            .mint_guest_with_token_accept(
+            .mint_guest_with_token_role(
                 &share,
                 "member-alice",
                 GuestKind::Human,
+                GuestRole::Viewer,
+                None,
                 60_000,
                 0,
                 &[5u8; 32],
@@ -1890,6 +2769,12 @@ pub struct GuestSession {
     guest_id: String,
     last_revision: u64,
     last_panes: std::collections::HashMap<String, Option<String>>,
+    /// Face capabilities declared at hello (refs #832):
+    /// e.g. point/mark/ask/actions/tone. Empty = legacy
+    /// face, everything allowed it could do before; a
+    /// declared list missing `actions` gets mod.click
+    /// refused by name (honest degradation).
+    capabilities: Vec<String>,
 }
 
 fn guest_err(id: &serde_json::Value) -> String {
@@ -1897,11 +2782,17 @@ fn guest_err(id: &serde_json::Value) -> String {
     serde_json::json!({"id": id, "ok": false, "error": "denied"}).to_string()
 }
 
+fn guest_refused(id: &serde_json::Value, why: &str) -> String {
+    // Named refusal, only for a proven guest (refs #832).
+    serde_json::json!({"id": id, "ok": false, "error": why}).to_string()
+}
+
 fn snapshot_payload(
     store: &ShareStore,
     share_id: &str,
     source: &dyn PaneSource,
     now_ms: u64,
+    auth: &Authorized,
 ) -> Result<
     (
         u64,
@@ -1938,10 +2829,45 @@ fn snapshot_payload(
             "descriptor": descriptor.to_json(),
             "panes": panes,
             "roster": roster_json(&roster),
-            "mods": store.mod_panels(share_id),
+            "mods": store.mod_panels_wire(share_id),
+            "marks": marks_json(&store.marks(share_id)),
+            // Only this guest's own ?ask thread (or its
+            // bound human's); empty for everyone else.
+            "asks": asks_json(&store.asks_for(share_id, auth)),
+            "role": auth.role.name(),
+            "kind": auth.kind.name(),
+            "degraded": store.degraded_notes(share_id),
         }),
         sent,
     ))
+}
+
+fn marks_json(marks: &[Mark]) -> serde_json::Value {
+    serde_json::Value::Array(
+        marks
+            .iter()
+            .map(|m| {
+                serde_json::json!({
+                    "guest": m.guest_id, "label": m.label, "color": m.color,
+                    "pane": m.pane, "x": m.x, "y": m.y,
+                    "note": m.note, "at_ms": m.at_ms,
+                })
+            })
+            .collect(),
+    )
+}
+
+fn asks_json(asks: &[Ask]) -> serde_json::Value {
+    serde_json::Value::Array(
+        asks.iter()
+            .map(|a| {
+                serde_json::json!({
+                    "id": a.id, "from": a.from_guest, "text": a.text,
+                    "answer": a.answer, "at_ms": a.at_ms,
+                })
+            })
+            .collect(),
+    )
 }
 
 fn roster_json(roster: &[RosterEntry]) -> serde_json::Value {
@@ -1952,6 +2878,7 @@ fn roster_json(roster: &[RosterEntry]) -> serde_json::Value {
                 serde_json::json!({
                     "guest": r.guest_id, "label": r.label,
                     "kind": r.kind.name(), "role": r.role.name(), "color": r.color,
+                    "expires_at_ms": r.expires_at_ms,
                     "pointer": r.pointer.as_ref().map(|(pane, x, y, at)| {
                         serde_json::json!({"pane": pane, "x": x, "y": y, "at_ms": at})
                     }),
@@ -1991,6 +2918,16 @@ pub fn handle_guest_line(
             .and_then(|v| v.as_str())
             .unwrap_or("")
             .to_string();
+        let capabilities: Vec<String> = req
+            .get("capabilities")
+            .and_then(|v| v.as_array())
+            .map(|rows| {
+                rows.iter()
+                    .filter_map(|r| r.as_str().map(str::to_string))
+                    .take(16)
+                    .collect()
+            })
+            .unwrap_or_default();
         return match store.authorize(&token, GuestVerb::Hello, None, now_ms) {
             Ok(auth) => {
                 *session = Some(GuestSession {
@@ -1999,6 +2936,7 @@ pub fn handle_guest_line(
                     guest_id: auth.guest_id.clone(),
                     last_revision: 0,
                     last_panes: std::collections::HashMap::new(),
+                    capabilities: capabilities.clone(),
                 });
                 owner_ok(
                     &id,
@@ -2007,7 +2945,13 @@ pub fn handle_guest_line(
                         "share": auth.share_id,
                         "guest": auth.guest_id,
                         "revision": auth.revision,
-                        "role": GuestRole::Viewer.name(),
+                        "role": auth.role.name(),
+                        "kind": auth.kind.name(),
+                        // UiNode protocol (refs #832): what
+                        // this daemon/face pair can do, and
+                        // what degrades by name.
+                        "capabilities": capabilities,
+                        "degraded": store.degraded_notes(&auth.share_id),
                     }),
                 )
             }
@@ -2016,11 +2960,13 @@ pub fn handle_guest_line(
     }
 
     let sess = session.as_mut().unwrap();
+    store.purge_expired(&sess.share_id.clone(), now_ms);
     // Re-authorize every verb: revoke, expiry, accept
     // state and membership are checked as they are now.
     let pane = req.get("pane").and_then(|v| v.as_str());
     let auth = match store.authorize(&sess.token, verb, pane, now_ms) {
         Ok(a) if a.share_id == sess.share_id && a.guest_id == sess.guest_id => a,
+        Err(ShareError::Refused(why)) => return guest_refused(&id, &why),
         _ => return guest_err(&id),
     };
     match verb {
@@ -2028,7 +2974,8 @@ pub fn handle_guest_line(
             &id,
             serde_json::json!({"version": TAB_SHARE_PROTOCOL_VERSION, "revision": auth.revision}),
         ),
-        GuestVerb::Snapshot => match snapshot_payload(store, &sess.share_id, source, now_ms) {
+        GuestVerb::Snapshot => match snapshot_payload(store, &sess.share_id, source, now_ms, &auth)
+        {
             Ok((revision, payload, sent)) => {
                 sess.last_revision = revision;
                 sess.last_panes = sent;
@@ -2036,7 +2983,7 @@ pub fn handle_guest_line(
             }
             Err(_) => guest_err(&id),
         },
-        GuestVerb::Diff => match snapshot_payload(store, &sess.share_id, source, now_ms) {
+        GuestVerb::Diff => match snapshot_payload(store, &sess.share_id, source, now_ms, &auth) {
             Ok((revision, payload, sent)) => {
                 let mut changed = serde_json::Map::new();
                 for (pane, text) in &sent {
@@ -2069,6 +3016,8 @@ pub fn handle_guest_line(
                         "removed": removed,
                         "roster": payload["roster"].clone(),
                         "mods": payload["mods"].clone(),
+                        "marks": payload["marks"].clone(),
+                        "asks": payload["asks"].clone(),
                     }),
                 )
             }
@@ -2093,6 +3042,96 @@ pub fn handle_guest_line(
                     )
                 }
                 _ => guest_err(&id),
+            }
+        }
+        GuestVerb::Mark => {
+            let x = req.get("x").and_then(|v| v.as_u64());
+            let y = req.get("y").and_then(|v| v.as_u64());
+            let note = req.get("note").and_then(|v| v.as_str()).map(str::to_string);
+            match (pane, x, y) {
+                (Some(pane), Some(x), Some(y)) if x <= u16::MAX as u64 && y <= u16::MAX as u64 => {
+                    match store.add_mark(
+                        &sess.share_id.clone(),
+                        &sess.guest_id.clone(),
+                        pane,
+                        x as u16,
+                        y as u16,
+                        note,
+                        now_ms,
+                    ) {
+                        Ok(()) => owner_ok(
+                            &id,
+                            serde_json::json!({"pane": pane, "x": x, "y": y, "guest": sess.guest_id}),
+                        ),
+                        Err(ShareError::Refused(why)) => guest_refused(&id, &why),
+                        Err(e) => guest_refused(&id, &e.to_string()),
+                    }
+                }
+                _ => guest_err(&id),
+            }
+        }
+        GuestVerb::MarkClear => {
+            store.clear_marks(&sess.share_id.clone(), &sess.guest_id.clone());
+            owner_ok(&id, serde_json::json!({"cleared": true}))
+        }
+        GuestVerb::Ask => {
+            let text = req.get("text").and_then(|v| v.as_str()).unwrap_or("");
+            match store.add_ask(&sess.share_id.clone(), &sess.guest_id.clone(), text, now_ms) {
+                Ok(ask_id) => owner_ok(
+                    &id,
+                    serde_json::json!({
+                        "ask": ask_id,
+                        // Named routing: guest's own agent,
+                        // never the owner's, never a pane.
+                        "to": "your own agent",
+                    }),
+                ),
+                Err(e) => guest_refused(&id, &e.to_string()),
+            }
+        }
+        GuestVerb::AskPoll => owner_ok(
+            &id,
+            serde_json::json!({"asks": asks_json(&store.asks_for(&sess.share_id, &auth))}),
+        ),
+        GuestVerb::AskAnswer => {
+            let ask_id = req.get("ask").and_then(|v| v.as_str()).unwrap_or("");
+            let text = req.get("text").and_then(|v| v.as_str()).unwrap_or("");
+            match store.answer_ask(&sess.share_id.clone(), &auth, ask_id, text) {
+                Ok(()) => owner_ok(&id, serde_json::json!({"ask": ask_id, "answered": true})),
+                Err(ShareError::Refused(why)) => guest_refused(&id, &why),
+                Err(_) => guest_err(&id),
+            }
+        }
+        GuestVerb::ModClick => {
+            if !sess.capabilities.is_empty()
+                && !sess.capabilities.iter().any(|c| c == "actions")
+            {
+                return guest_refused(
+                    &id,
+                    "refused: this face did not declare the actions capability",
+                );
+            }
+            let mod_name = req.get("mod").and_then(|v| v.as_str()).unwrap_or("");
+            let action = req.get("action").and_then(|v| v.as_str()).unwrap_or("");
+            let confirmed = req
+                .get("confirm")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            match store.queue_mod_click(
+                &sess.share_id.clone(),
+                &sess.guest_id.clone(),
+                auth.role,
+                mod_name,
+                action,
+                confirmed,
+                now_ms,
+            ) {
+                Ok(()) => owner_ok(
+                    &id,
+                    serde_json::json!({"mod": mod_name, "action": action, "queued": true}),
+                ),
+                Err(ShareError::Refused(why)) => guest_refused(&id, &why),
+                Err(_) => guest_err(&id),
             }
         }
         GuestVerb::Roster => match store.roster(&sess.share_id, now_ms) {
@@ -2397,6 +3436,139 @@ impl PaneSource for HcPaneSource {
     }
 }
 
+/// Convert headless panel rows (PanelHost wire shape)
+/// into a declarative UiNode tree for guest relay
+/// (refs #832 1d). Buttons keep dispatch id + label;
+/// authored descriptor role/effect/confirm is not
+/// carried through panel rows yet, so synthesized
+/// descriptors stay participant/mod (named remainder).
+pub fn panel_rows_to_tree(rows: &serde_json::Value) -> serde_json::Value {
+    fn convert(row: &serde_json::Value) -> Option<serde_json::Value> {
+        match row["kind"].as_str() {
+            Some("button") => Some(serde_json::json!({
+                "type": "button",
+                "text": row["label"].as_str().unwrap_or("button"),
+                "on_click": row["id"].as_str().unwrap_or(""),
+                "id": row["node_id"],
+                "tone": row["tone"],
+                // Authored descriptor carried through
+                // PanelHost rows (refs #832): an editor/
+                // desktop action stays restricted, never
+                // synthesized down to participant/mod.
+                "action": row["action"],
+            })),
+            Some("text") => Some(serde_json::json!({
+                "type": "text",
+                "text": row["text"].as_str().unwrap_or(""),
+            })),
+            Some("group") => {
+                let children: Vec<serde_json::Value> = row["rows"]
+                    .as_array()
+                    .map(|rows| rows.iter().filter_map(convert).collect())
+                    .unwrap_or_default();
+                Some(serde_json::json!({
+                    "type": "div",
+                    "title": row["label"],
+                    "children": children,
+                }))
+            }
+            Some(kind) => Some(serde_json::json!({
+                "type": "text",
+                "text": format!("({kind}: guest text fallback)"),
+            })),
+            None => None,
+        }
+    }
+    let children: Vec<serde_json::Value> = rows
+        .as_array()
+        .map(|rows| rows.iter().filter_map(convert).collect())
+        .unwrap_or_default();
+    serde_json::json!({"type": "v_flex", "children": children})
+}
+
+/// Host dispatch loop (refs #832 1d): the tab-share
+/// daemon hosts included mods once via PanelHost
+/// (QuickJS host-side, never guest-side), relays their
+/// panels, and dispatches queued participant clicks to
+/// the mod handler after the daemon descriptor check
+/// already ran at queue time. Mods not in the catalog
+/// are named in the daemon log, never silently skipped.
+#[cfg(unix)]
+fn spawn_mod_dispatch(
+    store: std::sync::Arc<std::sync::Mutex<ShareStore>>,
+    session: Option<String>,
+) {
+    std::thread::spawn(move || {
+        let cfg = crate::config::Config::load(&crate::config::Overrides {
+            session,
+            ..Default::default()
+        });
+        let catalog = crate::headless::mod_catalog(&cfg);
+        let host = crate::headless::PanelHost::new();
+        let mut announced: std::collections::HashSet<String> =
+            std::collections::HashSet::new();
+        loop {
+            std::thread::sleep(std::time::Duration::from_millis(250));
+            let shares = store.lock().unwrap().share_ids();
+            for share in shares {
+                let mods = store.lock().unwrap().included_mod_names(&share);
+                for mod_name in mods {
+                    let Some(entry) =
+                        catalog.iter().find(|e| e.name == mod_name)
+                    else {
+                        if announced.insert(format!("{share}/{mod_name}")) {
+                            eprintln!(
+                                "tab-share: mod {mod_name} not in catalog; panel/dispatch unavailable for share {share}"
+                            );
+                        }
+                        continue;
+                    };
+                    // Drain queued clicks for this mod.
+                    let clicks: Vec<ModClick> = store
+                        .lock()
+                        .unwrap()
+                        .drain_mod_clicks_for(&share, &mod_name);
+                    let mut outcome = None;
+                    for click in &clicks {
+                        match host.action(entry, &click.action) {
+                            Ok(o) => outcome = Some(o),
+                            Err(e) => eprintln!(
+                                "tab-share: dispatch {mod_name}:{} failed: {e}",
+                                click.action
+                            ),
+                        }
+                    }
+                    if outcome.is_none() {
+                        match host.panel(entry) {
+                            Ok(o) => outcome = Some(o),
+                            Err(e) => {
+                                if announced
+                                    .insert(format!("panel/{share}/{mod_name}"))
+                                {
+                                    eprintln!(
+                                        "tab-share: panel {mod_name} unavailable: {e}"
+                                    );
+                                }
+                                continue;
+                            }
+                        }
+                    }
+                    if let Some(outcome) = outcome {
+                        if outcome.changed || !clicks.is_empty() {
+                            let tree =
+                                panel_rows_to_tree(&outcome.tree["rows"]);
+                            let _ = store
+                                .lock()
+                                .unwrap()
+                                .set_mod_panel(&share, &mod_name, tree);
+                        }
+                    }
+                }
+            }
+        }
+    });
+}
+
 #[cfg(unix)]
 pub fn run_daemon(
     session: &Option<String>,
@@ -2411,7 +3583,7 @@ pub fn run_daemon(
     let store = Arc::new(Mutex::new(ShareStore::new()));
     let source: Arc<dyn PaneSource + Send + Sync> = Arc::new(HcPaneSource { socket: hc_socket });
     eprintln!(
-        "tab-share daemon: owner {} guest {} (Viewer only, local)",
+        "tab-share daemon: owner {} guest {} (viewer/participant, local)",
         owner_path.display(),
         guest_path.display()
     );
@@ -2431,6 +3603,7 @@ pub fn run_daemon(
             let _ = serve_guest_tls(listener, endpoint, lan_store, lan_source);
         });
     }
+    spawn_mod_dispatch(Arc::clone(&store), session.clone());
     let guest_store = Arc::clone(&store);
     std::thread::spawn(move || {
         let _ = guest_socket::serve_guest(guest_listener, guest_store, source);
@@ -2734,22 +3907,163 @@ fn put_text(frame: &mut [Vec<char>], x: u16, y: u16, text: &str, max_w: u16) {
     for (i, ch) in text.chars().take(max_w as usize).enumerate() {
         let cx = x as usize + i;
         if cx < frame[y as usize].len() {
-            frame[y as usize][cx] = ch;
+            // Defense in depth (refs #832): guest frame is
+            // printed to a real terminal, so no control
+            // character from pane/panel/label text reaches
+            // it raw, whatever the source stored.
+            frame[y as usize][cx] = if ch.is_control() || ('\u{80}'..='\u{9f}').contains(&ch) {
+                '·'
+            } else {
+                ch
+            };
         }
     }
 }
 
 /// Exact guest frame: header row + pane areas. Pure, so
 /// tests pin the whole frame, not substrings.
+/// Guest Participant UI state (refs #832 sub-slice 1c).
+/// The `?ask` draft is private to this guest until Enter
+/// submits it — it is never sent, synced, or rendered
+/// for anyone else. Confirm holds one pending declared
+/// action. Revoked clears snapshot cache + draft.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct GuestUi {
+    pub draft: Option<String>,
+    pub notice: Option<String>,
+    pub confirm: Option<(String, String, String)>,
+    pub revoked: bool,
+    pub last_pointer: Option<(String, u16, u16)>,
+}
+
+/// Declared actions a participant may invoke from this
+/// snapshot: (mod, descriptor) in stable order, only
+/// role participant/viewer + effect mod (daemon checks
+/// again before queueing; this is render honesty).
+fn guest_actions(snapshot: &serde_json::Value) -> Vec<(String, serde_json::Value)> {
+    let mut out = Vec::new();
+    if let Some(mods) = snapshot["mods"].as_object() {
+        let mut names: Vec<&String> = mods.keys().collect();
+        names.sort();
+        for name in names {
+            if let Some(actions) = mods[name]["actions"].as_array() {
+                for action in actions {
+                    let role = action["role"].as_str().unwrap_or("participant");
+                    let effect = action["effect"].as_str().unwrap_or("mod");
+                    if matches!(role, "viewer" | "participant") && effect == "mod" {
+                        out.push((name.clone(), action.clone()));
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+fn collect_pane_leaves(tree: &serde_json::Value, out: &mut Vec<String>) {
+    if let Some(leaf) = tree["leaf"].as_str() {
+        out.push(leaf.to_string());
+    }
+    for key in ["row", "column"] {
+        if let Some(items) = tree[key].as_array() {
+            for item in items {
+                if let Some(child) = item.get(1) {
+                    collect_pane_leaves(child, out);
+                }
+            }
+        }
+    }
+    if let Some(child) = tree.get("child") {
+        collect_pane_leaves(child, out);
+    }
+}
+
+/// Participant footer lines (refs #832 1c): actions,
+/// own ?ask thread, private draft / confirm / notice,
+/// help. Viewer sees no action keys (daemon refuses
+/// anyway). Mod panel rows stack above these.
+fn guest_footer_lines(
+    snapshot: &serde_json::Value,
+    role: &str,
+    ui: &GuestUi,
+) -> Vec<String> {
+    let participant = role == "participant";
+    let mut foot: Vec<String> = Vec::new();
+    if participant {
+        let actions = guest_actions(snapshot);
+        if !actions.is_empty() {
+            foot.push(
+                actions
+                    .iter()
+                    .take(9)
+                    .enumerate()
+                    .map(|(i, (mod_name, action))| {
+                        format!(
+                            "[{} {}:{}]",
+                            i + 1,
+                            mod_name,
+                            action["label"].as_str().unwrap_or("action")
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            );
+        }
+        if let Some(asks) = snapshot["asks"].as_array() {
+            if let Some(last) = asks.last() {
+                let answer = last["answer"].as_str().unwrap_or("…waiting for your agent");
+                foot.push(format!(
+                    "? {} → {}",
+                    last["text"].as_str().unwrap_or(""),
+                    answer
+                ));
+            }
+        }
+    }
+    if let Some((mod_name, _action, label)) = &ui.confirm {
+        foot.push(format!("confirm {mod_name}:{label}? y/n"));
+    } else if let Some(draft) = &ui.draft {
+        foot.push(format!("?ask (private draft) {draft}▌ Enter send · Esc cancel"));
+    } else if let Some(notice) = &ui.notice {
+        foot.push(notice.clone());
+    }
+    foot.push(if participant {
+        "? ask own agent · m mark · M clear marks · 1-9 action · q leave".to_string()
+    } else {
+        "viewer: point only · q leave".to_string()
+    });
+    foot
+}
+
 pub fn render_guest_frame(
     snapshot: &serde_json::Value,
     width: u16,
     height: u16,
     stale: bool,
 ) -> Vec<String> {
+    render_guest_frame_ui(snapshot, width, height, stale, &GuestUi::default())
+}
+
+pub fn render_guest_frame_ui(
+    snapshot: &serde_json::Value,
+    width: u16,
+    height: u16,
+    stale: bool,
+    ui: &GuestUi,
+) -> Vec<String> {
     let width = width.max(10);
     let height = height.max(3);
     let mut frame = vec![vec![' '; width as usize]; height as usize];
+    if ui.revoked {
+        // Cache cleared by caller; nothing of the tab
+        // remains on screen after revoke/expiry.
+        put_text(&mut frame, 0, 0, "● access ended (revoked or expired)", width);
+        put_text(&mut frame, 0, 1, "guest cache cleared · q leave", width);
+        return frame
+            .into_iter()
+            .map(|row| row.into_iter().collect::<String>().trim_end().to_string())
+            .collect();
+    }
     let descriptor = &snapshot["descriptor"];
     let name = descriptor["name"].as_str().unwrap_or("tab");
     let roster: Vec<String> = snapshot["roster"]
@@ -2758,16 +4072,21 @@ pub fn render_guest_frame(
             rows.iter()
                 .map(|r| {
                     format!(
-                        "{}({})",
+                        "{}({}/{})",
                         r["label"].as_str().unwrap_or("?"),
-                        r["color"].as_str().unwrap_or("?")
+                        r["color"].as_str().unwrap_or("?"),
+                        match r["role"].as_str() {
+                            Some("participant") => "P",
+                            _ => "V",
+                        }
                     )
                 })
                 .collect()
         })
         .unwrap_or_default();
+    let role = snapshot["role"].as_str().unwrap_or("viewer");
     let header = format!(
-        "● {name} · viewer{}{}",
+        "● {name} · {role}{}{}",
         if roster.is_empty() {
             String::new()
         } else {
@@ -2811,15 +4130,38 @@ pub fn render_guest_frame(
             }
         }
     }
+    // Participant marks (✚) at pane coordinates.
+    if let Some(marks) = snapshot["marks"].as_array() {
+        for mark in marks {
+            let (Some(pane), Some(px), Some(py)) = (
+                mark["pane"].as_str(),
+                mark["x"].as_u64(),
+                mark["y"].as_u64(),
+            ) else {
+                continue;
+            };
+            if let Some((_, x, y, w, h)) = rects.iter().find(|(p, ..)| p == pane) {
+                let cx = x + (px as u16).min(w.saturating_sub(1));
+                let cy = y + 1 + (py as u16).min(h.saturating_sub(2));
+                if (cy as usize) < frame.len() && (cx as usize) < frame[cy as usize].len() {
+                    frame[cy as usize][cx as usize] = '✚';
+                }
+            }
+        }
+    }
+    let foot = guest_footer_lines(snapshot, role, ui);
     // Included mod panels as footer lines (declarative
-    // tree flattened to its text leaves, host-run only).
+    // tree flattened to its text leaves, host-run only),
+    // stacked above the participant footer rows.
     if let Some(mods) = snapshot["mods"].as_object() {
         let mut names: Vec<&String> = mods.keys().collect();
         names.sort();
-        let mut row = height.saturating_sub(1);
+        let mut row = height
+            .saturating_sub(1)
+            .saturating_sub(foot.len() as u16);
         for name in names.iter().rev() {
             let mut texts = Vec::new();
-            collect_panel_text(&mods[*name], &mut texts);
+            collect_panel_text(&mods[*name]["tree"], &mut texts);
             if row == 0 {
                 break;
             }
@@ -2832,6 +4174,18 @@ pub fn render_guest_frame(
             );
             row = row.saturating_sub(1);
         }
+    }
+    let mut row = height;
+    for line in foot.iter().rev() {
+        if row == 0 {
+            break;
+        }
+        row -= 1;
+        // Clear the row first: footer owns its rows.
+        for cell in frame[row as usize].iter_mut() {
+            *cell = ' ';
+        }
+        put_text(&mut frame, 0, row, line, width);
     }
     frame
         .into_iter()
@@ -2945,6 +4299,7 @@ impl GuestClient {
     fn hello(&mut self, token: &str) -> Result<(), String> {
         let hello = self.call(serde_json::json!({
             "verb": "hello", "version": TAB_SHARE_PROTOCOL_VERSION, "token": token,
+            "capabilities": ["point", "mark", "ask", "actions", "tone", "roster"],
         }))?;
         if hello["ok"] != true {
             return Err("join-tab: denied (bad, expired, revoked, or unaccepted token)".into());
@@ -2992,6 +4347,12 @@ pub fn apply_guest_diff(snapshot: &mut serde_json::Value, diff: &serde_json::Val
     if !diff["mods"].is_null() {
         snapshot["mods"] = diff["mods"].clone();
     }
+    if !diff["marks"].is_null() {
+        snapshot["marks"] = diff["marks"].clone();
+    }
+    if !diff["asks"].is_null() {
+        snapshot["asks"] = diff["asks"].clone();
+    }
     snapshot["revision"] = diff["revision"].clone();
 }
 
@@ -3017,10 +4378,11 @@ pub fn join_tab_watch(session: &Option<String>, token: &str) -> Result<(), Strin
         let mut stale = false;
         let mut last_poll = std::time::Instant::now();
         let mut dirty = true;
+        let mut ui = GuestUi::default();
         let result = (|| -> Result<(), String> {
             loop {
                 let (w, h) = crossterm::terminal::size().unwrap_or((80, 24));
-                let frame = render_guest_frame(&snapshot, w, h, stale);
+                let frame = render_guest_frame_ui(&snapshot, w, h, stale, &ui);
                 let mut out = String::from("\x1b[H");
                 for (i, line) in frame.iter().enumerate() {
                     if i > 0 {
@@ -3040,12 +4402,201 @@ pub fn join_tab_watch(session: &Option<String>, token: &str) -> Result<(), Strin
                     .map_err(|e| format!("join-tab: event: {e}"))?
                 {
                     match event::read().map_err(|e| format!("join-tab: event: {e}"))? {
+                        Event::Key(key) if ui.draft.is_some() => {
+                            // Private ?ask draft: typing stays
+                            // local until Enter submits.
+                            dirty = true;
+                            match key.code {
+                                KeyCode::Esc => ui.draft = None,
+                                KeyCode::Enter => {
+                                    let text = ui.draft.take().unwrap_or_default();
+                                    if !text.trim().is_empty() {
+                                        match client.call(serde_json::json!({
+                                            "verb": "ask", "text": text,
+                                        })) {
+                                            Ok(reply) if reply["ok"] == true => {
+                                                ui.notice = Some(
+                                                    "asked your own agent".into(),
+                                                );
+                                            }
+                                            Ok(reply) => {
+                                                ui.notice = Some(
+                                                    reply["error"]
+                                                        .as_str()
+                                                        .unwrap_or("refused")
+                                                        .to_string(),
+                                                );
+                                            }
+                                            Err(e) => ui.notice = Some(e),
+                                        }
+                                    }
+                                }
+                                KeyCode::Backspace => {
+                                    if let Some(draft) = &mut ui.draft {
+                                        draft.pop();
+                                    }
+                                }
+                                KeyCode::Char(c) if !c.is_control() => {
+                                    if let Some(draft) = &mut ui.draft {
+                                        if draft.chars().count() < MAX_ASK_CHARS {
+                                            draft.push(c);
+                                        }
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                        Event::Key(key) if ui.confirm.is_some() => {
+                            dirty = true;
+                            let (mod_name, action, _label) =
+                                ui.confirm.take().unwrap();
+                            if key.code == KeyCode::Char('y') {
+                                match client.call(serde_json::json!({
+                                    "verb": "mod.click", "mod": mod_name,
+                                    "action": action, "confirm": true,
+                                })) {
+                                    Ok(reply) if reply["ok"] == true => {
+                                        ui.notice =
+                                            Some(format!("sent {mod_name}:{action}"));
+                                    }
+                                    Ok(reply) => {
+                                        ui.notice = Some(
+                                            reply["error"]
+                                                .as_str()
+                                                .unwrap_or("refused")
+                                                .to_string(),
+                                        );
+                                    }
+                                    Err(e) => ui.notice = Some(e),
+                                }
+                            } else {
+                                ui.notice = Some("cancelled".into());
+                            }
+                        }
                         Event::Key(key)
                             if matches!(key.code, KeyCode::Char('q') | KeyCode::Esc) =>
                         {
                             return Ok(());
                         }
-                        Event::Mouse(mouse) if matches!(mouse.kind, MouseEventKind::Moved) => {
+                        Event::Key(key) => {
+                            dirty = true;
+                            let participant =
+                                snapshot["role"].as_str() == Some("participant");
+                            match key.code {
+                                KeyCode::Char('?') if participant && !ui.revoked => {
+                                    ui.draft = Some(String::new());
+                                    ui.notice = None;
+                                }
+                                KeyCode::Char('?') => {
+                                    ui.notice = Some(
+                                        "refused: viewer cannot ?ask (participant only)"
+                                            .into(),
+                                    );
+                                }
+                                KeyCode::Char('m') if participant && !ui.revoked => {
+                                    let (pane, x, y) =
+                                        ui.last_pointer.clone().unwrap_or_else(|| {
+                                            let mut leaves = Vec::new();
+                                            collect_pane_leaves(
+                                                &snapshot["descriptor"]["tree"],
+                                                &mut leaves,
+                                            );
+                                            (
+                                                leaves
+                                                    .first()
+                                                    .cloned()
+                                                    .unwrap_or_default(),
+                                                0,
+                                                0,
+                                            )
+                                        });
+                                    match client.call(serde_json::json!({
+                                        "verb": "mark", "pane": pane,
+                                        "x": x, "y": y,
+                                    })) {
+                                        Ok(reply) if reply["ok"] == true => {
+                                            ui.notice =
+                                                Some(format!("marked {pane}"));
+                                        }
+                                        Ok(reply) => {
+                                            ui.notice = Some(
+                                                reply["error"]
+                                                    .as_str()
+                                                    .unwrap_or("refused")
+                                                    .to_string(),
+                                            );
+                                        }
+                                        Err(e) => ui.notice = Some(e),
+                                    }
+                                }
+                                KeyCode::Char('M') if participant && !ui.revoked => {
+                                    let _ = client
+                                        .call(serde_json::json!({"verb": "mark.clear"}));
+                                    ui.notice = Some("marks cleared".into());
+                                }
+                                KeyCode::Char(c @ '1'..='9')
+                                    if participant && !ui.revoked =>
+                                {
+                                    let idx = c as usize - '1' as usize;
+                                    let actions = guest_actions(&snapshot);
+                                    if let Some((mod_name, action)) =
+                                        actions.get(idx)
+                                    {
+                                        let action_id = action["id"]
+                                            .as_str()
+                                            .unwrap_or("")
+                                            .to_string();
+                                        let label = action["label"]
+                                            .as_str()
+                                            .unwrap_or(&action_id)
+                                            .to_string();
+                                        if action["confirm"] == true {
+                                            ui.confirm = Some((
+                                                mod_name.clone(),
+                                                action_id,
+                                                label,
+                                            ));
+                                        } else {
+                                            match client.call(serde_json::json!({
+                                                "verb": "mod.click",
+                                                "mod": mod_name,
+                                                "action": action_id,
+                                            })) {
+                                                Ok(reply)
+                                                    if reply["ok"] == true =>
+                                                {
+                                                    ui.notice = Some(format!(
+                                                        "sent {mod_name}:{label}"
+                                                    ));
+                                                }
+                                                Ok(reply) => {
+                                                    ui.notice = Some(
+                                                        reply["error"]
+                                                            .as_str()
+                                                            .unwrap_or("refused")
+                                                            .to_string(),
+                                                    );
+                                                }
+                                                Err(e) => ui.notice = Some(e),
+                                            }
+                                        }
+                                    }
+                                }
+                                KeyCode::Char('m' | 'M' | '1'..='9') => {
+                                    ui.notice = Some(
+                                        "refused: viewer cannot do that (participant only)"
+                                            .into(),
+                                    );
+                                }
+                                _ => {}
+                            }
+                        }
+                        Event::Mouse(mouse)
+                            if matches!(
+                                mouse.kind,
+                                MouseEventKind::Moved | MouseEventKind::Down(_)
+                            ) =>
+                        {
                             let mut rects = Vec::new();
                             guest_pane_rects(
                                 &snapshot["descriptor"]["tree"],
@@ -3063,10 +4614,25 @@ pub fn join_tab_watch(session: &Option<String>, token: &str) -> Result<(), Strin
                                         && mouse.row < y + rh
                                 })
                             {
+                                let px = mouse.column - x;
+                                let py = mouse.row - y - 1;
+                                ui.last_pointer =
+                                    Some((pane.clone(), px, py));
                                 let _ = client.call(serde_json::json!({
                                     "verb": "pointer", "pane": pane,
-                                    "x": mouse.column - x, "y": mouse.row - y - 1,
+                                    "x": px, "y": py,
                                 }));
+                                if matches!(mouse.kind, MouseEventKind::Down(_))
+                                    && snapshot["role"].as_str()
+                                        == Some("participant")
+                                    && !ui.revoked
+                                {
+                                    let _ = client.call(serde_json::json!({
+                                        "verb": "mark", "pane": pane,
+                                        "x": px, "y": py,
+                                    }));
+                                    dirty = true;
+                                }
                             }
                         }
                         Event::Resize(_, _) => dirty = true,
@@ -3084,6 +4650,19 @@ pub fn join_tab_watch(session: &Option<String>, token: &str) -> Result<(), Strin
                             let before = snapshot.clone();
                             apply_guest_diff(&mut snapshot, &reply["result"]);
                             if snapshot != before {
+                                dirty = true;
+                            }
+                        }
+                        Ok(reply)
+                            if reply["error"].as_str() == Some("denied") =>
+                        {
+                            // Revoke/expiry cuts the guest:
+                            // clear cache + private draft.
+                            if !ui.revoked {
+                                ui.revoked = true;
+                                ui.draft = None;
+                                ui.confirm = None;
+                                snapshot = serde_json::json!({});
                                 dirty = true;
                             }
                         }
@@ -3139,11 +4718,11 @@ mod guest_view_tests {
         assert_eq!(
             frame,
             vec![
-                "● work · viewer · alice(teal)",
+                "● work · viewer · alice(teal/V)",
                 "─ a                 ─ b",
                 "he◆lo               (unavailable)",
                 "world",
-                "",
+                "viewer: point only · q leave",
             ]
         );
         let stale = render_guest_frame(&snapshot(), 40, 5, true);
@@ -3775,6 +5354,112 @@ pub fn host_share_tab(
     Ok((invite, qr))
 }
 
+/// Owner-client call helper (refs #832 1d host surface):
+/// one verb over the daemon owner socket, honest error
+/// when the daemon is absent.
+#[cfg(unix)]
+fn owner_call(
+    session: Option<&str>,
+    req: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    use std::io::{BufRead, BufReader, Write};
+    let owner_path = default_owner_socket_path(session)?;
+    let mut stream = std::os::unix::net::UnixStream::connect(&owner_path).map_err(|_| {
+        "tab share daemon not running — start: herdr-rtui --tab-share-daemon".to_string()
+    })?;
+    let mut reader = BufReader::new(
+        stream
+            .try_clone()
+            .map_err(|e| format!("tab share: {e}"))?,
+    );
+    writeln!(stream, "{req}").map_err(|e| format!("tab share: {e}"))?;
+    let mut line = String::new();
+    reader
+        .read_line(&mut line)
+        .map_err(|e| format!("tab share: {e}"))?;
+    let v: serde_json::Value =
+        serde_json::from_str(&line).map_err(|e| format!("tab share: {e}"))?;
+    if v["ok"] == true {
+        Ok(v["result"].clone())
+    } else {
+        Err(format!(
+            "tab share: {}",
+            v["error"].as_str().unwrap_or("daemon error")
+        ))
+    }
+}
+
+/// Host roster for one share: guests with role/expiry,
+/// marks (refs #832).
+#[cfg(unix)]
+pub fn host_roster(
+    session: Option<&str>,
+    share: &str,
+) -> Result<serde_json::Value, String> {
+    owner_call(
+        session,
+        serde_json::json!({"id": 1, "verb": "share.roster", "share": share}),
+    )
+}
+
+/// Host revokes one guest immediately (marks/asks/clicks
+/// cleared daemon-side, guest frame shows access-ended).
+#[cfg(unix)]
+pub fn host_revoke_guest(
+    session: Option<&str>,
+    share: &str,
+    guest: &str,
+) -> Result<serde_json::Value, String> {
+    owner_call(
+        session,
+        serde_json::json!({
+            "id": 1, "verb": "guest.revoke",
+            "share": share, "guest": guest,
+        }),
+    )
+}
+
+/// Host invites a Participant (and optionally their bound
+/// agent guest for ?ask) — returns (participant invite,
+/// agent token when requested). Editor invites are
+/// refused by the daemon by name, never downgraded.
+#[cfg(unix)]
+pub fn host_invite_participant(
+    session: Option<&str>,
+    share: &str,
+    label: &str,
+    with_agent: bool,
+) -> Result<(String, Option<String>), String> {
+    let guest_path = default_guest_socket_path(session)?;
+    let invited = owner_call(
+        session,
+        serde_json::json!({
+            "id": 1, "verb": "guest.invite", "share": share,
+            "label": label, "role": "participant",
+            "socket": guest_path.to_string_lossy(),
+        }),
+    )?;
+    let invite = invited["invite"]
+        .as_str()
+        .ok_or("tab share: daemon returned no invite")?
+        .to_string();
+    let participant = invited["guest"].as_str().unwrap_or("").to_string();
+    let agent_token = if with_agent && !participant.is_empty() {
+        let minted = owner_call(
+            session,
+            serde_json::json!({
+                "id": 2, "verb": "guest.mint", "share": share,
+                "label": format!("{label}-agent"), "kind": "agent",
+                "role": "participant", "agent_for": participant,
+            }),
+        )?;
+        minted["token"].as_str().map(str::to_string)
+    } else {
+        None
+    };
+    Ok((invite, agent_token))
+}
+
 #[cfg(test)]
 mod host_flow_tests {
     use super::*;
@@ -3830,5 +5515,982 @@ mod host_flow_tests {
             err.contains("--tab-share-daemon") || err.contains("Unix only"),
             "{err}"
         );
+    }
+}
+
+// ---- Roam Participant sub-slice 1a (refs #832) ----
+//
+// Participant role core: mark, ?ask to the guest's own
+// bound agent, declared mod actions queued for host
+// QuickJS dispatch, named refusals, revoke/expiry cache
+// clearing. Guest Participant UI is sub-slice 1c; UiNode
+// action descriptors are 1b; Editor/desktop are later
+// slices and stay refused by name here.
+#[cfg(test)]
+mod participant_tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    fn descriptor() -> TabDescriptor {
+        TabDescriptor {
+            tab_id: "tab-1".into(),
+            name: "work".into(),
+            tree: PaneTree::leaf("a"),
+            float_pane: None,
+            included_mods: vec![ModInclusion {
+                name: "clock".into(),
+                private: false,
+            }],
+            allow_private_mods: false,
+        }
+    }
+
+    fn owner(store: &mut ShareStore, req: serde_json::Value, now: u64) -> serde_json::Value {
+        serde_json::from_str(&handle_owner_line(store, &req.to_string(), now)).unwrap()
+    }
+
+    fn guest(
+        store: &mut ShareStore,
+        sess: &mut Option<GuestSession>,
+        req: serde_json::Value,
+        now: u64,
+    ) -> serde_json::Value {
+        let source: HashMap<String, String> =
+            HashMap::from([("a".to_string(), "pane text".to_string())]);
+        serde_json::from_str(&handle_guest_line(
+            store,
+            sess,
+            &source,
+            &req.to_string(),
+            now,
+        ))
+        .unwrap()
+    }
+
+    fn hello(
+        store: &mut ShareStore,
+        token: &str,
+        now: u64,
+    ) -> (Option<GuestSession>, serde_json::Value) {
+        let mut sess = None;
+        let reply = guest(
+            store,
+            &mut sess,
+            serde_json::json!({"id":1,"verb":"hello","version":1,"token":token}),
+            now,
+        );
+        (sess, reply)
+    }
+
+    fn mint(
+        store: &mut ShareStore,
+        share: &str,
+        label: &str,
+        kind: &str,
+        role: &str,
+        agent_for: Option<&str>,
+        now: u64,
+    ) -> serde_json::Value {
+        owner(
+            store,
+            serde_json::json!({
+                "id":1,"verb":"guest.mint","share":share,"label":label,
+                "kind":kind,"role":role,"agent_for":agent_for,
+            }),
+            now,
+        )
+    }
+
+    #[test]
+    fn participant_ask_mark_click_and_named_refusals_832() {
+        let mut store = ShareStore::new();
+        let share = store.create_share(descriptor()).unwrap();
+        let now = 1_000_000u64;
+        // Editor mint is refused by name, not downgraded.
+        let editor = mint(&mut store, &share, "ed", "human", "editor", None, now);
+        assert_eq!(editor["ok"], false, "{editor}");
+        assert!(
+            editor["error"].as_str().unwrap().contains("editor"),
+            "{editor}"
+        );
+        let alice = mint(
+            &mut store,
+            &share,
+            "alice",
+            "human",
+            "participant",
+            None,
+            now,
+        );
+        let alice_id = alice["result"]["guest"].as_str().unwrap().to_string();
+        let alice_token = alice["result"]["token"].as_str().unwrap().to_string();
+        assert_eq!(alice["result"]["role"], "participant");
+        let bob = mint(&mut store, &share, "bob", "human", "viewer", None, now);
+        let bob_token = bob["result"]["token"].as_str().unwrap().to_string();
+        // agent_for must name a live participant: viewer target refused.
+        let bad_agent = mint(
+            &mut store,
+            &share,
+            "bob-agent",
+            "agent",
+            "participant",
+            Some(bob["result"]["guest"].as_str().unwrap()),
+            now,
+        );
+        assert_eq!(bad_agent["ok"], false, "{bad_agent}");
+        let agent = mint(
+            &mut store,
+            &share,
+            "alice-agent",
+            "agent",
+            "participant",
+            Some(&alice_id),
+            now,
+        );
+        let agent_token = agent["result"]["token"].as_str().unwrap().to_string();
+        let carol = mint(
+            &mut store,
+            &share,
+            "carol",
+            "human",
+            "participant",
+            None,
+            now,
+        );
+        let carol_id = carol["result"]["guest"].as_str().unwrap().to_string();
+        let carol_agent = mint(
+            &mut store,
+            &share,
+            "carol-agent",
+            "agent",
+            "participant",
+            Some(&carol_id),
+            now,
+        );
+        let carol_agent_token = carol_agent["result"]["token"].as_str().unwrap().to_string();
+
+        // Declared mod action in the relayed panel.
+        let panel = owner(
+            &mut store,
+            serde_json::json!({
+                "id":2,"verb":"mod.panel","share":share,"mod":"clock",
+                "panel":{"type":"div","children":[
+                    {"type":"button","text":"Refresh","on_click":"refresh"}
+                ]},
+            }),
+            now,
+        );
+        assert_eq!(panel["ok"], true, "{panel}");
+
+        let (mut alice_sess, hello_reply) = hello(&mut store, &alice_token, now);
+        assert_eq!(hello_reply["result"]["role"], "participant");
+        let (mut bob_sess, _) = hello(&mut store, &bob_token, now);
+        let (mut agent_sess, _) = hello(&mut store, &agent_token, now);
+        let (mut carol_agent_sess, _) = hello(&mut store, &carol_agent_token, now);
+
+        // Viewer refusals are named, not silently dropped.
+        for verb in ["ask", "mark", "mod.click", "input", "desktop.observe"] {
+            let reply = guest(
+                &mut store,
+                &mut bob_sess,
+                serde_json::json!({"id":2,"verb":verb,"pane":"a","x":1,"y":1,
+                                   "text":"hi","mod":"clock","action":"refresh"}),
+                now + 1,
+            );
+            assert_eq!(reply["ok"], false, "{verb}: {reply}");
+            assert!(
+                reply["error"].as_str().unwrap().starts_with("refused:"),
+                "{verb}: {reply}"
+            );
+        }
+        // Participant typing / HANDOVER / desktop refused by name.
+        for verb in ["input", "handover", "desktop.act"] {
+            let reply = guest(
+                &mut store,
+                &mut alice_sess,
+                serde_json::json!({"id":3,"verb":verb,"pane":"a","text":"ls\n"}),
+                now + 1,
+            );
+            assert_eq!(reply["ok"], false, "{verb}: {reply}");
+            assert!(
+                reply["error"].as_str().unwrap().starts_with("refused:"),
+                "{verb}: {reply}"
+            );
+        }
+        // Bad token stays one generic denial (no oracle).
+        let (mut bad_sess, bad) = hello(&mut store, &"00".repeat(32), now);
+        assert_eq!(bad["error"], "denied");
+        assert!(bad_sess.is_none());
+
+        // Alice marks; bob sees the mark, viewer cannot mark.
+        let marked = guest(
+            &mut store,
+            &mut alice_sess,
+            serde_json::json!({"id":4,"verb":"mark","pane":"a","x":2,"y":1,"note":"here"}),
+            now + 2,
+        );
+        assert_eq!(marked["ok"], true, "{marked}");
+        let bob_snap = guest(
+            &mut store,
+            &mut bob_sess,
+            serde_json::json!({"id":5,"verb":"snapshot"}),
+            now + 2,
+        );
+        assert_eq!(bob_snap["result"]["marks"][0]["note"], "here");
+        assert_eq!(bob_snap["result"]["marks"][0]["label"], "alice");
+        // Mark on an out-of-share pane is denied.
+        let outside = guest(
+            &mut store,
+            &mut alice_sess,
+            serde_json::json!({"id":6,"verb":"mark","pane":"secret","x":0,"y":0}),
+            now + 2,
+        );
+        assert_eq!(outside["error"], "denied");
+
+        // ?ask routes to alice's own agent only.
+        let asked = guest(
+            &mut store,
+            &mut alice_sess,
+            serde_json::json!({"id":7,"verb":"ask","text":"what is failing?"}),
+            now + 3,
+        );
+        assert_eq!(asked["ok"], true, "{asked}");
+        assert_eq!(asked["result"]["to"], "your own agent");
+        let ask_id = asked["result"]["ask"].as_str().unwrap().to_string();
+        // Bob's snapshot never carries alice's ask text.
+        let bob_snap = guest(
+            &mut store,
+            &mut bob_sess,
+            serde_json::json!({"id":8,"verb":"snapshot"}),
+            now + 3,
+        );
+        assert!(!bob_snap.to_string().contains("what is failing?"));
+        // Owner socket cannot read or answer asks.
+        let owner_ask = owner(
+            &mut store,
+            serde_json::json!({"id":9,"verb":"ask.list","share":share}),
+            now + 3,
+        );
+        assert_eq!(owner_ask["ok"], false, "{owner_ask}");
+        assert!(
+            owner_ask["error"].as_str().unwrap().contains("own agent"),
+            "{owner_ask}"
+        );
+        // Carol's agent sees nothing of alice's thread and
+        // cannot answer it.
+        let carol_poll = guest(
+            &mut store,
+            &mut carol_agent_sess,
+            serde_json::json!({"id":10,"verb":"ask.poll"}),
+            now + 3,
+        );
+        assert_eq!(carol_poll["result"]["asks"].as_array().unwrap().len(), 0);
+        let carol_answer = guest(
+            &mut store,
+            &mut carol_agent_sess,
+            serde_json::json!({"id":11,"verb":"ask.answer","ask":ask_id,"text":"hijack"}),
+            now + 3,
+        );
+        assert_eq!(carol_answer["ok"], false, "{carol_answer}");
+        // Alice's own agent polls and answers; alice sees it.
+        let poll = guest(
+            &mut store,
+            &mut agent_sess,
+            serde_json::json!({"id":12,"verb":"ask.poll"}),
+            now + 4,
+        );
+        assert_eq!(poll["result"]["asks"][0]["text"], "what is failing?");
+        let answered = guest(
+            &mut store,
+            &mut agent_sess,
+            serde_json::json!({"id":13,"verb":"ask.answer","ask":ask_id,"text":"the build"}),
+            now + 4,
+        );
+        assert_eq!(answered["ok"], true, "{answered}");
+        let alice_snap = guest(
+            &mut store,
+            &mut alice_sess,
+            serde_json::json!({"id":14,"verb":"snapshot"}),
+            now + 5,
+        );
+        assert_eq!(alice_snap["result"]["asks"][0]["answer"], "the build");
+        assert_eq!(alice_snap["result"]["role"], "participant");
+
+        // Declared mod action queues for host dispatch;
+        // undeclared action and excluded mod refused by name.
+        let clicked = guest(
+            &mut store,
+            &mut alice_sess,
+            serde_json::json!({"id":15,"verb":"mod.click","mod":"clock","action":"refresh"}),
+            now + 6,
+        );
+        assert_eq!(clicked["ok"], true, "{clicked}");
+        for (mod_name, action) in [("clock", "explode"), ("secret-mod", "refresh")] {
+            let reply = guest(
+                &mut store,
+                &mut alice_sess,
+                serde_json::json!({"id":16,"verb":"mod.click","mod":mod_name,"action":action}),
+                now + 6,
+            );
+            assert_eq!(reply["ok"], false, "{reply}");
+            assert!(
+                reply["error"].as_str().unwrap().starts_with("refused:"),
+                "{reply}"
+            );
+        }
+        let drained = owner(
+            &mut store,
+            serde_json::json!({"id":17,"verb":"mod.clicks","share":share}),
+            now + 6,
+        );
+        assert_eq!(drained["result"]["clicks"].as_array().unwrap().len(), 1);
+        assert_eq!(drained["result"]["clicks"][0]["action"], "refresh");
+        assert_eq!(drained["result"]["clicks"][0]["guest"], alice_id);
+
+        // Revoke cuts alice immediately and clears her
+        // marks + ask thread from the share.
+        let revoked = owner(
+            &mut store,
+            serde_json::json!({"id":18,"verb":"guest.revoke","share":share,"guest":alice_id}),
+            now + 7,
+        );
+        assert_eq!(revoked["ok"], true, "{revoked}");
+        let after = guest(
+            &mut store,
+            &mut alice_sess,
+            serde_json::json!({"id":19,"verb":"snapshot"}),
+            now + 7,
+        );
+        assert_eq!(after["error"], "denied");
+        let bob_snap = guest(
+            &mut store,
+            &mut bob_sess,
+            serde_json::json!({"id":20,"verb":"snapshot"}),
+            now + 7,
+        );
+        assert_eq!(bob_snap["result"]["marks"].as_array().unwrap().len(), 0);
+        assert!(
+            bob_snap["result"]["roster"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|r| r["label"] != "alice"),
+            "revoked guest still in roster: {bob_snap}"
+        );
+        let poll = guest(
+            &mut store,
+            &mut agent_sess,
+            serde_json::json!({"id":21,"verb":"ask.poll"}),
+            now + 7,
+        );
+        assert_eq!(poll["result"]["asks"].as_array().unwrap().len(), 0);
+    }
+
+    #[test]
+    fn guest_text_escape_injection_refused_832() {
+        // OSC 52 clipboard payload + CSI, in every guest
+        // text surface that renders in another terminal.
+        let osc52 = "\u{1b}]52;c;aGVsbG8=\u{7}";
+        let csi = "\u{1b}[2J";
+        let mut store = ShareStore::new();
+        let share = store.create_share(descriptor()).unwrap();
+        let now = 3_000_000u64;
+        // Guest label at mint.
+        let bad_label = mint(
+            &mut store,
+            &share,
+            &format!("eve{osc52}"),
+            "human",
+            "participant",
+            None,
+            now,
+        );
+        assert_eq!(bad_label["ok"], false, "{bad_label}");
+        let alice = mint(&mut store, &share, "alice", "human", "participant", None, now);
+        let alice_id = alice["result"]["guest"].as_str().unwrap().to_string();
+        let alice_token = alice["result"]["token"].as_str().unwrap().to_string();
+        let agent = mint(
+            &mut store,
+            &share,
+            "alice-agent",
+            "agent",
+            "participant",
+            Some(&alice_id),
+            now,
+        );
+        let agent_token = agent["result"]["token"].as_str().unwrap().to_string();
+        let (mut alice_sess, _) = hello(&mut store, &alice_token, now);
+        let (mut agent_sess, _) = hello(&mut store, &agent_token, now);
+        // Mark note.
+        let marked = guest(
+            &mut store,
+            &mut alice_sess,
+            serde_json::json!({"id":2,"verb":"mark","pane":"a","x":0,"y":0,
+                               "note":format!("hi{osc52}")}),
+            now + 1,
+        );
+        assert_eq!(marked["ok"], false, "{marked}");
+        assert!(marked["error"].as_str().unwrap().contains("control"));
+        assert_eq!(store.marks(&share).len(), 0);
+        // Ask text (newline/tab still allowed).
+        let asked = guest(
+            &mut store,
+            &mut alice_sess,
+            serde_json::json!({"id":3,"verb":"ask","text":format!("hi{csi}")}),
+            now + 1,
+        );
+        assert_eq!(asked["ok"], false, "{asked}");
+        let asked = guest(
+            &mut store,
+            &mut alice_sess,
+            serde_json::json!({"id":4,"verb":"ask","text":"line one\n\tline two"}),
+            now + 1,
+        );
+        assert_eq!(asked["ok"], true, "{asked}");
+        let ask_id = asked["result"]["ask"].as_str().unwrap().to_string();
+        // Answer text.
+        let answered = guest(
+            &mut store,
+            &mut agent_sess,
+            serde_json::json!({"id":5,"verb":"ask.answer","ask":ask_id,
+                               "text":format!("ok{osc52}")}),
+            now + 2,
+        );
+        assert_eq!(answered["ok"], false, "{answered}");
+        // Stored thread carries no escape bytes at all.
+        let snap = guest(
+            &mut store,
+            &mut alice_sess,
+            serde_json::json!({"id":6,"verb":"snapshot"}),
+            now + 2,
+        );
+        assert!(!snap.to_string().contains("\\u001b"), "{snap}");
+        assert_eq!(snap["result"]["asks"][0]["answer"], serde_json::Value::Null);
+    }
+
+    #[test]
+    fn participant_expiry_clears_marks_and_asks_832() {
+        let mut store = ShareStore::new();
+        let share = store.create_share(descriptor()).unwrap();
+        let now = 2_000_000u64;
+        let (guest_id, token) = store
+            .mint_guest_role(
+                &share,
+                "short",
+                GuestKind::Human,
+                GuestRole::Participant,
+                None,
+                1_000,
+                now,
+                false,
+            )
+            .unwrap();
+        let (mut sess, _) = hello(&mut store, &token, now);
+        let marked = guest(
+            &mut store,
+            &mut sess,
+            serde_json::json!({"id":2,"verb":"mark","pane":"a","x":0,"y":0}),
+            now + 1,
+        );
+        assert_eq!(marked["ok"], true, "{marked}");
+        assert_eq!(store.marks(&share).len(), 1);
+        // After expiry: denied, and purge clears the cache.
+        let after = guest(
+            &mut store,
+            &mut sess,
+            serde_json::json!({"id":3,"verb":"snapshot"}),
+            now + 2_000,
+        );
+        assert_eq!(after["error"], "denied");
+        assert_eq!(store.marks(&share).len(), 0);
+        assert!(store.roster(&share, now + 2_000).unwrap().is_empty());
+        let _ = guest_id;
+    }
+}
+
+// ---- Roam UiNode descriptors sub-slice 1b (refs #832) ----
+#[cfg(test)]
+mod uinode_tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    fn setup() -> (ShareStore, String, String) {
+        let mut store = ShareStore::new();
+        let descriptor = TabDescriptor {
+            tab_id: "tab-1".into(),
+            name: "work".into(),
+            tree: PaneTree::leaf("a"),
+            float_pane: None,
+            included_mods: vec![ModInclusion {
+                name: "clock".into(),
+                private: false,
+            }],
+            allow_private_mods: false,
+        };
+        let share = store.create_share(descriptor).unwrap();
+        let (_g, token) = store
+            .mint_guest_role(
+                &share,
+                "alice",
+                GuestKind::Human,
+                GuestRole::Participant,
+                None,
+                3_600_000,
+                0,
+                false,
+            )
+            .unwrap();
+        (store, share, token)
+    }
+
+    fn guest(
+        store: &mut ShareStore,
+        sess: &mut Option<GuestSession>,
+        req: serde_json::Value,
+        now: u64,
+    ) -> serde_json::Value {
+        let source: HashMap<String, String> = HashMap::new();
+        serde_json::from_str(&handle_guest_line(store, sess, &source, &req.to_string(), now))
+            .unwrap()
+    }
+
+    #[test]
+    fn descriptor_role_effect_confirm_checked_832() {
+        let (mut store, share, token) = setup();
+        // Panel with: confirm action, desktop-effect
+        // action, editor-role action, canvas degradation,
+        // and a data payload carrying on_click (declares
+        // nothing — 1a nested-string check replaced).
+        let revision = store
+            .set_mod_panel(
+                &share,
+                "clock",
+                serde_json::json!({
+                    "type": "v_flex",
+                    "children": [
+                        {"type": "button", "text": "Refresh", "on_click": "refresh",
+                         "action": {"id": "refresh", "label": "Refresh",
+                                    "role": "participant", "effect": "mod",
+                                    "confirm": true}},
+                        {"type": "button", "text": "Stop", "on_click": "stop",
+                         "action": {"id": "stop", "effect": "desktop"}},
+                        {"type": "button", "text": "Type", "on_click": "type_it",
+                         "action": {"id": "type_it", "role": "editor",
+                                     "effect": "pane-input"}},
+                        {"type": "canvas", "shapes": []},
+                        {"type": "text", "text": "data",
+                         "payload": {"on_click": "sneaky"}},
+                    ]
+                }),
+            )
+            .unwrap();
+        assert_eq!(revision, 1);
+        // Stable node ids assigned; authored kept.
+        let wire = store.mod_panels_wire(&share);
+        assert_eq!(wire["clock"]["revision"], 1);
+        assert_eq!(wire["clock"]["tree"]["id"], "clock:0");
+        assert_eq!(wire["clock"]["actions"].as_array().unwrap().len(), 3);
+        assert!(
+            wire["clock"]["degraded"]
+                .to_string()
+                .contains("canvas: text fallback"),
+            "{wire}"
+        );
+        // Second push bumps revision.
+        let revision = store
+            .set_mod_panel(
+                &share,
+                "clock",
+                serde_json::json!({"type": "text", "text": "12:00"}),
+            )
+            .unwrap();
+        assert_eq!(revision, 2);
+        // Restore action panel for click checks.
+        store
+            .set_mod_panel(
+                &share,
+                "clock",
+                serde_json::json!({
+                    "type": "v_flex",
+                    "children": [
+                        {"type": "button", "text": "Refresh", "on_click": "refresh",
+                         "action": {"id": "refresh", "confirm": true}},
+                        {"type": "button", "text": "Stop", "on_click": "stop",
+                         "action": {"id": "stop", "effect": "desktop"}},
+                        {"type": "button", "text": "Type", "on_click": "type_it",
+                         "action": {"id": "type_it", "role": "editor",
+                                     "effect": "pane-input"}},
+                        {"type": "text", "text": "data",
+                         "payload": {"on_click": "sneaky"}},
+                    ]
+                }),
+            )
+            .unwrap();
+
+        let mut sess = None;
+        let hello = guest(
+            &mut store,
+            &mut sess,
+            serde_json::json!({"id":1,"verb":"hello","version":1,"token":token,
+                               "capabilities":["point","mark","ask","actions","tone"]}),
+            10,
+        );
+        assert_eq!(hello["ok"], true, "{hello}");
+        // Confirm required first.
+        let reply = guest(
+            &mut store,
+            &mut sess,
+            serde_json::json!({"id":2,"verb":"mod.click","mod":"clock","action":"refresh"}),
+            11,
+        );
+        assert!(reply["error"].as_str().unwrap().contains("needs confirm"), "{reply}");
+        let reply = guest(
+            &mut store,
+            &mut sess,
+            serde_json::json!({"id":3,"verb":"mod.click","mod":"clock",
+                               "action":"refresh","confirm":true}),
+            11,
+        );
+        assert_eq!(reply["ok"], true, "{reply}");
+        // Desktop effect refused by name, never queued.
+        let reply = guest(
+            &mut store,
+            &mut sess,
+            serde_json::json!({"id":4,"verb":"mod.click","mod":"clock",
+                               "action":"stop","confirm":true}),
+            11,
+        );
+        assert!(
+            reply["error"].as_str().unwrap().contains("effect desktop"),
+            "{reply}"
+        );
+        // Editor-role descriptor refused by name.
+        let reply = guest(
+            &mut store,
+            &mut sess,
+            serde_json::json!({"id":5,"verb":"mod.click","mod":"clock",
+                               "action":"type_it","confirm":true}),
+            11,
+        );
+        assert!(
+            reply["error"].as_str().unwrap().contains("needs role editor"),
+            "{reply}"
+        );
+        // Data-payload on_click declares nothing.
+        let reply = guest(
+            &mut store,
+            &mut sess,
+            serde_json::json!({"id":6,"verb":"mod.click","mod":"clock",
+                               "action":"sneaky","confirm":true}),
+            11,
+        );
+        assert!(
+            reply["error"].as_str().unwrap().contains("not declared"),
+            "{reply}"
+        );
+        // Only the confirmed refresh queued.
+        let clicks = store.drain_mod_clicks(&share);
+        assert_eq!(clicks.len(), 1);
+        assert_eq!(clicks[0].action, "refresh");
+    }
+
+    #[test]
+    fn face_without_actions_capability_refused_by_name_832() {
+        let (mut store, share, token) = setup();
+        store
+            .set_mod_panel(
+                &share,
+                "clock",
+                serde_json::json!({"type": "button", "text": "Refresh",
+                                   "on_click": "refresh"}),
+            )
+            .unwrap();
+        let mut sess = None;
+        guest(
+            &mut store,
+            &mut sess,
+            serde_json::json!({"id":1,"verb":"hello","version":1,"token":token,
+                               "capabilities":["point","roster"]}),
+            10,
+        );
+        let reply = guest(
+            &mut store,
+            &mut sess,
+            serde_json::json!({"id":2,"verb":"mod.click","mod":"clock","action":"refresh"}),
+            11,
+        );
+        assert!(
+            reply["error"]
+                .as_str()
+                .unwrap()
+                .contains("did not declare the actions capability"),
+            "{reply}"
+        );
+        assert_eq!(store.drain_mod_clicks(&share).len(), 0);
+    }
+}
+
+// ---- Guest Participant UI sub-slice 1c (refs #832) ----
+#[cfg(test)]
+mod guest_ui_tests {
+    use super::*;
+
+    fn participant_snapshot() -> serde_json::Value {
+        serde_json::json!({
+            "revision": 3,
+            "role": "participant",
+            "descriptor": {
+                "tab_id": "tab-1", "name": "work",
+                "tree": {"leaf": "a"},
+                "float_pane": null,
+                "included_mods": [{"name": "clock", "private": false}],
+                "allow_private_mods": false
+            },
+            "panes": {"a": {"text": "build ok\nsecond line"}},
+            "roster": [
+                {"guest": "guest-1", "label": "alice", "kind": "human",
+                 "role": "participant", "color": "teal", "pointer": null},
+                {"guest": "guest-2", "label": "bob", "kind": "human",
+                 "role": "viewer", "color": "amber", "pointer": null}
+            ],
+            "marks": [
+                {"guest": "guest-1", "label": "alice", "color": "teal",
+                 "pane": "a", "x": 2, "y": 0, "note": "here", "at_ms": 1}
+            ],
+            "asks": [
+                {"id": "ask-1", "from": "guest-1",
+                 "text": "what is failing?", "answer": "the build", "at_ms": 1}
+            ],
+            "mods": {
+                "clock": {
+                    "revision": 1,
+                    "tree": {"type": "button", "text": "Refresh",
+                             "on_click": "refresh", "id": "clock:0"},
+                    "actions": [
+                        {"id": "refresh", "label": "Refresh",
+                         "role": "participant", "effect": "mod",
+                         "confirm": true},
+                        {"id": "stop", "label": "Stop",
+                         "role": "participant", "effect": "desktop",
+                         "confirm": false}
+                    ],
+                    "degraded": []
+                }
+            }
+        })
+    }
+
+    #[test]
+    fn participant_frame_exact_832() {
+        let frame = render_guest_frame(&participant_snapshot(), 60, 10, false);
+        assert_eq!(frame[0], "● work · participant · alice(teal/P) bob(amber/V)");
+        assert!(frame[2].contains('✚'), "mark glyph: {frame:?}");
+        // Desktop-effect action never offered as a key.
+        let joined = frame.join("\n");
+        assert!(joined.contains("[1 clock:Refresh]"), "{joined}");
+        assert!(!joined.contains("clock:Stop"), "{joined}");
+        assert!(joined.contains("? what is failing? → the build"), "{joined}");
+        assert!(
+            frame[9].starts_with("? ask own agent · m mark"),
+            "{frame:?}"
+        );
+    }
+
+    #[test]
+    fn draft_is_private_and_confirm_named_832() {
+        let ui = GuestUi {
+            draft: Some("secret draft".into()),
+            ..Default::default()
+        };
+        let frame = render_guest_frame_ui(&participant_snapshot(), 60, 10, false, &ui);
+        assert!(
+            frame.join("\n").contains("?ask (private draft) secret draft"),
+            "{frame:?}"
+        );
+        let ui = GuestUi {
+            confirm: Some(("clock".into(), "refresh".into(), "Refresh".into())),
+            ..Default::default()
+        };
+        let frame = render_guest_frame_ui(&participant_snapshot(), 60, 10, false, &ui);
+        assert!(frame.join("\n").contains("confirm clock:Refresh? y/n"), "{frame:?}");
+    }
+
+    #[test]
+    fn revoked_frame_clears_tab_832() {
+        let ui = GuestUi {
+            revoked: true,
+            ..Default::default()
+        };
+        let frame = render_guest_frame_ui(&serde_json::json!({}), 60, 5, false, &ui);
+        assert_eq!(frame[0], "● access ended (revoked or expired)");
+        assert_eq!(frame[1], "guest cache cleared · q leave");
+        assert!(!frame.join("\n").contains("work"));
+    }
+
+    #[test]
+    fn viewer_frame_offers_no_actions_832() {
+        let mut snap = participant_snapshot();
+        snap["role"] = serde_json::json!("viewer");
+        snap["asks"] = serde_json::json!([]);
+        let frame = render_guest_frame(&snap, 60, 10, false);
+        let joined = frame.join("\n");
+        assert!(!joined.contains("[1 clock:Refresh]"), "{joined}");
+        assert!(frame[9].starts_with("viewer: point only"), "{frame:?}");
+    }
+}
+
+// ---- Host surface + dispatch sub-slice 1d (refs #832) ----
+#[cfg(test)]
+mod host_dispatch_tests {
+    use super::*;
+
+    #[test]
+    fn panel_rows_to_tree_832() {
+        let tree = panel_rows_to_tree(&serde_json::json!([
+            {"kind": "text", "text": "12:00"},
+            {"kind": "button", "id": "refresh", "label": "Refresh"},
+            {"kind": "group", "label": "More", "rows": [
+                {"kind": "button", "id": "stop", "label": "Stop"}
+            ]},
+            {"kind": "canvas"},
+        ]));
+        assert_eq!(tree["type"], "v_flex");
+        assert_eq!(tree["children"][1]["type"], "button");
+        assert_eq!(tree["children"][1]["on_click"], "refresh");
+        assert_eq!(tree["children"][2]["children"][0]["on_click"], "stop");
+        assert!(
+            tree["children"][3]["text"]
+                .as_str()
+                .unwrap()
+                .contains("canvas"),
+            "{tree}"
+        );
+    }
+
+    #[test]
+    fn drain_clicks_for_one_mod_keeps_others_832() {
+        let mut store = ShareStore::new();
+        let descriptor = TabDescriptor {
+            tab_id: "tab-1".into(),
+            name: "work".into(),
+            tree: PaneTree::leaf("a"),
+            float_pane: None,
+            included_mods: vec![
+                ModInclusion {
+                    name: "clock".into(),
+                    private: false,
+                },
+                ModInclusion {
+                    name: "counter".into(),
+                    private: false,
+                },
+            ],
+            allow_private_mods: false,
+        };
+        let share = store.create_share(descriptor).unwrap();
+        for (mod_name, action) in [("clock", "refresh"), ("counter", "inc")] {
+            store
+                .set_mod_panel(
+                    &share,
+                    mod_name,
+                    serde_json::json!({"type": "button", "text": action,
+                                       "on_click": action}),
+                )
+                .unwrap();
+            store
+                .queue_mod_click(
+                    &share,
+                    "guest-1",
+                    GuestRole::Participant,
+                    mod_name,
+                    action,
+                    false,
+                    1,
+                )
+                .unwrap();
+        }
+        let drained = store.drain_mod_clicks_for(&share, "clock");
+        assert_eq!(drained.len(), 1);
+        assert_eq!(drained[0].action, "refresh");
+        let rest = store.drain_mod_clicks(&share);
+        assert_eq!(rest.len(), 1);
+        assert_eq!(rest[0].mod_name, "counter");
+    }
+}
+
+// ---- Authored descriptor through PanelHost (refs #832) ----
+#[cfg(test)]
+mod authored_descriptor_tests {
+    use super::*;
+
+    #[test]
+    fn authored_editor_desktop_refused_participant_dispatches_832() {
+        // PanelHost rows as headless panel_rows emits them
+        // for authored descriptors: editor-role and
+        // desktop-effect actions must stay restricted for
+        // a Participant; participant/mod still queues.
+        let rows = serde_json::json!([
+            {"kind": "button", "id": "refresh", "label": "Refresh",
+             "action": {"id": "refresh", "label": "Refresh",
+                        "role": "participant", "effect": "mod",
+                        "confirm": false}},
+            {"kind": "button", "id": "type_it", "label": "Type",
+             "action": {"id": "type_it", "label": "Type",
+                        "role": "editor", "effect": "pane-input",
+                        "confirm": false}},
+            {"kind": "button", "id": "stop", "label": "Stop",
+             "action": {"id": "stop", "label": "Stop",
+                        "role": "participant", "effect": "desktop",
+                        "confirm": false}},
+        ]);
+        let tree = panel_rows_to_tree(&rows);
+        let mut store = ShareStore::new();
+        let descriptor = TabDescriptor {
+            tab_id: "tab-1".into(),
+            name: "work".into(),
+            tree: PaneTree::leaf("a"),
+            float_pane: None,
+            included_mods: vec![ModInclusion {
+                name: "clock".into(),
+                private: false,
+            }],
+            allow_private_mods: false,
+        };
+        let share = store.create_share(descriptor).unwrap();
+        store.set_mod_panel(&share, "clock", tree).unwrap();
+        for (action, needle) in [
+            ("type_it", "needs role editor"),
+            ("stop", "effect desktop"),
+        ] {
+            let err = store
+                .queue_mod_click(
+                    &share,
+                    "guest-1",
+                    GuestRole::Participant,
+                    "clock",
+                    action,
+                    true,
+                    1,
+                )
+                .unwrap_err();
+            assert!(
+                format!("{err:?}").contains(needle),
+                "{action}: {err:?}"
+            );
+        }
+        store
+            .queue_mod_click(
+                &share,
+                "guest-1",
+                GuestRole::Participant,
+                "clock",
+                "refresh",
+                false,
+                1,
+            )
+            .unwrap();
+        let clicks = store.drain_mod_clicks(&share);
+        assert_eq!(clicks.len(), 1);
+        assert_eq!(clicks[0].action, "refresh");
     }
 }
