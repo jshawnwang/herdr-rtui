@@ -113,15 +113,6 @@ footer{color:var(--muted);font-size:.88rem;margin-top:2rem}
       <a class="c7" href="#mods" data-goto="mods">🧩 JS mods, hot reload</a>
       <a class="c8" href="#story" data-goto="story">🐶 Dogfood: same agent, same pane</a>
     </div>
-    <figure class="v03-video">
-      <video autoplay muted loop playsinline preload="metadata" poster="assets/v03-trial-poster.png" width="1280" height="720" aria-label="herdr-rtui v0.3 preview storyboard: one daemon brain, many faces — schematic, not a real capture">
-        <source src="assets/v03-trial.webm" type="video/webm">
-        <source src="assets/v03-trial.mp4" type="video/mp4">
-        <track kind="captions" src="assets/v03-trial.en.vtt" srclang="en" label="English" default>
-        <track kind="captions" src="assets/v03-trial.zh-TW.vtt" srclang="zh-TW" label="繁體中文">
-      </video>
-      <figcaption class="muted">Preview storyboard — schematic, <strong>not a real capture</strong>. Final 45s real hc-live video (TUI + web dashboard + DeskDive) replaces this after formal v0.3.0; latest release is still v0.2.15.</figcaption>
-    </figure>
     <p><strong>0.3.0 in development — daemon brain, many faces.</strong> GUI is nice. But we're CLI people: the daemon is the brain, and TUI / web / desktop are its faces. DeskDive is vendored as a crate so the daemon can show the rtui phase (COMMAND/HANDOVER/BLOCKED) on a desktop HUD (plain <code>--headless</code> auto-tries it in glibc desktop builds, <code>--no-desktop</code> opts out, refs #839; observe/phase only); the terminal stays the first-class face. Latest release is still v0.2.15 — no 0.3.0 tag/npm yet. Roadmap: QuickJS mods into the daemon core, thin TUI, Pi built-in (labelled roadmap, not shipped).</p>
     <p>Just started dogfooding it myself — and I really like it. Static musl binary, bundled hc, built-in JS mods (and write your own), split panes, keyboard-first + mouse-friendly. Try real hc + a real shell in your browser, no install.</p>
     <div class="buttons">
@@ -215,7 +206,7 @@ mkdir -p herdr-rtui-dev &amp;&amp; tar xzf herdr-rtui-dev.tar.gz -C herdr-rtui-d
       <li>Android Brain tab (refs #817): connect a desktop brain over Tailscale via local hc peer machine (WhoIs allowlist, never plain TCP/Funnel); LAN token later. UNVERIFIED: real tailnet/phone.</li>
       <li>Daemon QuickJS mods get <code>herdr.desktop.*</code> (refs #820): observe/annotate/hud free, plan propose-only with plan id + SHA-256 hash, act only after a human approves the exact id+hash via the daemon <code>desktop-approve</code> verb (v1 steps annotate/hud/observe, other kinds named refusals). Thin/Android builds name desktop unavailable. UNVERIFIED: real desktop annotation rendering, Wayland/IME, Windows/macOS.</li>
       <li>Web dashboard desktop card (refs #823): daemon phase (COMMAND/BLOCKED/STOPPED) + observe pane count live in snapshot, Stop action from dashboard, no helper process. UNVERIFIED: real desktop run.</li>
-      <li>Mainpage v0.3 preview video (refs #847): layout-1 home embed (autoplay muted loop, poster, WebVTT EN/zh-TW captions, reduced-motion fallback) with the labelled schematic pipeline trial — not a real capture; final 45s real hc-live video replaces it after formal v0.3.0 (latest release v0.2.15). Features pane asciinema link replaced by the trial poster. UNVERIFIED: live Pages autoplay/caption rendering, real desktop HUD capture.</li>
+      <li>Roam Participant sub-slice 1a (refs #832): tab/layout guests can now be minted as Participant beside Viewer — mark a pane point with a note, <code>?ask</code> routed only to the guest&#x27;s own bound agent (never the owner&#x27;s, never a host pane; the owner socket cannot read or answer asks), and declared mod actions queued for host-side QuickJS dispatch after the daemon checks the mod is included and the action is declared in its relayed panel. Viewer <code>?ask</code>/mark/mod-action, Participant typing, HANDOVER, and desktop without its separate grant are refused by name; Editor invites are refused at mint, not downgraded. Revoke and expiry cut the guest immediately and clear their marks, ask thread, and queued clicks; roster rows carry role and expiry. Guest Participant UI, UiNode action descriptors, Editor HANDOVER, and desktop grant are later sub-slices. UNVERIFIED: real second device on LAN/tailnet, Android/browser guest, Windows daemon.</li>
     </ul>
     <h3>Changed</h3>
     <ul>
