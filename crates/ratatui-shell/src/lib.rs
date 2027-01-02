@@ -49,6 +49,7 @@ pub mod codemode;
 pub mod durable;
 #[cfg(feature = "quickjs")]
 mod durable_modules;
+pub mod http_get;
 pub mod loader;
 pub mod render;
 

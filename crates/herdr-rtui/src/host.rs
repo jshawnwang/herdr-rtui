@@ -1034,6 +1034,19 @@ pub(crate) fn execute_host_request(job: &HostRequestJob) -> Result<String, Strin
             ratatui_shell::bundle::execute(&job.request.params, &ctx)?;
         return Ok(result.to_string());
     }
+    if job.request.op == "httpGet" {
+        // GET-only forge/board fetch (refs #795): token
+        // by env-var name, host-side Authorization.
+        if !job.live {
+            return Err(
+                "herdr.httpGet is not available in demo (no live hc)".into(),
+            );
+        }
+        let ctx = ratatui_shell::http_get::HttpGetContext { live: job.live };
+        let result =
+            ratatui_shell::http_get::execute(&job.request.params, &ctx)?;
+        return Ok(result.to_string());
+    }
     if matches!(
         job.request.op.as_str(),
         "webPublish" | "webWaitAction" | "webAckAction"
