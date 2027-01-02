@@ -277,6 +277,10 @@ pub fn render_text(width: usize, ascii: bool) -> String {
         width,
     ));
     out.extend(wrap(
+        "verified: true (--json) means a renderer/code path exists for that face in this build, not real-device verification; HUD/VS Code/guest rows still need real-device checks. verified: false = target only, no face UI yet.",
+        width,
+    ));
+    out.extend(wrap(
         "Review: herdr-rtui uniview [--json] [--live] [--ascii] [--width N]; web dashboard /uniview/.",
         width,
     ));
@@ -294,7 +298,7 @@ pub fn matrix_json() -> Value {
         "version": 1,
         "basis": "locked-v1-target",
         "refs": ["#840", "#853"],
-        "note": "Static locked UniView v1 target. Android column is target-only, unverified (face UI not landed). --live reports what connected faces declare today.",
+        "note": "Static locked UniView v1 target. verified:true means a renderer/code path exists for that face in this build, not real-device verification (HUD/VS Code/guest rows still need real-device checks); verified:false (Android) means target only, face UI not landed. --live reports what connected faces declare today.",
         "faces": FACES.iter().map(|face| json!({
             "id": face.id,
             "label": face.label,
@@ -327,6 +331,7 @@ pub fn matrix_json() -> Value {
             "native": "face renders/acts on it natively",
             "reduced": "reduced form (e.g. HUD pill, count only)",
             "named-unavailable": "named unavailable + detail link, never faked",
+            "verified": "true = renderer/code path exists for that face in this build, not real-device verification; false = target only, no face UI yet",
         },
     })
 }
@@ -369,7 +374,8 @@ pub fn render_markdown() -> String {
     out.push_str(
         "\n`✓` native · `~` reduced · `—` named unavailable + detail link. \
          HUD ask/input is ✎ editor only. \
-         Android: v1 target, unverified — Android face UI not landed.\n",
+         Android: v1 target, unverified — Android face UI not landed. \
+         In `--json`, `verified: true` means a renderer/code path exists for that face in this build, not real-device verification (HUD/VS Code/guest rows still need real-device checks); `verified: false` means target only, no face UI yet.\n",
     );
     out
 }
@@ -453,7 +459,12 @@ by name with a detail link, never faked.</p>
 <p>✓ native · ~ reduced form · — named unavailable + detail link.
 HUD ask/input is ✎ editor only.
 <strong>Android: v1 target, unverified — Android face UI not
-landed;</strong> the column is the locked target, not existing UI.</p>
+landed;</strong> the column is the locked target, not existing UI.
+In <code>--json</code>, <code>verified: true</code> means a
+renderer/code path exists for that face in this build, not
+real-device verification (HUD/VS Code/guest rows still need
+real-device checks); <code>verified: false</code> means target
+only, no face UI yet.</p>
 <table>
 <thead>{head}</thead>
 <tbody>
@@ -583,7 +594,11 @@ Review the locked UniView v1 component support matrix
 (refs #840/#853): components x faces (TUI/Web/HUD/
 Android/VS Code/Guest), native / reduced / named-
 unavailable + detail link. Android is the v1 target,
-unverified (face UI not landed).
+unverified (face UI not landed). In --json, verified:true
+means a renderer/code path exists for that face in this
+build, not real-device verification (HUD/VS Code/guest
+rows still need real-device checks); verified:false
+means target only, no face UI yet.
   (no flag)  readable table; width from --width, else
              $COLUMNS, else terminal, else 80; ascii
              symbols when --ascii, --icons ascii, or
@@ -767,6 +782,8 @@ mod tests {
                 }
                 assert!(text.contains("Android"), "{text}");
                 assert!(text.contains("unverified"), "{text}");
+                assert!(text.contains("real-device"), "{text}");
+                assert!(text.contains("verified: false"), "{text}");
                 if ascii {
                     assert!(text.is_ascii(), "{text}");
                 }
@@ -885,6 +902,7 @@ mod tests {
             assert!(html.contains(face.label), "missing {}", face.label);
         }
         assert!(html.contains("Android: v1 target, unverified"));
+        assert!(html.contains("not\nreal-device") || html.contains("not real-device"));
         assert!(html.contains("herdr-rtui uniview --live"));
     }
 }
