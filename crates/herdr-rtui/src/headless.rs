@@ -4476,7 +4476,7 @@ mod unix {
         panel: &PanelHost,
         brain: &Arc<crate::web::Brain>,
         opts: &HeadlessOpts,
-        hud: Option<&crate::desktop::DesktopHud>,
+        hud: &crate::desktop::DesktopRuntime,
         first: bool,
     ) -> Option<PathBuf> {
         let mut snap = hc::snapshot_with(
@@ -4495,12 +4495,10 @@ mod unix {
         panel.set_live(snap.socket.clone(), snap.live);
         // Desktop HUD phase (refs #811): daemon truth —
         // handover held wins, else hc liveness.
-        if let Some(hud) = hud {
-            hud.set_phase(crate::desktop::phase_for(
-                snap.live,
-                handover.lock().unwrap().is_some(),
-            ));
-        }
+        hud.set_phase(crate::desktop::phase_for(
+            snap.live,
+            handover.lock().unwrap().is_some(),
+        ));
         let socket = snap.socket.clone();
         // Project catalog (refs #686): key = pane cwds +
         // trust-file stamp, so a TUI trust decision or a
@@ -4592,7 +4590,7 @@ mod unix {
         panel: Arc<PanelHost>,
         brain: Arc<crate::web::Brain>,
         opts: HeadlessOpts,
-        hud: Option<crate::desktop::DesktopHud>,
+        hud: Arc<crate::desktop::DesktopRuntime>,
     ) {
         let (tx, rx) = std::sync::mpsc::channel::<hc::LiveEvent>();
         let mut events_stop: Option<Arc<AtomicBool>> = None;
@@ -4604,7 +4602,7 @@ mod unix {
             if STOP.load(Ordering::SeqCst) {
                 break;
             }
-            let socket = refresh(&shared, &handover, &panel, &brain, &opts, hud.as_ref(), first);
+            let socket = refresh(&shared, &handover, &panel, &brain, &opts, &hud, first);
             first = false;
             if socket != events_socket {
                 if let Some(stop) = events_stop.take() {
@@ -4671,6 +4669,7 @@ mod unix {
         handover: HandoverState,
         panel: Arc<PanelHost>,
         brain: Arc<crate::web::Brain>,
+        desktop: Arc<crate::desktop::DesktopRuntime>,
         opts: Arc<HeadlessOpts>,
         id: u64,
         stream: UnixStream,
@@ -4975,6 +4974,29 @@ mod unix {
                                 Err(e) => error_reply(&req_id, e),
                             })
                         }
+                        "desktop-state" => Some(json!({
+                            "id": req_id, "type": "ok",
+                            "verb": "desktop-state",
+                            "desktop": desktop.state().to_value(),
+                        })),
+                        "desktop-switch" => {
+                            // TUI menu way back (refs #849):
+                            // same daemon-owned switch as the
+                            // HUD Stop click and web card.
+                            // Explicit on/off, or toggle.
+                            let on = req
+                                .get("on")
+                                .and_then(Value::as_bool)
+                                .unwrap_or(!desktop.state().on);
+                            Some(match desktop.switch(on, "tui-menu") {
+                                Ok(state) => json!({
+                                    "id": req_id, "type": "ok",
+                                    "verb": "desktop-switch",
+                                    "desktop": state.to_value(),
+                                }),
+                                Err(e) => error_reply(&req_id, e),
+                            })
+                        }
                         "daemon-stop" => {
                             STOP.store(true, Ordering::SeqCst);
                             Some(json!({
@@ -5049,63 +5071,6 @@ mod unix {
             libc::signal(libc::SIGINT, on_signal as *const () as usize);
             libc::signal(libc::SIGTERM, on_signal as *const () as usize);
         }
-        // Desktop HUD face (refs #811, auto-on default
-        // refs #839): plain --headless tries the HUD in
-        // desktop-feature builds; --no-desktop opts out;
-        // explicit --desktop without the feature is a
-        // named hard error; auto without the feature is
-        // off + herdr.desktop.* named unavailable; with
-        // the feature but no reachable display, log
-        // named and keep serving.
-        let hud: Option<crate::desktop::DesktopHud> =
-            match crate::desktop::decide(
-                opts.desktop,
-                cfg!(feature = "desktop"),
-            ) {
-                crate::desktop::DesktopDecision::HardError(e) => {
-                    let _ = std::fs::remove_file(&path);
-                    return Err(e);
-                }
-                crate::desktop::DesktopDecision::OffOptOut => {
-                    ratatui_shell::desktop::set_available(
-                        false,
-                        "desktop HUD off by --no-desktop",
-                    );
-                    eprintln!(
-                        "herdr-rtui headless: desktop HUD off (--no-desktop); serving without HUD"
-                    );
-                    None
-                }
-                crate::desktop::DesktopDecision::OffNoFeature(e) => {
-                    ratatui_shell::desktop::set_available(false, &e);
-                    eprintln!(
-                        "herdr-rtui headless: {e}; serving without HUD"
-                    );
-                    None
-                }
-                crate::desktop::DesktopDecision::TryHud => {
-                    match crate::desktop::start() {
-                        Ok(hud) => {
-                            ratatui_shell::desktop::set_available(
-                                true, "",
-                            );
-                            println!(
-                                "herdr-rtui headless: desktop HUD on (phase from daemon state)"
-                            );
-                            Some(hud)
-                        }
-                        Err(e) => {
-                            ratatui_shell::desktop::set_available(
-                                false, &e,
-                            );
-                            eprintln!(
-                                "herdr-rtui headless: {e}; serving without HUD"
-                            );
-                            None
-                        }
-                    }
-                }
-            };
         let shared: SharedState = Arc::new(Mutex::new(Shared {
             snapshot: snapshot_value(
                 &hc::Snapshot {
@@ -5191,12 +5156,60 @@ mod unix {
                 broadcast(&shared_sink, &event.to_string());
             }));
         }
+        // Desktop HUD + runtime switch (refs #811/#839,
+        // clickable Stop/pencil refs #849): one
+        // daemon-owned state for HUD Stop, TUI menu, and
+        // web card. Remembered switch-off lives beside
+        // the socket; --no-desktop wins for the run;
+        // explicit --desktop without the feature is the
+        // named hard error. No display = named off state,
+        // daemon keeps serving.
+        let desktop = match crate::desktop::DesktopRuntime::start(
+            opts.desktop,
+            Some(path.with_extension("desktop-off")),
+        ) {
+            Ok(desktop) => desktop,
+            Err(e) => {
+                let _ = std::fs::remove_file(&path);
+                return Err(e);
+            }
+        };
+        brain.set_desktop_runtime(&desktop);
+        {
+            let brain = brain.clone();
+            desktop.set_listener(Arc::new(move |state| {
+                ratatui_shell::desktop::set_available(
+                    state.on,
+                    &state.reason,
+                );
+                brain.set_desktop_state(state.to_value());
+            }));
+        }
+        {
+            let state = desktop.state();
+            if state.on {
+                println!(
+                    "herdr-rtui headless: desktop HUD on (phase from daemon state; Stop/pencil wired, refs #849)"
+                );
+            } else if opts.desktop
+                == crate::desktop::DesktopMode::Off
+            {
+                eprintln!(
+                    "herdr-rtui headless: desktop HUD off (--no-desktop); serving without HUD"
+                );
+            } else {
+                eprintln!(
+                    "herdr-rtui headless: {}; serving without HUD",
+                    state.reason
+                );
+            }
+        }
         crate::web::serve(brain.clone());
         let opts = Arc::new(opts);
         // First snapshot before announcing, so the first
         // client already sees real state (or honest
         // live:false), never a placeholder.
-        refresh(&shared, &handover, &panel, &brain, &opts, hud.as_ref(), true);
+        refresh(&shared, &handover, &panel, &brain, &opts, &desktop, true);
         println!(
             "herdr-rtui headless: protocol v{PROTOCOL_VERSION} \
              commands, socket {}",
@@ -5216,7 +5229,7 @@ mod unix {
         }
         let panel2 = panel.clone();
         let brain2 = brain.clone();
-        let hud2 = hud.clone();
+        let hud2 = desktop.clone();
         let refresher = std::thread::spawn(move || {
             refresh_loop(shared2, handover2, panel2, brain2, refresh_opts, hud2)
         });
@@ -5245,10 +5258,11 @@ mod unix {
                     let panel3 = panel.clone();
                     let brain3 = brain.clone();
                     let opts3 = opts.clone();
+                    let desktop3 = desktop.clone();
                     std::thread::spawn(move || {
                         serve_client(
-                            shared3, handover3, panel3, brain3, opts3, id,
-                            stream, writer,
+                            shared3, handover3, panel3, brain3,
+                            desktop3, opts3, id, stream, writer,
                         )
                     });
                 }
@@ -5262,10 +5276,11 @@ mod unix {
             }
         }
         STOP.store(true, Ordering::SeqCst);
-        if let Some(hud) = &hud {
-            hud.set_phase(crate::desktop::DesktopPhase::Stopped);
-        }
+        desktop.set_phase(crate::desktop::DesktopPhase::Stopped);
         let _ = refresher.join();
+        // Release the overlay; a daemon stop does not
+        // remember switch-off (refs #849).
+        desktop.shutdown();
         // Clean up our socket file; a successor may bind
         // the same path immediately.
         let _ = std::fs::remove_file(&path);

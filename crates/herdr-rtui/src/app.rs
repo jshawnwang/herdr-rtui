@@ -466,6 +466,13 @@ pub(crate) struct App {
     pub(crate) web_url: Option<String>,
     pub(crate) web_link: Option<String>,
     pub(crate) web_error: Option<String>,
+    /// Desktop runtime switch state from daemon-info
+    /// (refs #849): None until the daemon reports it;
+    /// the menu row then toggles and lets the daemon
+    /// name any refusal (thin/Android, --no-desktop).
+    pub(crate) desktop_on: Option<bool>,
+    pub(crate) desktop_switchable: Option<bool>,
+    pub(crate) desktop_reason: Option<String>,
     /// #163 flags: prefix one-shot pending, and locked
     /// (only Ctrl+g intercepted; every other key incl. the
     /// prefix is reserved for the program until raw attach).
@@ -715,6 +722,9 @@ impl Default for App {
             web_url: None,
             web_link: None,
             web_error: None,
+            desktop_on: None,
+            desktop_switchable: None,
+            desktop_reason: None,
             prefix_pending: false,
             prefix_since: None,
             zoom: None,
