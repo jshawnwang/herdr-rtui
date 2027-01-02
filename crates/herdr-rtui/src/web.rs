@@ -1661,12 +1661,17 @@ impl Brain {
                     && !d.chars().any(char::is_control)
             })
             .map(str::to_string);
+        let start_time = window
+            .and_then(|w| w.get("start_time"))
+            .and_then(Value::as_u64)
+            .filter(|start| *start > 0);
         let wayland = window
             .and_then(|w| w.get("wayland"))
             .and_then(Value::as_bool)
             .unwrap_or(false);
         crate::desktop::TerminalWindowIdentity {
             pid,
+            start_time,
             x11_id,
             display,
             wayland,
@@ -7148,6 +7153,9 @@ fn terminal_window_value_from(
 ) -> Value {
     json!({
         "pid": pid,
+        "start_time": std::fs::read_to_string("/proc/self/stat")
+            .ok()
+            .and_then(|stat| crate::desktop::parse_start_time(&stat)),
         "x11_id": windowid.map(str::trim).filter(|id| !id.is_empty()),
         "display": display.map(str::trim).filter(|d| !d.is_empty()),
         "wayland": wayland,

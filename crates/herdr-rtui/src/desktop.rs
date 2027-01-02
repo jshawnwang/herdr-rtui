@@ -291,6 +291,10 @@ impl DesktopState {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TerminalWindowIdentity {
     pub pid: Option<u32>,
+    /// `/proc/<pid>/stat` start time (field 22) the TUI
+    /// registered with its pid, so a reused pid is never
+    /// mistaken for the TUI that registered.
+    pub start_time: Option<u64>,
     pub x11_id: Option<String>,
     pub display: Option<String>,
     pub wayland: bool,
@@ -326,6 +330,21 @@ pub fn parse_ppid(stat: &str) -> Option<u32> {
     rest.split_whitespace().nth(1)?.parse().ok()
 }
 
+/// Parse a `/proc/<pid>/stat` start time (field 22,
+/// clock ticks since boot). After the last `)` the
+/// fields restart at state (field 3), so start time is
+/// index 19 of the remainder.
+pub fn parse_start_time(stat: &str) -> Option<u64> {
+    let rest = stat.rsplit_once(')')?.1;
+    rest.split_whitespace().nth(19)?.parse().ok()
+}
+
+fn process_start_time(pid: u32) -> Option<u64> {
+    std::fs::read_to_string(format!("/proc/{pid}/stat"))
+        .ok()
+        .and_then(|stat| parse_start_time(&stat))
+}
+
 /// Ancestor pids of `pid` (itself first), walking
 /// `/proc` parents. Bounded and cycle-safe; a broken
 /// chain (ssh/tmux server boundary, process gone)
@@ -344,6 +363,58 @@ pub fn ancestor_pids(pid: u32) -> Vec<u32> {
             .and_then(|stat| parse_ppid(&stat));
     }
     out
+}
+
+/// Ancestors of a registered TUI, identity-verified
+/// (refs #852): the registered pid must still be the
+/// same process (start time matches, so pid reuse is
+/// named, never trusted), and the chain only extends
+/// through parents that started no later than their
+/// child — a reused parent pid started after the TUI
+/// and ends the chain there instead of lending its
+/// windows to the TUI.
+pub fn verified_ancestors(
+    pid: Option<u32>,
+    start_time: Option<u64>,
+) -> Result<Vec<u32>, String> {
+    let (Some(pid), Some(start_time)) = (pid, start_time) else {
+        return Err(
+            "show rtui unavailable: TUI registered no verified process \
+             identity (pid + start time); not raising an unverified window"
+                .into(),
+        );
+    };
+    if process_start_time(pid) != Some(start_time) {
+        return Err(
+            "show rtui unavailable: registered TUI process is gone or its \
+             pid was reused (start time mismatch); not raising an \
+             unverified window"
+                .into(),
+        );
+    }
+    let mut out = vec![pid];
+    let mut child_start = start_time;
+    let mut current = pid;
+    while out.len() < 32 {
+        let Some(parent) = std::fs::read_to_string(format!("/proc/{current}/stat"))
+            .ok()
+            .and_then(|stat| parse_ppid(&stat))
+        else {
+            break;
+        };
+        if parent <= 1 || out.contains(&parent) {
+            break;
+        }
+        match process_start_time(parent) {
+            Some(parent_start) if parent_start <= child_start => {
+                out.push(parent);
+                child_start = parent_start;
+                current = parent;
+            }
+            _ => break,
+        }
+    }
+    Ok(out)
 }
 
 /// Normalize an X11 display name for equality:
@@ -377,11 +448,17 @@ pub fn choose_terminal_window(
 ) -> Result<String, String> {
     match x11_id {
         Some(id) => {
-            if owned.is_empty() || owned.iter().any(|owned_id| owned_id == id) {
-                // Terminal-reported id, and ancestor
-                // ownership either confirms it or the
-                // window carries no _NET_WM_PID to check.
+            if owned.iter().any(|owned_id| owned_id == id) {
+                // Terminal-reported id confirmed by
+                // ancestor-process ownership.
                 Ok(id.to_string())
+            } else if owned.is_empty() {
+                Err(format!(
+                    "show rtui unavailable: WINDOWID {id} is unverified — \
+                     no window owned by an ancestor of the TUI confirms \
+                     it (terminal sets no _NET_WM_PID?); not raising an \
+                     unverified window"
+                ))
             } else {
                 Err(format!(
                     "show rtui ambiguous: WINDOWID {id} is not owned by \
@@ -677,24 +754,37 @@ impl DesktopRuntime {
                     .into(),
             );
         }
-        if let (Some(theirs), Ok(ours)) =
-            (&identity.display, std::env::var("DISPLAY"))
-        {
-            if let (Some(theirs), Some(ours)) =
-                (normalize_display(theirs), normalize_display(&ours))
-            {
-                if theirs != ours {
-                    return Err(format!(
-                        "show rtui unavailable: TUI is on display {theirs}, \
-                         daemon desktop is on {ours}; window ids are not \
-                         portable across displays"
-                    ));
-                }
-            }
+        // Display identity is required, never skipped:
+        // window ids collide across X servers, so a
+        // missing/unparseable display on either side is
+        // a named refusal, not a guess.
+        let theirs = identity
+            .display
+            .as_deref()
+            .and_then(normalize_display)
+            .ok_or_else(|| {
+                "show rtui unavailable: TUI registered no parseable \
+                 DISPLAY; not raising an unverified window"
+                    .to_string()
+            })?;
+        let ours = std::env::var("DISPLAY")
+            .ok()
+            .and_then(|display| normalize_display(&display))
+            .ok_or_else(|| {
+                "show rtui unavailable: daemon desktop has no parseable \
+                 DISPLAY; not raising an unverified window"
+                    .to_string()
+            })?;
+        if theirs != ours {
+            return Err(format!(
+                "show rtui unavailable: TUI is on display {theirs}, \
+                 daemon desktop is on {ours}; window ids are not \
+                 portable across displays"
+            ));
         }
         #[cfg(all(feature = "desktop", target_os = "linux"))]
         {
-            let ancestors = identity.pid.map(ancestor_pids).unwrap_or_default();
+            let ancestors = verified_ancestors(identity.pid, identity.start_time)?;
             let owned =
                 deskdive::desktop::x11::window_ids_owned_by_processes(&ancestors)
                     .map_err(|e| format!("show rtui unavailable: {e}"))?;
@@ -708,7 +798,7 @@ impl DesktopRuntime {
             let target = choose_terminal_window(reported.as_deref(), &owned)?;
             match deskdive::desktop::x11::focus_window_by_id(&target) {
                 Ok(true) => Ok(format!(
-                    "terminal window {target} raised (workspace switched if needed)"
+                    "terminal window {target} raised — window manager confirmed it active/focused (workspace switched if needed)"
                 )),
                 Ok(false) => Err(format!(
                     "show rtui unavailable: window manager did not confirm \
@@ -1527,12 +1617,10 @@ mod tests {
             choose_terminal_window(Some("42"), &["42".into()]).unwrap(),
             "42"
         );
-        // WINDOWID with no _NET_WM_PID evidence: the
-        // terminal-reported id stands.
-        assert_eq!(
-            choose_terminal_window(Some("42"), &[]).unwrap(),
-            "42"
-        );
+        // WINDOWID with no _NET_WM_PID evidence is
+        // unverified: named refusal, never raised.
+        let err = choose_terminal_window(Some("42"), &[]).unwrap_err();
+        assert!(err.contains("unverified"), "{err}");
         // WINDOWID contradicting ancestor ownership:
         // stale/nested, refuse rather than guess.
         let err =
@@ -1573,6 +1661,24 @@ mod tests {
         let ancestors = ancestor_pids(std::process::id());
         assert_eq!(ancestors.first(), Some(&std::process::id()));
         assert!(ancestors.len() <= 32);
+        // Start time parses field 22 and verifies self;
+        // missing/mismatched identity is named.
+        let stat = std::fs::read_to_string("/proc/self/stat").unwrap();
+        let start = parse_start_time(&stat).unwrap();
+        assert!(start > 0);
+        let verified =
+            verified_ancestors(Some(std::process::id()), Some(start))
+                .unwrap();
+        assert_eq!(verified.first(), Some(&std::process::id()));
+        assert!(verified_ancestors(Some(std::process::id()), None)
+            .unwrap_err()
+            .contains("unverified"));
+        assert!(verified_ancestors(
+            Some(std::process::id()),
+            Some(start + 1)
+        )
+        .unwrap_err()
+        .contains("reused"));
     }
 
     #[test]
@@ -1583,6 +1689,7 @@ mod tests {
             DesktopRuntime::start(DesktopMode::Off, None).unwrap();
         let identity = TerminalWindowIdentity {
             pid: Some(std::process::id()),
+            start_time: process_start_time(std::process::id()),
             x11_id: Some("42".into()),
             display: Some(":0".into()),
             wayland: false,
