@@ -136,7 +136,11 @@ Mouse + graphics (guide: Keyboard, mouse, and legacy hotkeys; Mods)
   on wheel over that area (step list scrolls itself).
   causal-graph graph panel is cells by default,
   `cells|pixels` toggle keeps the SVG path; node data
-  rides the panel wire (#686).
+  rides the panel wire (#686). Loop/back edges (#848)
+  never count for layer depth (no stranded first node)
+  and draw as a labelled side return (`retry ↩`) in
+  cells + SVG, return lane under boxes in VS Code;
+  forward layout unchanged.
 - Host button feedback: every mod button gets hover/pressed/active
   by default; disabled gets none (#571). Bracket-free clickable
   words: `button(label, fn, {plain: true})` / `.plain()` /
@@ -191,6 +195,9 @@ Headless protocol (guide: Headless protocol)
   resolution, `[ask · <frontend> · <space> · human]`),
   `send` (text/file/selection payloads), `handover`
   (one writer, disconnect releases), `open-terminal`,
+  UniView = public universal view name (define once,
+  every face TUI/web/HUD/Android/VSCode/roam, honest
+  degrade; UiNode internal protocol type stays, ours).
   universal mods: snapshot `mods[]` badge/state/commands
   (badge `"!"` broken/missing, live `setBadge` once a
   backend panel instance runs) + `mod` open (new hc pane,
@@ -250,9 +257,9 @@ says otherwise — `docs/compat-test-report.md`, user guide):
 | Feature | upstream (herdr-app / hc) | rtui (ours) |
 |---|---|---|
 | Config/keys/themes | shared `settings.json`/`keys.json`/themes/layouts/mods format + settings mod (herdr-app GUI UNVERIFIED); font/sounds/zoom/telemetry keys have no cell equivalent (reported, not applied) | same format + rtui-extension keys (gate-checked list below), ASCII icon/motion escape hatches, `/config` Settings\|Keys hub (#636) |
-| JS mods | gpui-style mods, `main.js`; gallery `yes*` = code-compatible, GUI UNVERIFIED | `mod.js` (rename to install upstream) + host extensions: pinned/dir/project mods (project `"primary": true` chooses the badge, #598), `herdr.bundle`, `herdr.username()` (#766), canvas/`svg()`/inline image regions, `flowchart()` cell node with host mouse pan (#690/#774), `wheel_up`/`wheel_down` areas (#774) |
+| JS mods | gpui-style mods, `main.js`; gallery `yes*` = code-compatible, GUI UNVERIFIED | `mod.js` (rename to install upstream) + host extensions: pinned/dir/project mods (project `"primary": true` chooses the badge, #598), `herdr.bundle`, `herdr.username()` (#766), canvas/`svg()`/inline image regions, `flowchart()` cell node with host mouse pan (#690/#774), `wheel_up`/`wheel_down` areas (#774), Pi built-in codemode proof `--codemode-proof` (fresh daemon QuickJS context, fake tools/provider only, refs #821) |
 | DeskDive applet | no equivalent in in-repo upstream docs (GUI UNVERIFIED) | ours: pinned dock mod remote-controls a separate pinned DeskDive process over MCP, observe-only slice 1 (status dot colour-wins, discovery config→PATH→beside rtui, semantic-first observe, dashboard card; no actuation) (#796) |
-| Desktop HUD (daemon) | no equivalent in in-repo upstream docs (GUI UNVERIFIED) | ours: headless daemon `--desktop` shows rtui phase (COMMAND/HANDOVER/BLOCKED) on the vendored DeskDive HUD, glibc daemon build only; daemon QuickJS mods get `herdr.desktop.*` observe/annotate/hud free, plan propose-only id+hash, act only after human approve exact id+hash (v1 steps annotate/hud/observe), thin/Android named unavailable (#811/#820) |
+| Desktop HUD (daemon) | no equivalent in in-repo upstream docs (GUI UNVERIFIED) | ours: headless daemon HUD auto-on in glibc desktop builds (plain `--headless` / TUI-spawned daemon tries it; `--desktop` explicit-on, `--no-desktop` opt-out) shows rtui phase (COMMAND/HANDOVER/BLOCKED) on the vendored DeskDive HUD, dev x86_64 glibc (GLIBC ≤2.28) is the default dev download; daemon QuickJS mods get `herdr.desktop.*` observe/annotate/hud free, plan propose-only id+hash, act only after human approve exact id+hash (v1 steps annotate/hud/observe), thin/Android (musl, desktop feature off) named unavailable (#811/#820/#839); HUD Stop/pencil wired (#849): Stop = desktop runtime switch off with real release (HUD thread stops, overlay/display released, `desktop.*` named unavailable), way back via TUI menu / web card, remembered off, `--no-desktop` wins for the run, thin/Android switch disabled named; pencil Enter asks the focused space master `[ask · hud · space · human]`, Resume on BLOCKED re-checks hc |
 | Input | prefix + hotkeys, `layout.switch` | modal TYPE/COMMAND/HANDOVER, `?ask`/`@`, `/commands`, Smart Esc, Alt layers; no equivalent in in-repo upstream docs (GUI UNVERIFIED) |
 | Layout | layout presets + switch | tab = pin + flagged layout (#631), active-tab restore (#639), pin-leave lands owning tab/main (#642), space = machine + repo, partial/multi-stack tree node (#723), space stack, branch door + idle-pane collapse to summary counts (#768), bookmarks, split follows visible pane, main anchor unremovable/unrenamable, mod addressed close/select/pin resolves owning tab, stack persisted per layout/flagged tab (main session-only) + restart last active, inactive close keeps place, move/drag pin-safe, space-stack exit uniform across tab/Alt/prefix/menu/mod paths, tab-bar `+N` overflow + ≡ menu tab rows, split divider mouse resize, provably-dead auto-prune main/ordinary + remove-all unavailable (#630/#640/#641/#643/#644/#645/#646/#300/#754) |
 | Mouse | mod `.hover()`/`.cursor_pointer()` APIs (compat report) | clickable chrome, X-style hover/halo/tooltip, host button hover/pressed/active by default, bracket-free plain clickable words, right-click context menu per target (pane/tab/space/mod; program keeps right-click in TYPE body; upstream equivalent UNVERIFIED) (#742/#780) |
