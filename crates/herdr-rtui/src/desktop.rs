@@ -631,7 +631,7 @@ impl DesktopRuntime {
                     fail(format!("desktop HUD unavailable: factory thread: {e}"))
                 })?;
             let overlay = match factory_rx
-                .recv_timeout(std::time::Duration::from_secs(5))
+                .recv_timeout(std::time::Duration::from_secs(8))
             {
                 Ok(Ok(overlay)) => overlay,
                 Ok(Err(e)) => {
@@ -642,7 +642,7 @@ impl DesktopRuntime {
                 Err(_) => {
                     return Err(fail(
                         concat!("desktop HUD unavailable: overlay create ",
-                                "timed out after 5s (display not answering)")
+                                "timed out after 8s (display not answering)")
                             .into(),
                     ));
                 }
@@ -1573,7 +1573,7 @@ mod tests {
             "present failed"
         );
         assert_eq!(
-            short_reason("desktop HUD unavailable: overlay create timed out after 5s"),
+            short_reason("desktop HUD unavailable: overlay create timed out after 8s"),
             "switch-on timed out"
         );
         for reason in [
