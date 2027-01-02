@@ -1,0 +1,13 @@
+diff --git a/crates/vendor/deskdive/src/overlay/native.rs b/crates/vendor/deskdive/src/overlay/native.rs
+index 197b159..8d6c0a9 100644
+--- a/crates/vendor/deskdive/src/overlay/native.rs
++++ b/crates/vendor/deskdive/src/overlay/native.rs
+@@ -2108,7 +2108,7 @@ impl<S: Surfaces> Hud<S> {
+                     self.command.pop();
+                     repaint = true;
+                 }
+-                UiInput::Enter if self.desired_editing && !self.command.trim().is_empty() => {
++                UiInput::Enter if self.desired_editing => {
+                     let command = self.finish_edit()?;
+                     self.emit(OverlayEvent::SubmitCommand(command))?;
+                     repaint = true;

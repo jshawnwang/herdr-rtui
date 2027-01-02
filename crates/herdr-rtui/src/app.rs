@@ -473,6 +473,7 @@ pub(crate) struct App {
     pub(crate) desktop_on: Option<bool>,
     pub(crate) desktop_switchable: Option<bool>,
     pub(crate) desktop_reason: Option<String>,
+    pub(crate) desktop_reason_short: Option<String>,
     /// Plan needs-you count from the daemon brain
     /// (refs #794); 0 = no strip row.
     pub(crate) plan_needs_you: usize,
@@ -728,6 +729,7 @@ impl Default for App {
             desktop_on: None,
             desktop_switchable: None,
             desktop_reason: None,
+            desktop_reason_short: None,
             plan_needs_you: 0,
             prefix_pending: false,
             prefix_since: None,

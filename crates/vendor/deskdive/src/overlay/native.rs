@@ -2108,7 +2108,7 @@ impl<S: Surfaces> Hud<S> {
                     self.command.pop();
                     repaint = true;
                 }
-                UiInput::Enter if self.desired_editing && !self.command.trim().is_empty() => {
+                UiInput::Enter if self.desired_editing => {
                     let command = self.finish_edit()?;
                     self.emit(OverlayEvent::SubmitCommand(command))?;
                     repaint = true;
