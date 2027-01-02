@@ -38,6 +38,7 @@ h1.slogan{font-size:2.3rem;line-height:1.25;margin:1.2rem 0 0}
 .buttons a.star{border-color:#e3b341;color:#e3b341;font-weight:700}
 .buttons a.star:hover{background:var(--sel)}
 .preview{width:100%;border-radius:12px;border:1px solid var(--border)}
+.v03-video{margin:1rem 0}.v03-video video{width:100%;height:auto;border-radius:12px;border:1px solid var(--border);display:block}.v03-video figcaption{margin-top:.4rem;font-size:.92rem}
 .muted{color:var(--muted)}h2{color:var(--cyan);margin-top:.2rem}
 .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:.9rem}
 .card{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:.9rem 1rem}
@@ -112,7 +113,7 @@ footer{color:var(--muted);font-size:.88rem;margin-top:2rem}
       <a class="c7" href="#mods" data-goto="mods">🧩 JS mods, hot reload</a>
       <a class="c8" href="#story" data-goto="story">🐶 Dogfood: same agent, same pane</a>
     </div>
-    <p><strong>0.3.0 in development — daemon brain, many faces.</strong> GUI is nice. But we're CLI people: the daemon is the brain, and TUI / web / desktop are its faces. DeskDive is vendored as a crate so the daemon can show the rtui phase (COMMAND/HANDOVER/BLOCKED) on a desktop HUD (<code>--headless --desktop</code>, observe/phase only); the terminal stays the first-class face. Latest release is still v0.2.15 — no 0.3.0 tag/npm yet. Roadmap: QuickJS mods into the daemon core, thin TUI, Pi built-in (labelled roadmap, not shipped).</p>
+    <p><strong>0.3.0 in development — daemon brain, many faces.</strong> GUI is nice. But we're CLI people: the daemon is the brain, and TUI / web / desktop are its faces. DeskDive is vendored as a crate so the daemon can show the rtui phase (COMMAND/HANDOVER/BLOCKED) on a desktop HUD (plain <code>--headless</code> auto-tries it in glibc desktop builds, <code>--no-desktop</code> opts out, refs #839; observe/phase only); the terminal stays the first-class face. Latest release is still v0.2.15 — no 0.3.0 tag/npm yet. Roadmap: QuickJS mods into the daemon core, thin TUI, Pi built-in (labelled roadmap, not shipped).</p>
     <p>Just started dogfooding it myself — and I really like it. Static musl binary, bundled hc, built-in JS mods (and write your own), split panes, keyboard-first + mouse-friendly. Try real hc + a real shell in your browser, no install.</p>
     <div class="buttons">
       <a href="try.html">▶ Try real hc + shell in your browser</a>
@@ -139,7 +140,7 @@ footer{color:var(--muted);font-size:.88rem;margin-top:2rem}
   </section>
   <section id="features" data-pane="features">
     <h2>Features</h2>
-    <a href="https://asciinema.org/a/jU0Owq3fmGNrTTSh"><img class="preview" src="assets/preview.gif" alt="herdr-rtui preview"></a>
+    <a href="#home" data-goto="home"><img class="preview" src="assets/v03-trial-poster.png" alt="herdr-rtui v0.3 preview storyboard poster — schematic, not a real capture"></a>
     <p>Same herdr-core, much lighter: character cells, a static musl binary, bundled hc that auto-launches. Split panes, tabs, spaces — keyboard-first, mouse-friendly chrome, and JavaScript mods built in. One vocabulary everywhere: a <strong>pane</strong> is a real terminal on a <strong>machine</strong>; a <strong>space</strong> is machine + repo (exact dir outside git), derived, with worktrees as <strong>↳ branch</strong> groups inside; a <strong>tab</strong> is a pin (one pane) or a layout (many panes); <strong>stack</strong> is a node in the layout tree (partial/multi-stack, refs #723); <code>prefix+f</code> floats a split pane as a window over the tiled area (one per tab, refs #667); <strong>main</strong> is the single-pane tab beside the green ball, following the sidebar. Many tabs window with a <code>+N</code> overflow marker; the ≡ menu lists every tab as a switch row, so tabs past 9 stay reachable (refs #646).</p>
     <div class="grid">
     <div class="card"><h3>JS mods</h3><p>QuickJS mods with ES imports: <code>import { terminals } from "herdr"</code>, builders from <code>"ratatui-shell"</code>, hot reload.</p></div>
@@ -147,8 +148,8 @@ footer{color:var(--muted);font-size:.88rem;margin-top:2rem}
     <div class="card"><h3>Async mods</h3><p>Render-function mods, timers, <code>sleep()</code>, top-level await — bounded so a runaway mod can't hang the UI.</p></div>
     <div class="card"><h3>Live events</h3><p>Real <code>events.subscribe</code> subscription with heartbeat and reconnect.</p></div>
     <div class="card"><h3>Click dispatch</h3><p>Buttons are clickable; keyboard and mouse both work.</p></div>
-    <div class="card"><h3>Headless protocol</h3><p><code>--headless</code> serves frontends (0600 Unix socket, JSON-lines snapshot + focus/ask/send/handover commands + universal mods badge/state/commands + declarative panel tree (buttons/inputs/images/groups/canvas/pty snapshots, live data + background ticker + async hc/exec/llm, project mods trust-gated)) — VS Code extension in <code>vscode/</code>.</p></div>
-    <div class="card"><h3>Desktop HUD (0.3.0 dev)</h3><p>Vendored DeskDive crate in the daemon: <code>--headless --desktop</code> shows COMMAND/HANDOVER/BLOCKED from daemon state. Thin TUI stays static musl, no GUI stack. Real desktop/Wayland/IME UNVERIFIED.</p></div>
+    <div class="card"><h3>Headless protocol</h3><p><code>--headless</code> serves frontends (0600 Unix socket, JSON-lines snapshot + focus/ask/send/handover commands + UniView universal view (define once, every face, honest degrade; UiNode internal) + universal mods badge/state/commands + declarative panel tree (buttons/inputs/images/groups/canvas/pty snapshots, live data + background ticker + async hc/exec/llm, project mods trust-gated)) — VS Code extension in <code>vscode/</code>.</p></div>
+    <div class="card"><h3>Desktop HUD (0.3.0 dev)</h3><p>Vendored DeskDive crate in the daemon: plain <code>--headless</code> auto-tries the HUD in glibc desktop builds (<code>--no-desktop</code> opts out) and shows COMMAND/HANDOVER/BLOCKED from daemon state. Dev x86_64 is that glibc build (GLIBC ≤2.28); aarch64/Android stay musl, desktop feature off. Thin TUI stays static musl, no GUI stack. Real desktop/Wayland/IME UNVERIFIED.</p></div>
     <div class="card"><h3>Snapshot CI</h3><p>GitHub Actions renders a text snapshot and records an asciinema cast on every push.</p></div>
     </div>
   </section>
@@ -178,10 +179,10 @@ herdr-rtui --version</code></pre>
     </div>
     <div class="card" style="margin-top:.9rem">
       <h3>Dev (rolling prerelease)</h3>
-      <p>Linux musl only (x86_64 + aarch64), rebuilt and replaced on every merge to main. Newest first, less tested, no npm. The stamp reads <code>next-patch-pr&lt;PR&gt;-&lt;MMDDHHMM&gt;</code> (Asia/Taipei) — e.g. <code>0.2.16-prNNN-MMDDHHMM</code> = next patch 0.2.16, merged PR number, Asia/Taipei date-time. Check <code>--version</code> after download; an older stamp means a stale download. <code>SHA256SUMS.txt</code> is on the dev prerelease too. The VS Code extension <code>herdr-rtui-&lt;version&gt;.vsix</code> ships with both dev and formal assets at the matching version (no marketplace).</p>
+      <p>Linux x86_64 glibc desktop default (GLIBC ≤2.28, HUD auto-on) + aarch64 musl, rebuilt and replaced on every merge to main. Newest first, less tested, no npm. The stamp reads <code>next-patch-pr&lt;PR&gt;-&lt;MMDDHHMM&gt;</code> (Asia/Taipei) — e.g. <code>0.2.16-prNNN-MMDDHHMM</code> = next patch 0.2.16, merged PR number, Asia/Taipei date-time. Check <code>--version</code> after download; an older stamp means a stale download. <code>SHA256SUMS.txt</code> is on the dev prerelease too. The VS Code extension <code>herdr-rtui-&lt;version&gt;.vsix</code> ships with both dev and formal assets at the matching version (no marketplace).</p>
       <p>Current dev: <code id="dev-version" data-fallback="see the dev prerelease below">loading…</code></p>
       <p>x86_64:</p>
-      <pre><button class="copy" type="button" data-copied="copied" data-failed="copy failed">copy</button><code>wget -O herdr-rtui-dev.tar.gz https://github.com/jshawnwang/herdr-rtui/releases/download/dev/herdr-rtui-dev-x86_64-unknown-linux-musl.tar.gz
+      <pre><button class="copy" type="button" data-copied="copied" data-failed="copy failed">copy</button><code>wget -O herdr-rtui-dev.tar.gz https://github.com/jshawnwang/herdr-rtui/releases/download/dev/herdr-rtui-dev-x86_64-unknown-linux-gnu.tar.gz
 mkdir -p herdr-rtui-dev &amp;&amp; tar xzf herdr-rtui-dev.tar.gz -C herdr-rtui-dev --strip-components=1
 ./herdr-rtui-dev/herdr-rtui --version</code></pre>
       <p>aarch64:</p>
@@ -204,16 +205,25 @@ mkdir -p herdr-rtui-dev &amp;&amp; tar xzf herdr-rtui-dev.tar.gz -C herdr-rtui-d
       <li>Version switched to 0.3.0 in development with new README/roadmap/mainpage DeskDive story (refs #811); latest release stays v0.2.15, no 0.3.0 tag/npm yet. UNVERIFIED: real desktop run, Wayland/COSMIC, IME.</li>
       <li>Android Brain tab (refs #817): connect a desktop brain over Tailscale via local hc peer machine (WhoIs allowlist, never plain TCP/Funnel); LAN token later. UNVERIFIED: real tailnet/phone.</li>
       <li>Daemon QuickJS mods get <code>herdr.desktop.*</code> (refs #820): observe/annotate/hud free, plan propose-only with plan id + SHA-256 hash, act only after a human approves the exact id+hash via the daemon <code>desktop-approve</code> verb (v1 steps annotate/hud/observe, other kinds named refusals). Thin/Android builds name desktop unavailable. UNVERIFIED: real desktop annotation rendering, Wayland/IME, Windows/macOS.</li>
+      <li>Web dashboard desktop card (refs #823): daemon phase (COMMAND/BLOCKED/STOPPED) + observe pane count live in snapshot, Stop action from dashboard, no helper process. UNVERIFIED: real desktop run.</li>
       <li>Roam Participant sub-slice 1a (refs #832): tab/layout guests can now be minted as Participant beside Viewer — mark a pane point with a note, <code>?ask</code> routed only to the guest&#x27;s own bound agent (never the owner&#x27;s, never a host pane; the owner socket cannot read or answer asks), and declared mod actions queued for host-side QuickJS dispatch after the daemon checks the mod is included and the action is declared in its relayed panel. Viewer <code>?ask</code>/mark/mod-action, Participant typing, HANDOVER, and desktop without its separate grant are refused by name; Editor invites are refused at mint, not downgraded. Revoke and expiry cut the guest immediately and clear their marks, ask thread, and queued clicks; roster rows carry role and expiry. Guest Participant UI, Editor HANDOVER, and desktop grant are later sub-slices. Participant mod actions are core-only until host dispatch wiring lands in the host-surface sub-slice; queued clicks drain via owner <code>mod.clicks</code>. UNVERIFIED: real second device on LAN/tailnet, Android/browser guest, Windows daemon.</li>
       <li>Roam UiNode descriptors sub-slice 1b (refs #832): <code>UiNode</code> gains stable node <code>id</code>, semantic <code>tone</code>, and declared action descriptor <code>{id,label,role,effect,confirm}</code> (JS <code>button(label, handler, {action:{...}, tone, id})</code> and fluent <code>.action()</code>/<code>.tone()</code>); the daemon annotates relayed panels with stable ids + descriptors and a per-mod panel revision, checks descriptor role/effect/confirm before queueing a participant click (desktop/pane-input/owner/exec effects and editor-role actions refused by name; a bare <code>on_click</code> in data payloads declares nothing), and hello/snapshot carry face capabilities with named degradation (canvas/pty_pane/image/flowchart/input on the text-grid guest face; a face without the <code>actions</code> capability is refused by name). No JS runs guest-side. UNVERIFIED: browser/Android/HUD/VS Code faces rendering the same tree, real second device.</li>
     </ul>
     <h3>Changed</h3>
     <ul>
       <li>Contributing flow is now &quot;human judges, -R closes&quot; (refs #824): issue templates for bug reports and feature/architecture discuss, a private security reporting route in SECURITY.md, separating labels (<code>user-reported</code>, <code>needs-judge</code>, <code>agent-task</code>), a claim-before-building rule, and a lighter first-contribution path. Docs/templates only, no behavior change. UNVERIFIED: live template rendering until merged.</li>
+      <li>Dev default is now the x86_64 glibc desktop build (AlmaLinux 8-class, GLIBC ≤2.28, desktop feature built in) replacing x86_64 musl as the rolling dev download, and the daemon HUD is auto-on: plain <code>--headless</code> and the TUI-spawned daemon try it, <code>--desktop</code> is explicit-on (named hard error without the feature), <code>--no-desktop</code> opts out, no display logs named and the daemon keeps serving (refs #839). aarch64 musl try-page asset, Windows dev, and the formal release matrix are unchanged; Android stays musl-based with the desktop feature off and no dev APK. UNVERIFIED: real desktop run, Wayland/COSMIC, IME, Windows/macOS/Android faces.</li>
+      <li>UniView is the public name for the universal view (refs #840): define once, every face renders, honest degrade; UiNode stays internal protocol type.</li>
     </ul>
     <h3>Fixed</h3>
     <ul>
       <li>Guide/README now match real TUI behavior (refs #818): <code>prefix+c</code> is a new stacked pane, never a new tab, and quit is <code>Ctrl+B q</code> or the <code>≡</code> menu, not menu-only. Docs only, no behavior change.</li>
+      <li>Dev AlmaLinux leg no longer installs <code>coreutils</code>/<code>curl</code> (container ships coreutils-single + curl; coreutils package conflicts and failed the first dev publish run) (refs #839).</li>
+      <li>Windows dev leg: dir_mods <code>~</code> expand test expects canonical identity (verbatim prefix) instead of lexical path; production matching already canonicalizes both sides (refs #839).</li>
+      <li>Dev AlmaLinux leg installs <code>python3</code> (workspace hc auto-launch tests spawn a python fake hc; without it dev publish test step failed) (refs #839).</li>
+      <li>Dev AlmaLinux leg: exec timeout-kill test treats zombie grandchild as dead (container init may not reap orphans) (refs #839).</li>
+      <li>Flowchart loop/back edges no longer inflate layer depth (refs #848): a retry loop draws as a labelled side return (<code>retry ↩</code>) in cells and SVG pixels, a return lane under the boxes in VS Code, and the first node sits directly above its successor with the forward layout below unchanged. UNVERIFIED: real desktop/Rio pixels run.</li>
+      <li>Desktop HUD Stop and pencil clicks now work (refs #849): Stop switches the desktop runtime off with real release (HUD thread stops, overlay/display released, <code>desktop.*</code> named unavailable; way back via TUI menu / web dashboard, remembered off, <code>--no-desktop</code> wins for the run, thin/Android switch disabled with named reason), and the pencil editor Enter asks the focused space master via the daemon ask verb (<code>[ask · hud · space · human]</code>); Resume on BLOCKED re-checks hc honestly. UNVERIFIED: real click delivery on a real desktop, IME in the editor, Wayland, Windows/macOS/Android desktop faces.</li>
     </ul>
     <!-- END GENERATED whats-new -->
     <p class="muted">Released entries live in the <a href="https://github.com/jshawnwang/herdr-rtui/blob/main/CHANGELOG.md">CHANGELOG</a>; this list is what the next release assembles from per-PR fragments.</p>
@@ -421,5 +431,6 @@ var langLink=document.querySelector('.topbar a.lang');
 if(langLink)langLink.addEventListener('click',function(){langLink.href=langLink.getAttribute('href').split('#')[0]+location.hash;});
 })();
 </script>
+<script>if(matchMedia('(prefers-reduced-motion: reduce)').matches){document.querySelectorAll('.v03-video video').forEach(v=>{v.removeAttribute('autoplay');v.controls=true;v.pause();});}</script>
 </body>
 </html>
