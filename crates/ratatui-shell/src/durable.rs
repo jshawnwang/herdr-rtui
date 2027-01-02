@@ -438,7 +438,6 @@ mod imp {
     // ---- host side -------------------------------------------------
 
     struct Host {
-        lay_root: PathBuf,
         storage: PathBuf,
         counters: PathBuf,
         ask_task_id: PathBuf,
@@ -1110,6 +1109,48 @@ globalThis.__durable_ready_json = null;
       constructor(message, name) { super(message); this.name = name || "Error"; }
     };
   }
+  if (typeof globalThis.Event !== "function") {
+    globalThis.Event = class Event {
+      constructor(type, init) {
+        this.type = type;
+        this.bubbles = !!(init && init.bubbles);
+        this.cancelable = !!(init && init.cancelable);
+        this.target = null;
+        this.currentTarget = null;
+        this.defaultPrevented = false;
+      }
+      preventDefault() { this.defaultPrevented = true; }
+      stopPropagation() {}
+      stopImmediatePropagation() {}
+    };
+  }
+  if (typeof globalThis.EventTarget !== "function") {
+    globalThis.EventTarget = class EventTarget {
+      constructor() { this._listeners = new Map(); }
+      addEventListener(type, listener, options) {
+        if (typeof listener !== "function") return;
+        const list = this._listeners.get(type) || [];
+        list.push({ listener, once: !!(options && options.once) });
+        this._listeners.set(type, list);
+      }
+      removeEventListener(type, listener) {
+        const list = this._listeners.get(type) || [];
+        this._listeners.set(type, list.filter((e) => e.listener !== listener));
+      }
+      dispatchEvent(event) {
+        event.target = this;
+        event.currentTarget = this;
+        const list = [...(this._listeners.get(event.type) || [])];
+        for (const entry of list) {
+          if (entry.once) this.removeEventListener(event.type, entry.listener);
+          entry.listener.call(this, event);
+        }
+        const handler = this["on" + event.type];
+        if (typeof handler === "function") handler.call(this, event);
+        return !event.defaultPrevented;
+      }
+    };
+  }
   if (typeof globalThis.AbortController !== "function") {
     class AbortSignal extends EventTarget {
       constructor() { super(); this.aborted = false; this.reason = undefined; }
@@ -1561,7 +1602,6 @@ main().then(
             return refused("durable_runtime", format!("durable_runtime: stdlib init: {e}"));
         }
         let host = Rc::new(RefCell::new(Host {
-            lay_root: lay.root.clone(),
             storage: lay.storage.clone(),
             counters: lay.counters.clone(),
             ask_task_id: lay.ask_task_id.clone(),
@@ -1787,7 +1827,11 @@ mod tests {
         for (name, source) in crate::durable_modules::DURABLE_MODULES {
             for line in source.lines() {
                 let t = line.trim_start();
-                if t.starts_with("import ") || t.starts_with("export ") {
+                let is_import = t.starts_with("import ")
+                    || t.starts_with("import\"")
+                    || ((t.starts_with("export ") || t.starts_with("export{"))
+                        && t.contains(" from \""));
+                if is_import {
                     if let Some(start) = t.find('"') {
                         if let Some(end) = t[start + 1..].find('"') {
                             let spec = &t[start + 1..start + 1 + end];
