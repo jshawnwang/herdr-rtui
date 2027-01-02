@@ -204,7 +204,14 @@ RUN:
                     "static_dir": "~/site"} overrides
                     (static_dir served token-required
                     under /static/, no symlink escape,
-                    no listing). Dashboard: Needs you /
+                    no listing). Opt-in Android face
+                    endpoint (refs #854): "web":
+                    {"tailnet": {"bind": "100.x.y.z",
+                    "allow": ["login-or-node"]}} also
+                    binds that Tailscale CGNAT address,
+                    WhoIs allowlist + token, face
+                    routes only (snapshot/action/ask/
+                    detail), never LAN/public/Funnel. Dashboard: Needs you /
                     Now / Spaces+machines / Reports /
                     System, live over WebSocket; v1
                     read + focus + ack + declared
