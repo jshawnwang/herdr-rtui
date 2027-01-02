@@ -2428,47 +2428,46 @@ token_file = \"~/.config/herdr-cm/token\"\nmax_classification = \"internal\"\n\n
                 return Err("setup pi token: masked prompt UNVERIFIED on this platform; refusing to echo secret — use api_key_env instead".into());
             }
             #[cfg(unix)]
-            let mut line = {
-                use std::os::unix::io::AsRawFd;
-                let fd = std::io::stdin().as_raw_fd();
-                unsafe {
-                    let mut orig: libc::termios = std::mem::zeroed();
-                    if libc::tcgetattr(fd, &mut orig) != 0 {
-                        return Err("setup pi token: stdin is not a TTY; refusing piped secret".into());
-                    }
-                    let mut noecho = orig;
-                    noecho.c_lflag &= !libc::ECHO;
-                    libc::tcsetattr(fd, libc::TCSANOW, &noecho);
-                    eprint!("Paste token (echo off): ");
-                    let mut buf = String::new();
-                    let r = std::io::stdin().read_line(&mut buf);
-                    libc::tcsetattr(fd, libc::TCSANOW, &orig);
-                    eprintln!();
-                    r.map_err(|e| format!("setup pi token: {e}"))?;
-                    buf
-                }
-            };
-            let token = line.trim();
-            if token.is_empty() {
-                return Err("setup pi token: empty token refused".into());
-            }
-            let dir = cfg_path.parent().map(|p| p.to_path_buf()).unwrap_or_default();
-            std::fs::create_dir_all(&dir).map_err(|e| format!("setup pi token: {e}"))?;
-            let path = dir.join("token");
-            #[cfg(unix)]
             {
-                use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-                let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
-                let mut f = std::fs::OpenOptions::new()
-                    .write(true).create(true).truncate(true).mode(0o600)
-                    .open(&path).map_err(|e| format!("setup pi token: {e}"))?;
-                use std::io::Write as _;
-                f.write_all(token.as_bytes()).map_err(|e| format!("setup pi token: {e}"))?;
+                let line = {
+                    use std::os::unix::io::AsRawFd;
+                    let fd = std::io::stdin().as_raw_fd();
+                    unsafe {
+                        let mut orig: libc::termios = std::mem::zeroed();
+                        if libc::tcgetattr(fd, &mut orig) != 0 {
+                            return Err("setup pi token: stdin is not a TTY; refusing piped secret".into());
+                        }
+                        let mut noecho = orig;
+                        noecho.c_lflag &= !libc::ECHO;
+                        libc::tcsetattr(fd, libc::TCSANOW, &noecho);
+                        eprint!("Paste token (echo off): ");
+                        let mut buf = String::new();
+                        let r = std::io::stdin().read_line(&mut buf);
+                        libc::tcsetattr(fd, libc::TCSANOW, &orig);
+                        eprintln!();
+                        r.map_err(|e| format!("setup pi token: {e}"))?;
+                        buf
+                    }
+                };
+                let token = line.trim();
+                if token.is_empty() {
+                    return Err("setup pi token: empty token refused".into());
+                }
+                let dir = cfg_path.parent().map(|p| p.to_path_buf()).unwrap_or_default();
+                std::fs::create_dir_all(&dir).map_err(|e| format!("setup pi token: {e}"))?;
+                let path = dir.join("token");
+                {
+                    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+                    let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+                    let mut f = std::fs::OpenOptions::new()
+                        .write(true).create(true).truncate(true).mode(0o600)
+                        .open(&path).map_err(|e| format!("setup pi token: {e}"))?;
+                    use std::io::Write as _;
+                    f.write_all(token.as_bytes()).map_err(|e| format!("setup pi token: {e}"))?;
+                }
+                print_text("setup pi: token present (0600 file, value not shown)");
+                Ok(())
             }
-            #[cfg(not(unix))]
-            std::fs::write(&path, token).map_err(|e| format!("setup pi token: {e}"))?;
-            print_text("setup pi: token present (0600 file, value not shown)");
-            Ok(())
         }
         "verify" => {
             let started = std::time::Instant::now();
