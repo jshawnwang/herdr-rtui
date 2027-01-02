@@ -45,6 +45,9 @@ pub mod llm;
 pub mod worktree;
 pub mod bundle;
 pub mod codemode;
+pub mod durable;
+#[cfg(feature = "quickjs")]
+mod durable_modules;
 pub mod loader;
 pub mod render;
 
