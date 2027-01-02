@@ -6002,9 +6002,6 @@ function render() {{
       a.kind === 'registered' && a.status === 'needs-you' && !a.stale)) {{
     any = true; box.appendChild(registeredRow(a));
   }}
-  for (const c of (snap.plan_items || []).filter(c => c.column === 'needs-you')) {{
-    any = true; box.appendChild(planRow(c));
-  }}
   if (!any) empty(box, 'nothing needs you');
   // Now
   box = section('Now'); any = false;
