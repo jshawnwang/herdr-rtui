@@ -399,6 +399,34 @@ globalThis.__rtui_deliver = (id, ok, json) => {
   }
   return true;
 };
+// Child sessions (herdr.child, refs #812): JS mints a
+// child id, parks its handlers here, and queues
+// childSpawn/Write/Close/Kill host requests; the host
+// streams events back via __rtui_child_event. Exit is
+// delivered exactly once and removes the entry.
+globalThis.__rtui_children = new Map();
+globalThis.__rtui_child_seq = 0;
+globalThis.__rtui_child_event = (id, kind, payloadJson) => {
+  const entry = globalThis.__rtui_children.get(id);
+  if (!entry) return "\u0000unknown";
+  let payload;
+  try { payload = JSON.parse(payloadJson); }
+  catch (e) { return "herdr.child: bad event payload: " + e; }
+  globalThis.__rtui_dirty = true;
+  try {
+    if (kind === "line") { if (entry.onLine) entry.onLine(payload); }
+    else if (kind === "stderr") {
+      if (entry.onStderr) entry.onStderr(payload);
+    } else if (kind === "exit") {
+      globalThis.__rtui_children.delete(id);
+      entry.exited = true;
+      if (entry.onExit) entry.onExit(payload);
+    }
+  } catch (e) {
+    return String(e) + ((e && e.stack) ? "\n" + e.stack : "");
+  }
+  return "";
+};
 globalThis.platform = "rtui";
 // herdr-app mods use web-style localStorage for small UI state
 // (pins, folded groups, panel choices). In-memory per mod
@@ -647,6 +675,17 @@ if (typeof globalThis.localStorage === "undefined") {
     // node through the div->button conversion. Also
     // button(label, fn, {plain: true}) / JSON "plain": true.
     plain: (t, v) => { t.plain = v === undefined || !!v; },
+    // Roam UiNode protocol (refs #832, rtui extension):
+    // semantic tone + declared action descriptor
+    // {id,label,role,effect,confirm}; the daemon checks
+    // role/effect before any handler runs guest-side.
+    tone: (t, v) => { t.tone = String(v); },
+    action: (t, a) => {
+      if (a && typeof a === "object") {
+        t.action = { role: "participant", effect: "mod", ...a };
+        if (t.action.id) t.on_click = String(t.action.id);
+      }
+    },
     on_click: (t, fn) => {
       if (typeof fn === "string") { t.on_click = fn; return; }
       if (typeof fn === "function") {
@@ -823,10 +862,17 @@ if (typeof globalThis.localStorage === "undefined") {
   globalThis.text = (text, o = {}) => fluent({ type: "text", text: String(text ?? ""), ...o });
   globalThis.paragraph = (text, o = {}) =>
     fluent({ type: "paragraph", text: String(text ?? ""), ...o });
+  // button(label, handler, {action:{id,label,role,effect,
+  // confirm}, tone, id}) — descriptor opts refs #832.
   globalThis.button = (text, on_click, o = {}) => {
     const node = { type: "button", text: String(text ?? ""), ...o };
     const p = fluent(node);
     if (on_click !== undefined) p.on_click(on_click);
+    if (node.action && typeof node.action === "object") {
+      node.action = { role: "participant", effect: "mod",
+                      label: String(text ?? ""), ...node.action };
+      if (!node.action.id && node.on_click) node.action.id = node.on_click;
+    }
     return p;
   };
   globalThis.list = (...args) => {
@@ -1732,8 +1778,7 @@ globalThis.herdr = (() => {
       nodeKinds: 15,
       exports: { same: 4, approximated: 86,
                  unsupported: 73, untested: 117 },
-      rtuiOnly: 33, verdict: "computed-by-verify",
-      rtuiOnly: 35, verdict: "computed-by-verify",
+      rtuiOnly: 37, verdict: "computed-by-verify",
     }),
     hotkey: (key, action) => {
       globalThis.__rtui_hotkey_regs.push([String(key), String(action)]);
@@ -2121,6 +2166,115 @@ globalThis.herdr = (() => {
         },
       }));
     },
+    // Child session (refs #812, rtui extension): long-lived
+    // argv-only child with LF-framed stdin/stdout, for
+    // background agents/adapters speaking JSONL. Returns a
+    // handle synchronously; spawn/write failures surface
+    // through onExit({code: null, signal: null, error})
+    // (spawn) or onStderr (write/close/kill), never as a
+    // silent drop. Demo/snapshot/check throw and never
+    // spawn, like exec. Caps: 4 live per mod (host also
+    // enforces), 8 MiB per line named-fatal host-side.
+    child: (spec) => {
+      if (!spec || typeof spec !== "object" || Array.isArray(spec))
+        throw new TypeError(
+          "herdr.child({command, args?, cwd?, onLine?, "
+          + "onStderr?, onExit?}): argument must be an object");
+      for (const k of Object.keys(spec))
+        if (!["command", "args", "cwd", "onLine", "onStderr",
+              "onExit"].includes(k))
+          throw new TypeError("herdr.child: unknown option "
+            + JSON.stringify(k) + " rejected (allowed: command, "
+            + "args, cwd, onLine, onStderr, onExit)");
+      const command = spec.command;
+      if (typeof command !== "string" || command.length === 0
+          || command.length > 4096 || command.includes("\0"))
+        throw new TypeError("herdr.child: command must be a "
+          + "non-empty string up to 4096 chars");
+      const argv = (spec.args === undefined || spec.args === null)
+        ? [] : spec.args;
+      if (!Array.isArray(argv) || argv.length > 256
+          || argv.some((a) => typeof a !== "string"
+              || a.length > 16384 || a.includes("\0")))
+        throw new TypeError("herdr.child: args must be an array "
+          + "of up to 256 strings, each up to 16384 chars");
+      if (spec.cwd !== undefined && spec.cwd !== null
+          && (typeof spec.cwd !== "string" || spec.cwd.length === 0
+              || spec.cwd.length > 4096 || spec.cwd.includes("\0")))
+        throw new TypeError("herdr.child: cwd must be a "
+          + "non-empty string up to 4096 chars");
+      for (const name of ["onLine", "onStderr", "onExit"])
+        if (spec[name] !== undefined && spec[name] !== null
+            && typeof spec[name] !== "function")
+          throw new TypeError(
+            "herdr.child: " + name + " must be a function");
+      if (!globalThis.__rtui_host_requests)
+        throw new Error("herdr.child is not available in "
+          + "demo/snapshot/check (no host request dispatcher); "
+          + "run the TUI with live hc");
+      if (!d.live)
+        throw new Error(
+          "herdr.child is not available in demo (no live hc)");
+      if (globalThis.__rtui_children.size >= 4)
+        throw new Error("herdr.child: too many live child "
+          + "sessions for this mod (max 4); close or kill one first");
+      const id = ++globalThis.__rtui_child_seq;
+      const entry = {
+        onLine: spec.onLine ?? null,
+        onStderr: spec.onStderr ?? null,
+        onExit: spec.onExit ?? null,
+        exited: false,
+      };
+      globalThis.__rtui_children.set(id, entry);
+      const failExit = (e) => {
+        if (entry.exited) return;
+        entry.exited = true;
+        globalThis.__rtui_children.delete(id);
+        globalThis.__rtui_dirty = true;
+        if (entry.onExit) entry.onExit({
+          code: null, signal: null,
+          error: String(e && e.message ? e.message : e),
+        });
+      };
+      const failStderr = (e) => {
+        if (entry.exited) return;
+        globalThis.__rtui_dirty = true;
+        if (entry.onStderr) entry.onStderr(
+          String(e && e.message ? e.message : e));
+      };
+      globalThis.__rtui_host_request("childSpawn", JSON.stringify({
+        child: id, command, args: argv, cwd: spec.cwd ?? null,
+      })).catch(failExit);
+      return {
+        // One write = one LF frame (host adds the LF).
+        write: (line) => {
+          if (typeof line !== "string")
+            throw new TypeError(
+              "herdr.child write(line): line must be a string");
+          if (line.includes("\n") || line.includes("\r"))
+            throw new TypeError("herdr.child: write(line) takes "
+              + "one line without LF/CR; the host adds the LF frame");
+          if (entry.exited) return false;
+          globalThis.__rtui_host_request("childWrite",
+            JSON.stringify({ child: id, line })).catch(failStderr);
+          return true;
+        },
+        // Graceful stdin EOF; lines may keep arriving.
+        close: () => {
+          if (entry.exited) return false;
+          globalThis.__rtui_host_request("childClose",
+            JSON.stringify({ child: id })).catch(failStderr);
+          return true;
+        },
+        // Terminate the process group.
+        kill: () => {
+          if (entry.exited) return false;
+          globalThis.__rtui_host_request("childKill",
+            JSON.stringify({ child: id })).catch(failStderr);
+          return true;
+        },
+      };
+    },
     // Web publish bridge (refs #794, rtui-only): a mod
     // publishes plan items to the daemon brain, which
     // renders the web Plan page + dashboard needs-you.
@@ -2487,6 +2641,8 @@ globalThis.__rtui_hotkeys_json = () => {
       timers: timers.size,
       pending_requests: globalThis.__rtui_pending
         ? globalThis.__rtui_pending.size : 0,
+      children: globalThis.__rtui_children
+        ? globalThis.__rtui_children.size : 0,
       dirty: !!globalThis.__rtui_dirty,
       next_due: nextDue,
       now: globalThis.__rtui_now,
@@ -2824,6 +2980,7 @@ export const setAgentOrder = (x) => h().setAgentOrder(x);
 export const closeOverlay = (x) => h().closeOverlay(x);
 export const telemetry = () => h().telemetry();
 export const exec = (...a) => h().exec(...a);
+export const child = (spec) => h().child(spec);
 export const webPublish = (...a) => h().webPublish(...a);
 export const webWaitAction = (...a) => h().webWaitAction(...a);
 export const webAckAction = (...a) => h().webAckAction(...a);
@@ -3184,6 +3341,8 @@ struct StatusEnvelope {
     #[serde(default)]
     pending_requests: usize,
     #[serde(default)]
+    children: usize,
+    #[serde(default)]
     next_due: Option<u64>,
 }
 
@@ -3233,6 +3392,10 @@ struct ModSession {
     /// cached from status; forces tick entry while > 0 so a
     /// mod awaiting only a host reply still pumps jobs.
     pending_requests: usize,
+    /// Live `herdr.child` sessions (refs #812), cached
+    /// from status; keeps tick entry while > 0 so a mod
+    /// awaiting only child events still pumps jobs.
+    children: usize,
     next_due_ms: Option<u64>,
     hotkeys: Vec<(String, String)>,
     /// Workspace context for file/git host bindings; shared with
@@ -3304,6 +3467,7 @@ impl ModSession {
             poisoned: None,
             timers: 0,
             pending_requests: 0,
+            children: 0,
             next_due_ms: None,
             hotkeys: Vec::new(),
             workspace: std::rc::Rc::new(std::cell::RefCell::new(
@@ -3445,6 +3609,7 @@ impl ModSession {
                 session.refresh_status_cache();
                 if session.timers == 0
                     && session.pending_requests == 0
+                    && session.children == 0
                     && !session.runtime.is_job_pending()
                 {
                     return Err(
@@ -3618,6 +3783,7 @@ impl ModSession {
             self.module_done = st.module_done;
             self.timers = st.timers;
             self.pending_requests = st.pending_requests;
+            self.children = st.children;
             self.next_due_ms = st.next_due;
             // Anchor the virtual clock to real time at
             // every host-entry end (refs #564): timers
@@ -4009,6 +4175,8 @@ impl ModSession {
         for (id, op, params) in rows.into_iter().take(64) {
             if op != "hc" && op != "worktree" && op != "llmComplete"
                 && op != "exec" && op != "bundle"
+                && op != "childSpawn" && op != "childWrite"
+                && op != "childClose" && op != "childKill"
                 && op != "webPublish" && op != "webWaitAction"
                 && op != "webAckAction"
             {
@@ -4016,10 +4184,16 @@ impl ModSession {
                     id,
                     Err(format!("herdr.{op}: unknown host request op")),
                 );
-            } else if params.len() > if op == "bundle" {
+            } else if params.len() > if op == "childWrite" {
+                // One stdin line may reach the 8 MiB line cap;
+                // JSON escaping can expand it.
+                16 * 1024 * 1024
+            } else if op == "bundle" {
                 // bundle write text alone may reach 1 MiB.
                 8 * 1024 * 1024
-            } else if op == "llmComplete" || op == "exec" || op == "webPublish" {
+            } else if op == "llmComplete" || op == "exec"
+                || op == "childSpawn" || op == "webPublish"
+            {
                 // exec argv alone may reach 128 KiB (host cap);
                 // webPublish carries up to 200 plan items.
                 256 * 1024
@@ -4100,6 +4274,64 @@ impl ModSession {
                 if !script_timeout_seen {
                     self.script_timeout.set(false);
                 }
+                self.poison_if_fatal(&e);
+                self.refresh_status_cache();
+                (true, None, Some(e))
+            }
+        }
+    }
+
+    /// Deliver one child-session event (`herdr.child`,
+    /// refs #812) into JS and re-render. Returns
+    /// (handled, new tree, error); unknown child id (stale
+    /// session / already exited) is a no-op.
+    fn deliver_child(
+        &mut self,
+        child_id: u64,
+        kind: &str,
+        payload: &str,
+    ) -> (bool, Option<UiNode>, Option<String>) {
+        if self.poisoned.is_some() {
+            return (false, None, None);
+        }
+        self.begin_entry(TICK_BUDGET);
+        let kind_json = serde_json::to_string(kind)
+            .unwrap_or_else(|_| "\"\"".into());
+        let payload_json = serde_json::to_string(payload)
+            .unwrap_or_else(|_| "\"\"".into());
+        let handler_error = match self.eval_string(&format!(
+            "String(globalThis.__rtui_child_event(\
+             {child_id}, {kind_json}, {payload_json}))"
+        )) {
+            Ok(s) if s == "\u{0}unknown" => {
+                self.refresh_status_cache();
+                return (false, None, None);
+            }
+            Ok(s) if s.is_empty() => None,
+            Ok(s) => Some(s),
+            Err(e) => {
+                if self.script_timeout.get() {
+                    self.recover_script_timeout();
+                    None
+                } else {
+                    self.poison_if_fatal(&e);
+                    return (false, None, Some(e));
+                }
+            }
+        };
+        let _ = self.pump_jobs();
+        if self.recover_script_timeout() {
+            let _ = self.pump_jobs();
+        }
+        match self.extract() {
+            Ok((node, kind, _pending)) => {
+                if kind != ModKind::Pending {
+                    self.kind = kind;
+                }
+                self.refresh_status_cache();
+                (true, node, handler_error)
+            }
+            Err(e) => {
                 self.poison_if_fatal(&e);
                 self.refresh_status_cache();
                 (true, None, Some(e))
@@ -4641,6 +4873,47 @@ impl ModWatcher {
         false
     }
 
+    /// Live `herdr.child` sessions in this mod session.
+    pub fn child_count(&self) -> usize {
+        #[cfg(feature = "quickjs")]
+        {
+            self.session.as_ref().map(|s| s.children).unwrap_or(0)
+        }
+        #[cfg(not(feature = "quickjs"))]
+        {
+            0
+        }
+    }
+
+    /// Deliver one child-session event (refs #812): kind
+    /// is `line` / `stderr` / `exit`, payload a JSON
+    /// string. Tree updates in place; returns true when a
+    /// live handler received it.
+    pub fn deliver_child(
+        &mut self,
+        child_id: u64,
+        kind: &str,
+        payload: &str,
+    ) -> bool {
+        #[cfg(feature = "quickjs")]
+        if let Some(session) = &mut self.session {
+            let (handled, node, error) =
+                session.deliver_child(child_id, kind, payload);
+            if handled {
+                self.kind = session.kind;
+                if let Some(node) = node {
+                    self.node = node;
+                }
+                if error.is_some() {
+                    self.last_error = error;
+                }
+            }
+            return handled;
+        }
+        let _ = (child_id, kind, payload);
+        false
+    }
+
     /// Start headless CLI entry `herdrCliMain(args)` (refs #537).
     pub fn start_cli(&mut self, args: &[String]) -> Result<(), String> {
         #[cfg(feature = "quickjs")]
@@ -4700,7 +4973,9 @@ impl ModWatcher {
     /// are queued, or an async module is still loading.
     /// Otherwise idle frames skip JS entry entirely.
     pub fn needs_tick(&self) -> bool {
-        if self.timer_due() || self.pending_requests() > 0 {
+        if self.timer_due() || self.pending_requests() > 0
+            || self.child_count() > 0
+        {
             return true;
         }
         #[cfg(feature = "quickjs")]
@@ -4746,6 +5021,7 @@ impl ModWatcher {
             };
             if session.timers == 0
                 && session.pending_requests == 0
+                && session.children == 0
                 && session.module_done
             {
                 // Still advance the clock so later-scheduled
@@ -5904,6 +6180,150 @@ mod tests {
                 .contains("herdr.exec is not available in demo"),
             "{:?}", w.node.text
         );
+        assert!(w.take_requests().is_empty());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[cfg(feature = "quickjs")]
+    #[test]
+    fn child_binding_queues_ops_and_delivers_events() {
+        // herdr.child (#812) queues childSpawn/Write/Close
+        // host requests, delivers line/stderr/exit events
+        // into handlers exactly once, and throws named in
+        // demo / no-dispatcher instead of spawning.
+        let dir = temp_dir("child-binding");
+        let p = dir.join("mod.js");
+        std::fs::write(&p, concat!(
+            "import { action, child } from \"herdr\";\n",
+            "import { text } from \"ratatui-shell\";\n",
+            "let log = 'idle';\n",
+            "let session = null;\n",
+            "action(\"start\", () => {\n",
+            "  try {\n",
+            "    session = child({\n",
+            "      command: \"cat\", args: [],\n",
+            "      onLine: (l) => { log = 'line:' + l; },\n",
+            "      onStderr: (l) => { log = 'stderr:' + l; },\n",
+            "      onExit: (e) => {\n",
+            "        log = 'exit:' + e.code + ':' + e.error;\n",
+            "        session = null;\n",
+            "      },\n",
+            "    });\n",
+            "    log = 'started';\n",
+            "  } catch (e) { log = 'err:' + e.message; }\n",
+            "});\n",
+            "action(\"ping\", () => {\n",
+            "  log = 'write:' + session.write('{\"ping\":1}');\n",
+            "});\n",
+            "action(\"bad\", () => {\n",
+            "  const cases = [\n",
+            "    () => child({}),\n",
+            "    () => child({command: \"cat\", shell: true}),\n",
+            "    () => child({command: \"cat\", onLine: 3}),\n",
+            "    () => session.write('a\\nb'),\n",
+            "  ];\n",
+            "  let msgs = [];\n",
+            "  for (const c of cases) {\n",
+            "    try { c(); msgs.push('ALLOWED'); }\n",
+            "    catch (e) { msgs.push(e.message); }\n",
+            "  }\n",
+            "  log = msgs.join(' | ');\n",
+            "});\n",
+            "export default () => text(log);\n",
+        )).unwrap();
+        let live = HerdrData {
+            live: true,
+            source: "hc connected (test)".into(),
+            ..Default::default()
+        };
+        // No dispatcher (check/snapshot shape): named
+        // throw, nothing queued, never spawns.
+        let mut w = ModWatcher::new_with(p.clone(), live.clone()).unwrap();
+        assert!(w.click("start"));
+        assert!(
+            w.node.text.as_deref().unwrap()
+                .contains("not available in demo/snapshot/check"),
+            "{:?}", w.node.text
+        );
+        assert!(w.take_requests().is_empty());
+        // Demo data with dispatcher: same named refusal.
+        let demo = HerdrData {
+            live: false,
+            source: "demo data (test)".into(),
+            ..Default::default()
+        };
+        let mut w =
+            ModWatcher::new_with_host_requests(p.clone(), demo).unwrap();
+        assert!(w.click("start"));
+        assert!(
+            w.node.text.as_deref().unwrap()
+                .contains("herdr.child is not available in demo"),
+            "{:?}", w.node.text
+        );
+        assert!(w.take_requests().is_empty());
+        // Live: spawn queues, ack settles, write queues,
+        // events deliver in order, exit exactly once.
+        let mut w =
+            ModWatcher::new_with_host_requests(p, live).unwrap();
+        assert!(w.click("start"));
+        assert_eq!(w.node.text.as_deref(), Some("started"));
+        assert_eq!(w.child_count(), 1);
+        let reqs = w.take_requests();
+        assert_eq!(reqs.len(), 1, "{reqs:?}");
+        assert_eq!(reqs[0].op, "childSpawn");
+        assert!(reqs[0].params.contains("\"cat\""), "{}", reqs[0].params);
+        assert!(w.deliver(
+            reqs[0].id,
+            Ok("{\"child\":1,\"pid\":42}".into()),
+        ));
+        assert!(w.click("ping"));
+        assert_eq!(w.node.text.as_deref(), Some("write:true"));
+        let reqs = w.take_requests();
+        assert_eq!(reqs.len(), 1, "{reqs:?}");
+        assert_eq!(reqs[0].op, "childWrite");
+        assert!(
+            reqs[0].params.contains("ping"),
+            "{}", reqs[0].params
+        );
+        assert!(w.deliver(
+            reqs[0].id,
+            Ok("{\"child\":1}".into()),
+        ));
+        assert!(w.deliver_child(1, "line", "\"{\\\"ping\\\":1}\""));
+        assert_eq!(
+            w.node.text.as_deref(),
+            Some("line:{\"ping\":1}")
+        );
+        assert!(w.deliver_child(1, "stderr", "\"oops\""));
+        assert_eq!(w.node.text.as_deref(), Some("stderr:oops"));
+        assert!(w.deliver_child(
+            1,
+            "exit",
+            "{\"code\":0,\"signal\":null,\"error\":null}",
+        ));
+        assert_eq!(w.node.text.as_deref(), Some("exit:0:null"));
+        assert_eq!(w.child_count(), 0);
+        // Second exit / unknown id: no-op, log unchanged.
+        assert!(!w.deliver_child(
+            1,
+            "exit",
+            "{\"code\":9,\"signal\":null,\"error\":null}",
+        ));
+        assert_eq!(w.node.text.as_deref(), Some("exit:0:null"));
+        // Bad shapes throw named, queue nothing. (session
+        // is null after exit, so restart first for write.)
+        assert!(w.click("start"));
+        let reqs = w.take_requests();
+        assert!(w.deliver(
+            reqs[0].id,
+            Ok("{\"child\":2,\"pid\":43}".into()),
+        ));
+        assert!(w.click("bad"));
+        let log = w.node.text.clone().unwrap();
+        assert!(!log.contains("ALLOWED"), "{log}");
+        assert!(log.contains("command must be"), "{log}");
+        assert!(log.contains("unknown option"), "{log}");
+        assert!(log.contains("one line without"), "{log}");
         assert!(w.take_requests().is_empty());
         std::fs::remove_dir_all(&dir).ok();
     }
@@ -7707,6 +8127,48 @@ export default class M extends View {
 
     #[cfg(feature = "quickjs")]
     #[test]
+    fn button_action_descriptor_tone_id_832() {
+        // Roam UiNode protocol (refs #832): descriptor
+        // opts + fluent .action()/.tone(), stable id.
+        let n = parse_mod_source(
+            "import { v_flex, button, text } from \"ratatui-shell\";\n\
+             export default v_flex([\n\
+               button(\"Refresh\", \"refresh\", { id: \"btn-refresh\", tone: \"ok\",\n\
+                 action: { id: \"refresh\", role: \"participant\",\n\
+                           effect: \"mod\", confirm: true } }),\n\
+               button(\"Stop\", \"stop\")\n\
+                 .action({ id: \"stop\", effect: \"desktop\" }).tone(\"bad\"),\n\
+               text(\"hi\", { tone: \"dim\" }),\n\
+             ]);",
+        )
+        .unwrap();
+        let refresh = &n.children[0];
+        assert_eq!(refresh.id.as_deref(), Some("btn-refresh"));
+        assert_eq!(refresh.tone.as_deref(), Some("ok"));
+        let action = refresh.action.as_ref().unwrap();
+        assert_eq!(action.id, "refresh");
+        assert_eq!(action.label, "Refresh");
+        assert_eq!(action.role, "participant");
+        assert_eq!(action.effect, "mod");
+        assert!(action.confirm);
+        let stop = n.children[1].action.as_ref().unwrap();
+        assert_eq!(stop.effect, "desktop");
+        assert_eq!(stop.role, "participant", "default role filled");
+        assert_eq!(n.children[1].tone.as_deref(), Some("bad"));
+        assert_eq!(n.children[2].tone.as_deref(), Some("dim"));
+        // JSON form rides serde with defaults.
+        let n: crate::UiNode = serde_json::from_str(
+            r#"{"type":"button","text":"Go","on_click":"go","id":"b1","tone":"warn","action":{"id":"go"}}"#,
+        )
+        .unwrap();
+        let action = n.action.as_ref().unwrap();
+        assert_eq!(action.role, "participant");
+        assert_eq!(action.effect, "mod");
+        assert!(!action.confirm);
+    }
+
+    #[cfg(feature = "quickjs")]
+    #[test]
     fn plain_button_option_fluent_and_div_order() {
         // Refs #742: {plain:true} option, .plain() fluent,
         // and div().on_click(fn).plain() / .plain() first —
@@ -7890,8 +8352,7 @@ export default class M extends View {
         .unwrap();
         assert_eq!(
             n.text.as_deref(),
-            Some("rtui v1 rows=9 kinds=15 rtuiOnly=33 computed-by-verify")
-            Some("rtui v1 rows=9 kinds=15 rtuiOnly=35 computed-by-verify")
+            Some("rtui v1 rows=9 kinds=15 rtuiOnly=37 computed-by-verify")
         );
     }
 
