@@ -2083,7 +2083,16 @@ impl PanelHost {
                         );
                     }
                     PanelMsg::Close(key) => {
-                        mods.remove(&key);
+                        // Child sessions die with the panel
+                        // instance (refs #812, no orphans).
+                        if let Some(panel) = mods.remove(&key) {
+                            ratatui_shell::child::kill_owner(
+                                &format!(
+                                    "panel:{key}:{}",
+                                    panel.watcher.generation()
+                                ),
+                            );
+                        }
                     }
                     PanelMsg::Data => {
                         panel_apply_data(
@@ -2094,6 +2103,9 @@ impl PanelHost {
                 }
                 panel_update_pty_wanted(&mods, &pty_wanted);
             }
+            // Daemon stop: no panel child outlives the
+            // host thread (refs #812).
+            ratatui_shell::child::retain_owners("panel:", &[]);
         });
         *guard = Some(tx.clone());
         tx
@@ -2566,6 +2578,36 @@ fn panel_tick_all(
             }
         }
     }
+    // Child sessions (refs #812): sweep stale owners
+    // (hot reload / close kills the process group), then
+    // deliver streamed lines/exit before refresh so the
+    // tree push carries them.
+    let live_owners: Vec<String> = mods
+        .iter()
+        .map(|(key, panel)| {
+            format!("panel:{key}:{}", panel.watcher.generation())
+        })
+        .collect();
+    ratatui_shell::child::retain_owners("panel:", &live_owners);
+    for event in ratatui_shell::child::drain_events("panel:", 256) {
+        let rest = event
+            .owner
+            .strip_prefix("panel:")
+            .unwrap_or_default();
+        if let Some((key, generation)) = rest.rsplit_once(':') {
+            if let Ok(generation) = generation.parse::<u64>() {
+                if let Some(panel) = mods.get_mut(key) {
+                    if panel.watcher.generation() == generation {
+                        panel.watcher.deliver_child(
+                            event.child_id,
+                            &event.kind,
+                            &event.payload,
+                        );
+                    }
+                }
+            }
+        }
+    }
     let mut events = Vec::new();
     let mut any_changed = false;
     for (name, panel) in mods.iter_mut() {
@@ -2660,7 +2702,7 @@ fn panel_open(
     }
     panel.watcher.poll();
     let (changed, ignored, notifies) =
-        panel_refresh(&entry.name, panel, async_host);
+        panel_refresh(&entry.panel_key(), panel, async_host);
     let tree = panel.tree.clone();
     Ok(PanelOutcome {
         tree,
@@ -2698,7 +2740,13 @@ fn panel_action(
     if id == "close" || id == "quit" {
         let badge = panel.badge.clone();
         let tree = panel.tree.clone();
+        let generation = panel.watcher.generation();
         mods.remove(&entry.panel_key());
+        // Child sessions die with the panel (refs #812).
+        ratatui_shell::child::kill_owner(&format!(
+            "panel:{}:{generation}",
+            entry.panel_key()
+        ));
         return Ok(PanelOutcome {
             tree,
             badge,
@@ -2711,7 +2759,7 @@ fn panel_action(
     panel.watcher.click(id);
     panel.watcher.poll();
     let (changed, ignored, notifies) =
-        panel_refresh(&entry.name, panel, async_host);
+        panel_refresh(&entry.panel_key(), panel, async_host);
     let tree = panel.tree.clone();
     Ok(PanelOutcome {
         tree,
@@ -2773,7 +2821,7 @@ fn panel_input(
     }
     panel.watcher.poll();
     let (changed, ignored, notifies) =
-        panel_refresh(&entry.name, panel, async_host);
+        panel_refresh(&entry.panel_key(), panel, async_host);
     let tree = panel.tree.clone();
     Ok(PanelOutcome {
         tree,
