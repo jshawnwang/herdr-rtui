@@ -202,8 +202,16 @@ Headless protocol (guide: Headless protocol)
   nav, declared approve/decline/choose + IME ask + phase
   strip + brain desktop switch + web detail; opt-in
   `web.tailnet {bind: 100.64/10, allow: [WhoIs login/node]}`
-  face endpoint (token + WhoIs, face routes only, never
-  LAN/public/Funnel), offline approve named unavailable,
+  face endpoint (token + WhoIs; face routes exactly:
+  dashboard/ws, snapshot metadata, declared card actions,
+  desktop start/stop, space ask, agent detail; config/
+  static/report/space pages loopback-only refused by
+  name; never LAN/public/Funnel; prefer full login/FQDN
+  in allow; WhoIs = Linux tailscaled LocalAPI socket,
+  absent = peers refused by name; phone token in
+  app-private plaintext prefs, Detail fragment may linger
+  in browser history, rotate in TUI to invalidate),
+  offline approve named unavailable,
   phone `desktop.*` named unavailable, real phone/tailnet
   UNVERIFIED.
   universal mods: snapshot `mods[]` badge/state/commands
