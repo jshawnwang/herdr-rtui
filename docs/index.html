@@ -38,6 +38,7 @@ h1.slogan{font-size:2.3rem;line-height:1.25;margin:1.2rem 0 0}
 .buttons a.star{border-color:#e3b341;color:#e3b341;font-weight:700}
 .buttons a.star:hover{background:var(--sel)}
 .preview{width:100%;border-radius:12px;border:1px solid var(--border)}
+.v03-video{margin:1rem 0}.v03-video video{width:100%;height:auto;border-radius:12px;border:1px solid var(--border);display:block}.v03-video figcaption{margin-top:.4rem;font-size:.92rem}
 .muted{color:var(--muted)}h2{color:var(--cyan);margin-top:.2rem}
 .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:.9rem}
 .card{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:.9rem 1rem}
@@ -139,7 +140,7 @@ footer{color:var(--muted);font-size:.88rem;margin-top:2rem}
   </section>
   <section id="features" data-pane="features">
     <h2>Features</h2>
-    <a href="https://asciinema.org/a/jU0Owq3fmGNrTTSh"><img class="preview" src="assets/preview.gif" alt="herdr-rtui preview"></a>
+    <a href="#home" data-goto="home"><img class="preview" src="assets/v03-trial-poster.png" alt="herdr-rtui v0.3 preview storyboard poster — schematic, not a real capture"></a>
     <p>Same herdr-core, much lighter: character cells, a static musl binary, bundled hc that auto-launches. Split panes, tabs, spaces — keyboard-first, mouse-friendly chrome, and JavaScript mods built in. One vocabulary everywhere: a <strong>pane</strong> is a real terminal on a <strong>machine</strong>; a <strong>space</strong> is machine + repo (exact dir outside git), derived, with worktrees as <strong>↳ branch</strong> groups inside; a <strong>tab</strong> is a pin (one pane) or a layout (many panes); <strong>stack</strong> is a node in the layout tree (partial/multi-stack, refs #723); <code>prefix+f</code> floats a split pane as a window over the tiled area (one per tab, refs #667); <strong>main</strong> is the single-pane tab beside the green ball, following the sidebar. Many tabs window with a <code>+N</code> overflow marker; the ≡ menu lists every tab as a switch row, so tabs past 9 stay reachable (refs #646).</p>
     <div class="grid">
     <div class="card"><h3>JS mods</h3><p>QuickJS mods with ES imports: <code>import { terminals } from "herdr"</code>, builders from <code>"ratatui-shell"</code>, hot reload.</p></div>
@@ -205,6 +206,10 @@ mkdir -p herdr-rtui-dev &amp;&amp; tar xzf herdr-rtui-dev.tar.gz -C herdr-rtui-d
       <li>Android Brain tab (refs #817): connect a desktop brain over Tailscale via local hc peer machine (WhoIs allowlist, never plain TCP/Funnel); LAN token later. UNVERIFIED: real tailnet/phone.</li>
       <li>Daemon QuickJS mods get <code>herdr.desktop.*</code> (refs #820): observe/annotate/hud free, plan propose-only with plan id + SHA-256 hash, act only after a human approves the exact id+hash via the daemon <code>desktop-approve</code> verb (v1 steps annotate/hud/observe, other kinds named refusals). Thin/Android builds name desktop unavailable. UNVERIFIED: real desktop annotation rendering, Wayland/IME, Windows/macOS.</li>
       <li>Web dashboard desktop card (refs #823): daemon phase (COMMAND/BLOCKED/STOPPED) + observe pane count live in snapshot, Stop action from dashboard, no helper process. UNVERIFIED: real desktop run.</li>
+      <li>Roam Participant sub-slice 1a (refs #832): tab/layout guests can now be minted as Participant beside Viewer — mark a pane point with a note, <code>?ask</code> routed only to the guest&#x27;s own bound agent (never the owner&#x27;s, never a host pane; the owner socket cannot read or answer asks), and declared mod actions queued for host-side QuickJS dispatch after the daemon checks the mod is included and the action is declared in its relayed panel. Viewer <code>?ask</code>/mark/mod-action, Participant typing, HANDOVER, and desktop without its separate grant are refused by name; Editor invites are refused at mint, not downgraded. Revoke and expiry cut the guest immediately and clear their marks, ask thread, and queued clicks; roster rows carry role and expiry. Guest Participant UI, Editor HANDOVER, and desktop grant are later sub-slices. Participant mod actions are core-only until host dispatch wiring lands in the host-surface sub-slice; queued clicks drain via owner <code>mod.clicks</code>. UNVERIFIED: real second device on LAN/tailnet, Android/browser guest, Windows daemon.</li>
+      <li>Roam UiNode descriptors sub-slice 1b (refs #832): <code>UiNode</code> gains stable node <code>id</code>, semantic <code>tone</code>, and declared action descriptor <code>{id,label,role,effect,confirm}</code> (JS <code>button(label, handler, {action:{...}, tone, id})</code> and fluent <code>.action()</code>/<code>.tone()</code>); the daemon annotates relayed panels with stable ids + descriptors and a per-mod panel revision, checks descriptor role/effect/confirm before queueing a participant click (desktop/pane-input/owner/exec effects and editor-role actions refused by name; a bare <code>on_click</code> in data payloads declares nothing), and hello/snapshot carry face capabilities with named degradation (canvas/pty_pane/image/flowchart/input on the text-grid guest face; a face without the <code>actions</code> capability is refused by name). No JS runs guest-side. UNVERIFIED: browser/Android/HUD/VS Code faces rendering the same tree, real second device.</li>
+      <li>Roam guest Participant UI sub-slice 1c (refs #832): guest rtui header shows roster with role (P/V), participant marks paint ✚ in panes, declared mod actions are numbered keys (desktop/pane-input effects never offered; confirm actions ask y/n first), <code>?</code> opens a private ?ask draft (local until Enter, Esc cancels) with the own-agent thread in the footer, <code>m</code>/click marks, <code>M</code> clears marks, viewer keys refuse by name in the footer, and revoke/expiry clears the guest cache + draft and shows access-ended instead of the tab. UNVERIFIED: real second device, Android/browser guest, Windows guest.</li>
+      <li>Mainpage v0.3 preview video (refs #847): layout-1 home embed (autoplay muted loop, poster, WebVTT EN/zh-TW captions, reduced-motion fallback) with the labelled schematic pipeline trial — not a real capture; final 45s real hc-live video replaces it after formal v0.3.0 (latest release v0.2.15). Features pane asciinema link replaced by the trial poster. UNVERIFIED: live Pages autoplay/caption rendering, real desktop HUD capture.</li>
     </ul>
     <h3>Changed</h3>
     <ul>
@@ -428,5 +433,6 @@ var langLink=document.querySelector('.topbar a.lang');
 if(langLink)langLink.addEventListener('click',function(){langLink.href=langLink.getAttribute('href').split('#')[0]+location.hash;});
 })();
 </script>
+<script>if(matchMedia('(prefers-reduced-motion: reduce)').matches){document.querySelectorAll('.v03-video video').forEach(v=>{v.removeAttribute('autoplay');v.controls=true;v.pause();});}</script>
 </body>
 </html>
