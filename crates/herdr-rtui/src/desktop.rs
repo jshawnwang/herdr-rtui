@@ -884,6 +884,16 @@ impl DesktopRuntime {
                 }
                 HudAction::Notice(text) => self.notice(text),
                 HudAction::Ask(text) => {
+                    // Visible confirm first (refs #849
+                    // pencil verdict): Enter must never
+                    // look silent while delivery waits
+                    // on hc. Outcome notice replaces it.
+                    eprintln!(
+                        "desktop HUD ask: submit received \
+                         ({} chars)",
+                        text.chars().count()
+                    );
+                    self.notice("rtui \u{b7} ask sending\u{2026}".into());
                     let handler =
                         self.inner.lock().unwrap().ask.clone();
                     let runtime = self.clone();
@@ -1208,11 +1218,15 @@ fn hud_thread(
             overlay.present_hud(scene, HudContext::default()),
         ) {
             eprintln!("desktop HUD: present failed: {e}");
+            // Not shown: next command re-presents
+            // instead of deduping against a scene the
+            // desktop never accepted.
+            *shown = None;
         }
     };
     loop {
         let timeout = notice.as_ref().map(|(_, at)| {
-            std::time::Duration::from_secs(5)
+            std::time::Duration::from_secs(8)
                 .saturating_sub(at.elapsed())
         });
         let command = match timeout {
@@ -1225,8 +1239,13 @@ fn hud_thread(
             Ok(HudCommand::Shutdown) => break,
             Ok(HudCommand::Phase(next)) => {
                 phase = next;
-                if !editing {
-                    notice = None;
+                // Refresh ticks feed phase truth every
+                // tick; an active notice (ask outcome)
+                // must stay readable until it expires,
+                // not be overwritten within one tick
+                // (refs #849 pencil verdict: editor
+                // closed, pill back, no result visible).
+                if !editing && notice.is_none() {
                     present(
                         &overlay,
                         &mut revision,
@@ -1525,6 +1544,54 @@ mod tests {
             asked.lock().unwrap().as_slice(),
             ["hello master".to_string()]
         );
+        // Enter visibly confirms: notice label scene
+        // (ask sending / ask sent), never silent.
+        let label_of = |fake: &FakeOverlay| {
+            fake.scene().and_then(|scene| {
+                scene.shapes.iter().find_map(|shape| {
+                    match shape {
+                        deskdive::overlay::OverlayShape::Label {
+                            text, ..
+                        } => Some(text.clone()),
+                        _ => None,
+                    }
+                })
+            })
+        };
+        let mut notice_seen = String::new();
+        for _ in 0..100 {
+            notice_seen = label_of(&fake()).unwrap_or_default();
+            if notice_seen.contains("ask sent to master") {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(
+            notice_seen.contains("ask sent to master"),
+            "notice label: {notice_seen:?}"
+        );
+        // Daemon refresh phase ticks must not
+        // overwrite the outcome notice.
+        for _ in 0..5 {
+            runtime.set_phase(DesktopPhase::Command);
+            std::thread::sleep(
+                std::time::Duration::from_millis(20),
+            );
+        }
+        assert!(
+            label_of(&fake())
+                .unwrap_or_default()
+                .contains("ask sent to master"),
+            "notice overwritten by phase tick: {:?}",
+            label_of(&fake())
+        );
+        // Empty Enter cancels visibly back to phase
+        // pill, sends nothing.
+        fake().emit(OverlayEvent::BeginEdit);
+        wait_scene(PillState::Editing);
+        fake().emit(OverlayEvent::SubmitCommand("   ".into()));
+        wait_scene(PillState::Ready);
+        assert_eq!(asked.lock().unwrap().len(), 1);
 
         // Stop click -> real release: state off, HUD +
         // pump threads gone, remembered off written.
