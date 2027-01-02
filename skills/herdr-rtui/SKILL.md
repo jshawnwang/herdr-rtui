@@ -160,15 +160,19 @@ Mods (host) (guide: Mod discovery; Mods)
   names the conflict; refused/denied primary keeps the
   badge, no fall-through) (#598).
 - Typed host APIs: `herdr.hc`, `herdr.worktree`, `herdr.exec`,
+  `herdr.child` (long-lived argv-only child session, LF-framed
+  stdin/stdout, `onLine`/`onStderr`/`onExit`, 4/mod, unload kills
+  the process group, demo/snapshot/check never spawn, refs #812),
   `herdr.llmComplete`, `herdr.bundle`, overlay windows, canvas(),
   Input/Textarea, files/git read-only, changelog(), notify().
-- Gallery mods (40; `mods/README.md` is the index): `herdr`,
+- Gallery mods (41; `mods/README.md` is the index): `herdr`,
   `example`, `braille-clock`, `paint-clock`, `gameboy`,
   `example-canvas`, `example-paint`, `herdr-cm`, `example-agents`,
   `example-monitor`, `example-help`, `example-theme`,
   `example-layout`, `example-flowchart`, `example-counter`,
   `example-button`, `example-input`, `example-toggle`,
   `example-badge`, `example-panel`, `example-progress`, `example-async`,
+  `example-child`,
   `example-imports`, `example-compat`, `example-stdlib`,
   `example-json`, `example-convert`, `legacy-hotkeys`,
   `layout-herdr`, `layout-terminals`, `layout-code`,
@@ -257,7 +261,7 @@ says otherwise — `docs/compat-test-report.md`, user guide):
 | Feature | upstream (herdr-app / hc) | rtui (ours) |
 |---|---|---|
 | Config/keys/themes | shared `settings.json`/`keys.json`/themes/layouts/mods format + settings mod (herdr-app GUI UNVERIFIED); font/sounds/zoom/telemetry keys have no cell equivalent (reported, not applied) | same format + rtui-extension keys (gate-checked list below), ASCII icon/motion escape hatches, `/config` Settings\|Keys hub (#636) |
-| JS mods | gpui-style mods, `main.js`; gallery `yes*` = code-compatible, GUI UNVERIFIED | `mod.js` (rename to install upstream) + host extensions: pinned/dir/project mods (project `"primary": true` chooses the badge, #598), `herdr.bundle`, `herdr.username()` (#766), canvas/`svg()`/inline image regions, `flowchart()` cell node with host mouse pan (#690/#774), `wheel_up`/`wheel_down` areas (#774), Pi built-in codemode proof `--codemode-proof` (fresh daemon QuickJS context, fake tools/provider only, refs #821) |
+| JS mods | gpui-style mods, `main.js`; gallery `yes*` = code-compatible, GUI UNVERIFIED | `mod.js` (rename to install upstream) + host extensions: pinned/dir/project mods (project `"primary": true` chooses the badge, #598), `herdr.bundle`, `herdr.username()` (#766), canvas/`svg()`/inline image regions, `flowchart()` cell node with host mouse pan (#690/#774), `wheel_up`/`wheel_down` areas (#774), `herdr.child` long-lived child sessions (refs #812: argv-only, LF-framed stdin/stdout for background agents/adapters, 4/mod, unload kills the process group), Pi built-in codemode proof `--codemode-proof` (fresh daemon QuickJS context, fake tools/provider only, refs #821) |
 | DeskDive applet | no equivalent in in-repo upstream docs (GUI UNVERIFIED) | ours: pinned dock mod remote-controls a separate pinned DeskDive process over MCP, observe-only slice 1 (status dot colour-wins, discovery config→PATH→beside rtui, semantic-first observe, dashboard card; no actuation) (#796) |
 | Desktop HUD (daemon) | no equivalent in in-repo upstream docs (GUI UNVERIFIED) | ours: headless daemon HUD auto-on in glibc desktop builds (plain `--headless` / TUI-spawned daemon tries it; `--desktop` explicit-on, `--no-desktop` opt-out) shows rtui phase (COMMAND/HANDOVER/BLOCKED) on the vendored DeskDive HUD, dev x86_64 glibc (GLIBC ≤2.28) is the default dev download; daemon QuickJS mods get `herdr.desktop.*` observe/annotate/hud free, plan propose-only id+hash, act only after human approve exact id+hash (v1 steps annotate/hud/observe), thin/Android (musl, desktop feature off) named unavailable (#811/#820/#839); HUD Stop/pencil wired (#849): Stop = desktop runtime switch off with real release (HUD thread stops, overlay/display released, `desktop.*` named unavailable), way back via TUI menu / web card, remembered off, `--no-desktop` wins for the run, thin/Android switch disabled named; pencil Enter asks the focused space master `[ask · hud · space · human]`, Resume on BLOCKED re-checks hc |
 | Input | prefix + hotkeys, `layout.switch` | modal TYPE/COMMAND/HANDOVER, `?ask`/`@`, `/commands`, Smart Esc, Alt layers; no equivalent in in-repo upstream docs (GUI UNVERIFIED) |
@@ -529,7 +533,7 @@ export default v_flex([text(source()), table([["terminal","detail"],
   64 KiB read/diff caps. Compat `readTextFile(path)` resolves
   through the same guard; `watchFolder` unsupported. Viewer:
   `mods/files-diff/mod.js` (click select, `prefix+d` toggle).
-- Examples: `mods/README.md` indexes 40 mods (39 runnable + converter
+- Examples: `mods/README.md` indexes 41 mods (40 runnable + converter
   fixture), each labelled herdr-app yes* (gpui style,
   code-compatible, GUI unverified), partial (herdr-cm
   only: live/source imports + relative ./lib unverified
