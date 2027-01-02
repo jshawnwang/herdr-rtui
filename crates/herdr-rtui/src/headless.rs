@@ -1687,6 +1687,20 @@ pub fn panel_rows(
                                 "active": node.active,
                                 "disabled": node.disabled,
                                 "plain": node.plain,
+                                // Roam UiNode protocol (refs
+                                // #832): stable node id, tone,
+                                // authored action descriptor
+                                // carried through, never
+                                // downgraded to participant/mod.
+                                "node_id": node.id,
+                                "tone": node.tone,
+                                "action": node.action.as_ref().map(|a| json!({
+                                    "id": panel_text(&a.id),
+                                    "label": panel_text(&a.label),
+                                    "role": panel_text(&a.role),
+                                    "effect": panel_text(&a.effect),
+                                    "confirm": a.confirm,
+                                })),
                             }))
                         }
                         _ => self.push(rows, json!({
@@ -6903,6 +6917,30 @@ mod tests {
         assert_eq!(rows[3]["value"], "value");
         assert!(!panel_id_ok("a b"));
         assert!(panel_id_ok("badge_cycle"));
+    }
+
+    #[test]
+    fn panel_rows_carry_authored_action_descriptor_832() {
+        // Roam (refs #832): authored role/effect/confirm
+        // rides panel rows, never downgraded.
+        use ratatui_shell::{button, v_flex, UiAction};
+        let mut stop = button("Stop");
+        stop.on_click = Some("stop".into());
+        stop.id = Some("btn-stop".into());
+        stop.tone = Some("bad".into());
+        stop.action = Some(UiAction {
+            id: "stop".into(),
+            label: "Stop".into(),
+            role: "editor".into(),
+            effect: "desktop".into(),
+            confirm: true,
+        });
+        let (rows, _) = panel_rows(&v_flex(vec![stop]), None);
+        assert_eq!(rows[0]["node_id"], "btn-stop");
+        assert_eq!(rows[0]["tone"], "bad");
+        assert_eq!(rows[0]["action"]["role"], "editor");
+        assert_eq!(rows[0]["action"]["effect"], "desktop");
+        assert_eq!(rows[0]["action"]["confirm"], true);
     }
 
     #[test]

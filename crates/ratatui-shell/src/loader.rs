@@ -675,6 +675,17 @@ if (typeof globalThis.localStorage === "undefined") {
     // node through the div->button conversion. Also
     // button(label, fn, {plain: true}) / JSON "plain": true.
     plain: (t, v) => { t.plain = v === undefined || !!v; },
+    // Roam UiNode protocol (refs #832, rtui extension):
+    // semantic tone + declared action descriptor
+    // {id,label,role,effect,confirm}; the daemon checks
+    // role/effect before any handler runs guest-side.
+    tone: (t, v) => { t.tone = String(v); },
+    action: (t, a) => {
+      if (a && typeof a === "object") {
+        t.action = { role: "participant", effect: "mod", ...a };
+        if (t.action.id) t.on_click = String(t.action.id);
+      }
+    },
     on_click: (t, fn) => {
       if (typeof fn === "string") { t.on_click = fn; return; }
       if (typeof fn === "function") {
@@ -851,10 +862,17 @@ if (typeof globalThis.localStorage === "undefined") {
   globalThis.text = (text, o = {}) => fluent({ type: "text", text: String(text ?? ""), ...o });
   globalThis.paragraph = (text, o = {}) =>
     fluent({ type: "paragraph", text: String(text ?? ""), ...o });
+  // button(label, handler, {action:{id,label,role,effect,
+  // confirm}, tone, id}) — descriptor opts refs #832.
   globalThis.button = (text, on_click, o = {}) => {
     const node = { type: "button", text: String(text ?? ""), ...o };
     const p = fluent(node);
     if (on_click !== undefined) p.on_click(on_click);
+    if (node.action && typeof node.action === "object") {
+      node.action = { role: "participant", effect: "mod",
+                      label: String(text ?? ""), ...node.action };
+      if (!node.action.id && node.on_click) node.action.id = node.on_click;
+    }
     return p;
   };
   globalThis.list = (...args) => {
@@ -8046,6 +8064,48 @@ export default class M extends View {
             n.children[3].pressed_style.as_ref()
                 .and_then(|h| h.bg.as_deref()),
             Some("#ff0000"), "pressed style captured");
+    }
+
+    #[cfg(feature = "quickjs")]
+    #[test]
+    fn button_action_descriptor_tone_id_832() {
+        // Roam UiNode protocol (refs #832): descriptor
+        // opts + fluent .action()/.tone(), stable id.
+        let n = parse_mod_source(
+            "import { v_flex, button, text } from \"ratatui-shell\";\n\
+             export default v_flex([\n\
+               button(\"Refresh\", \"refresh\", { id: \"btn-refresh\", tone: \"ok\",\n\
+                 action: { id: \"refresh\", role: \"participant\",\n\
+                           effect: \"mod\", confirm: true } }),\n\
+               button(\"Stop\", \"stop\")\n\
+                 .action({ id: \"stop\", effect: \"desktop\" }).tone(\"bad\"),\n\
+               text(\"hi\", { tone: \"dim\" }),\n\
+             ]);",
+        )
+        .unwrap();
+        let refresh = &n.children[0];
+        assert_eq!(refresh.id.as_deref(), Some("btn-refresh"));
+        assert_eq!(refresh.tone.as_deref(), Some("ok"));
+        let action = refresh.action.as_ref().unwrap();
+        assert_eq!(action.id, "refresh");
+        assert_eq!(action.label, "Refresh");
+        assert_eq!(action.role, "participant");
+        assert_eq!(action.effect, "mod");
+        assert!(action.confirm);
+        let stop = n.children[1].action.as_ref().unwrap();
+        assert_eq!(stop.effect, "desktop");
+        assert_eq!(stop.role, "participant", "default role filled");
+        assert_eq!(n.children[1].tone.as_deref(), Some("bad"));
+        assert_eq!(n.children[2].tone.as_deref(), Some("dim"));
+        // JSON form rides serde with defaults.
+        let n: crate::UiNode = serde_json::from_str(
+            r#"{"type":"button","text":"Go","on_click":"go","id":"b1","tone":"warn","action":{"id":"go"}}"#,
+        )
+        .unwrap();
+        let action = n.action.as_ref().unwrap();
+        assert_eq!(action.role, "participant");
+        assert_eq!(action.effect, "mod");
+        assert!(!action.confirm);
     }
 
     #[cfg(feature = "quickjs")]
