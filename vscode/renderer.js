@@ -192,17 +192,64 @@ function panelFlowchartHtml(row) {
     edges.push({ from, to,
       label: String(e.label || '').slice(0, 40) });
   }
-  // Longest-path layering, bounded so cycles cannot loop.
+  // Loop/back edges (refs #848, same rule as the cells
+  // and SVG painters): DFS from indegree-zero roots
+  // first; an edge into a node still on the DFS stack
+  // never counts for layer depth, so a retry loop cannot
+  // strand the first node past empty columns. It draws
+  // as a labelled return lane under the boxes instead.
+  const back = new Set();
+  {
+    const adj = new Map(nodes.map((n) => [n, []]));
+    const indegree = new Map(nodes.map((n) => [n, 0]));
+    edges.forEach((e, i) => {
+      adj.get(e.from).push(i);
+      indegree.set(e.to, indegree.get(e.to) + 1);
+    });
+    const state = new Map(); // 1 = on stack, 2 = done
+    const roots = [
+      ...nodes.filter((n) => indegree.get(n) === 0),
+      ...nodes.filter((n) => indegree.get(n) > 0),
+    ];
+    for (const root of roots) {
+      if (state.has(root)) continue;
+      state.set(root, 1);
+      const stack = [[root, 0]];
+      while (stack.length) {
+        const top = stack[stack.length - 1];
+        const out = adj.get(top[0]);
+        if (top[1] >= out.length) {
+          state.set(top[0], 2);
+          stack.pop();
+          continue;
+        }
+        const ei = out[top[1]++];
+        const to = edges[ei].to;
+        if (state.get(to) === 1) back.add(ei);
+        else if (!state.has(to)) {
+          state.set(to, 1);
+          stack.push([to, 0]);
+        }
+      }
+    }
+  }
+  // Longest-path layering over forward edges only.
   for (let i = 0; i < nodes.length; i++) {
     let changed = false;
-    for (const e of edges) {
+    edges.forEach((e, ei) => {
+      if (back.has(ei)) return;
       if (e.to.depth < e.from.depth + 1
           && e.from.depth + 1 < nodes.length) {
         e.to.depth = e.from.depth + 1; changed = true;
       }
-    }
+    });
     if (!changed) break;
   }
+  edges.forEach((e, ei) => {
+    if (e.to.depth <= e.from.depth) back.add(ei);
+  });
+  const backList = [...back].sort((a, b) => a - b);
+  const laneOf = new Map(backList.map((ei, lane) => [ei, lane]));
   const layers = new Map();
   for (const n of nodes) {
     if (!layers.has(n.depth)) layers.set(n.depth, []);
@@ -214,11 +261,32 @@ function panelFlowchartHtml(row) {
   const rows = Math.max(...[...layers.values()]
     .map((l) => l.length));
   const W = pad * 2 + cols * boxW + (cols - 1) * gapX;
-  const H = pad * 2 + rows * boxH + (rows - 1) * gapY;
+  // Return lanes under the boxes, only when a back edge
+  // exists (refs #848); acyclic size unchanged.
+  const laneH = backList.length ? 16 * backList.length + 8 : 0;
+  const H = pad * 2 + rows * boxH + (rows - 1) * gapY + laneH;
   const x = (n) => pad + n.depth * (boxW + gapX);
   const y = (n) => pad + n.row * (boxH + gapY);
   let body = '';
-  for (const e of edges) {
+  edges.forEach((e, ei) => {
+    if (back.has(ei)) {
+      const laneY = H - pad - 8 - 16 * laneOf.get(ei);
+      const sx = x(e.from) + boxW / 2, sy = y(e.from) + boxH;
+      const tx = x(e.to) + boxW / 2, ty = y(e.to) + boxH;
+      body += '<path d="M' + sx + ' ' + sy + ' L' + sx + ' '
+        + laneY + ' L' + tx + ' ' + laneY + ' L' + tx + ' '
+        + (ty + 7) + '" fill="none" stroke="currentColor" '
+        + 'stroke-width="1.2"/>';
+      body += '<polygon points="' + tx + ',' + ty + ' '
+        + (tx - 4) + ',' + (ty + 7) + ' ' + (tx + 4) + ','
+        + (ty + 7) + '" fill="currentColor"/>';
+      const label = e.label ? e.label + ' \u21a9' : '\u21a9';
+      body += '<text x="' + ((sx + tx) / 2) + '" y="'
+        + (laneY - 3) + '" text-anchor="middle" '
+        + 'font-size="11" fill="currentColor">'
+        + escapeHtml(label) + '</text>';
+      return;
+    }
     const x1 = x(e.from) + boxW, y1 = y(e.from) + boxH / 2;
     const x2 = x(e.to), y2 = y(e.to) + boxH / 2;
     body += '<line x1="' + x1 + '" y1="' + y1 + '" x2="' + x2
@@ -233,7 +301,7 @@ function panelFlowchartHtml(row) {
         + 'font-size="11" fill="currentColor">'
         + escapeHtml(e.label) + '</text>';
     }
-  }
+  });
   for (const n of nodes) {
     body += '<rect x="' + x(n) + '" y="' + y(n) + '" width="'
       + boxW + '" height="' + boxH + '" rx="6" fill="none" '

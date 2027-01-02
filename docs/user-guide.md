@@ -1340,7 +1340,13 @@ the step list scrolls the list window only (8-row slice,
 title shows the scroll offset), selection and graph stay put. Typing is
 never stolen: wheel/drag change no focus or mode beyond
 the existing click-into-mod behaviour, and every mouse
-action keeps its keyboard route (j/k).
+action keeps its keyboard route (j/k). Loop/back edges
+(refs #848, e.g. a decision's `retry` to an earlier step)
+never count for layer depth — the first node is not
+stranded above empty layers — and draw as a labelled side
+return (`retry ↩`) in a left gutter; the forward layout
+below is unchanged. The same rule applies in pixels mode
+and the VS Code renderer (return lane under the boxes).
 A `cells|pixels` toggle in the panel switches to SVG pixels
 in Rio/kitty terminals — layered
 layout, rect/diamond shapes, status colours, readable labels

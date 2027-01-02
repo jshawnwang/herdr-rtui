@@ -5,7 +5,7 @@
 // (host keeps one by font availability), fit-to-box,
 // diamond + yes/no branches, honest fallbacks.
 import { readFileSync } from "node:fs";
-import { flowchartData, flowchartSvg, textPath, fitText } from "../mods/causal-graph/flowchart.js";
+import { flowchartData, flowchartSvg, backEdges, textPath, fitText } from "../mods/causal-graph/flowchart.js";
 import { parseMermaid } from "../mods/causal-graph/mermaid.js";
 
 let pass = 0, fail = 0;
@@ -122,6 +122,60 @@ check("cells data sample matches svg nodes",
 check("cells data step-chain fallback labelled",
   flowchartData({ nodes: [], edges: [],
     steps: [{ ref: "a" }, { ref: "b" }] }).fallback === true);
+
+// Loop/back edges (refs #848): synthetic fixture
+// start -> check -> decision -retry-> check plus
+// staggered branch rows below. Retry must not inflate
+// layers: start adjacent above check, height = forward
+// layers only, side return labelled "retry \u21a9".
+const loopGraph = {
+  meta: { title: "loop" },
+  nodes: [
+    { id: "start", label: "Collect inputs", status: "ok" },
+    { id: "check", label: "Preflight check", status: "ok" },
+    { id: "decision", label: "Fix or stop?", status: "unknown",
+      shape: "diamond" },
+    { id: "left", label: "Branch left", status: "ok" },
+    { id: "right", label: "Branch right", status: "ok" },
+    { id: "leafL", label: "Leaf left", status: "ok" },
+    { id: "leafR", label: "Leaf right", status: "ok" },
+  ],
+  edges: [
+    { from: "start", to: "check" },
+    { from: "check", to: "decision" },
+    { from: "decision", to: "check", label: "retry" },
+    { from: "decision", to: "left", label: "yes" },
+    { from: "decision", to: "right", label: "no" },
+    { from: "left", to: "leafL" },
+    { from: "right", to: "leafR" },
+  ],
+  steps: [],
+};
+const loopData = flowchartData(loopGraph);
+check("back edge detected exactly once",
+  backEdges(loopData.nodes, loopData.edges).size === 1 &&
+  backEdges(loopData.nodes, loopData.edges).has(2));
+check("acyclic graph has no back edges",
+  backEdges(flowchartData(sample).nodes,
+    flowchartData(sample).edges).size === 0);
+const loop = flowchartSvg(loopGraph, "check", "loop");
+const regionY = (id) => loop.regions.find((r) => r.id === id).y;
+check("loop start adjacent above check",
+  regionY("start") < regionY("check") &&
+  regionY("check") - regionY("start") <
+    (regionY("decision") - regionY("check")) * 1.6);
+const loopAcyclic = flowchartSvg(
+  { ...loopGraph,
+    edges: loopGraph.edges.filter((e) => e.label !== "retry") },
+  "check", "loop");
+check("loop height equals acyclic height (forward only)",
+  loop.height === loopAcyclic.height);
+check("retry side return labelled",
+  loop.svg.includes(">retry \u21a9</text>"));
+check("loop regions normalized + clickable",
+  loop.regions.length === 7 &&
+  loop.regions.every((r) => r.x >= 0 && r.x + r.w <= 1.001 &&
+    r.y + r.h <= 1.001));
 
 console.log(`\n${pass} pass, ${fail} fail`);
 process.exit(fail ? 1 : 0);
