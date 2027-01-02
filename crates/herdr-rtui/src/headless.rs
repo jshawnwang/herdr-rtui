@@ -4688,20 +4688,43 @@ mod unix {
                     events_stop = Some(stop);
                 }
             }
-            // Wait for an hc event or the poll tick.
-            match rx.recv_timeout(Duration::from_secs(2)) {
-                Ok(ev) => {
-                    apply_event(&shared, ev);
-                    // Coalesce bursts into one re-snapshot.
-                    while let Ok(ev) =
-                        rx.recv_timeout(Duration::from_millis(50))
-                    {
-                        apply_event(&shared, ev);
-                    }
+            // Wait for an hc event or the poll tick, in
+            // short slices: shutdown joins this thread,
+            // and a full 2s wait kept the socket served
+            // past a successor's start (refs #849 CI
+            // remembered-restart race).
+            let deadline =
+                std::time::Instant::now() + Duration::from_secs(2);
+            loop {
+                if STOP.load(Ordering::SeqCst) {
+                    break;
                 }
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
-                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                    std::thread::sleep(Duration::from_secs(2));
+                let left = deadline
+                    .saturating_duration_since(std::time::Instant::now());
+                if left.is_zero() {
+                    break;
+                }
+                match rx.recv_timeout(
+                    left.min(Duration::from_millis(100)),
+                ) {
+                    Ok(ev) => {
+                        apply_event(&shared, ev);
+                        // Coalesce bursts into one re-snapshot.
+                        while let Ok(ev) =
+                            rx.recv_timeout(Duration::from_millis(50))
+                        {
+                            apply_event(&shared, ev);
+                        }
+                        break;
+                    }
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                        continue;
+                    }
+                    Err(
+                        std::sync::mpsc::RecvTimeoutError::Disconnected,
+                    ) => {
+                        std::thread::sleep(Duration::from_millis(100));
+                    }
                 }
             }
         }
