@@ -483,6 +483,37 @@ impl OverlayStack {
         o.watcher.deliver(request_id, result)
     }
 
+    /// Deliver one child-session event (refs #812) to an
+    /// overlay session. False when gone / generation moved.
+    pub fn deliver_child(
+        &mut self,
+        overlay_id: &str,
+        generation: u64,
+        child_id: u64,
+        kind: &str,
+        payload: &str,
+    ) -> bool {
+        let Some(o) = self.overlays.iter_mut().find(|o| o.id == overlay_id)
+        else {
+            return false;
+        };
+        if o.watcher.generation() != generation {
+            return false;
+        }
+        o.watcher.deliver_child(child_id, kind, payload)
+    }
+
+    /// Live child-session owner strings for open overlays
+    /// (refs #812 stale-owner sweep).
+    pub fn child_owners(&self) -> Vec<String> {
+        self.overlays
+            .iter()
+            .map(|o| {
+                format!("overlay:{}:{}", o.id, o.watcher.generation())
+            })
+            .collect()
+    }
+
     /// Kept windows to persist: open `keep:true` windows with
     /// a key, at their current position.
     pub fn kept_windows(&self) -> Vec<KeptWindow> {

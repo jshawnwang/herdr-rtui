@@ -878,9 +878,66 @@ pub(crate) fn cap_hc_result(value: &serde_json::Value) -> Result<String, String>
     cap_host_result("hc", value)
 }
 
+/// Owner string for `herdr.child` sessions (refs #812),
+/// derived host-side from the mod session target — never
+/// mod-supplied. Hosts sweep stale owners each drain so
+/// reload/switch/close kills the process group.
+pub(crate) fn child_owner(target: &RequestTarget) -> String {
+    match target {
+        RequestTarget::Dock { generation } => {
+            format!("dock:{generation}")
+        }
+        RequestTarget::Overlay { id, generation } => {
+            format!("overlay:{id}:{generation}")
+        }
+        RequestTarget::Panel { name, generation } => {
+            format!("panel:{name}:{generation}")
+        }
+    }
+}
+
 /// Execute one host request on a worker thread. Demo / no
 /// socket rejects clearly; nothing is faked.
 pub(crate) fn execute_host_request(job: &HostRequestJob) -> Result<String, String> {
+    if job.request.op.starts_with("child") {
+        // Child sessions (refs #812): spawn/write/close/
+        // kill ack here; lines/exit stream back through
+        // ratatui_shell::child::drain_events on the host
+        // thread. Same demo/live gate as exec.
+        if !job.live {
+            return Err(
+                "herdr.child is not available in demo (no live hc); \
+                 demo/snapshot/check never spawn"
+                    .into(),
+            );
+        }
+        let owner = child_owner(&job.target);
+        let params = &job.request.params;
+        return match job.request.op.as_str() {
+            "childSpawn" => {
+                let workdir = job
+                    .workdir
+                    .clone()
+                    .or_else(|| std::env::current_dir().ok())
+                    .unwrap_or_else(|| PathBuf::from("."));
+                let ctx = ratatui_shell::child::ChildContext {
+                    workdir,
+                    live: job.live,
+                };
+                ratatui_shell::child::spawn(&owner, params, &ctx)
+            }
+            "childWrite" => {
+                ratatui_shell::child::write(&owner, params)
+            }
+            "childClose" => {
+                ratatui_shell::child::close(&owner, params)
+            }
+            "childKill" => {
+                ratatui_shell::child::kill(&owner, params)
+            }
+            other => Err(format!("herdr.{other}: unknown host request op")),
+        };
+    }
     if job.request.op == "exec" {
         // Same demo/live gate as hc (also enforced in JS
         // and in exec::execute): demo never spawns. The

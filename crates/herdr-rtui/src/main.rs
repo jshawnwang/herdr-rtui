@@ -171,7 +171,7 @@ pub(crate) use app::{
     herdr_data, FocusPane, InputMode, RenameReturn, App, apply_reach, reach_glyph, reach_pill,
 };
 pub(crate) use host::{
-    Selection, SelectionWrap, selection_text, highlight_selection, osc52_copy, copy_selection, open_url, report_issue_effects, NotifyLimiter, NOTIFY_WINDOW, osc9_notify, execute_effects, RequestTarget, HostRequestJob, worktree_root, llm_config_path, HostRequestDone, HostRequestDispatcher, HC_RESULT_CAP, validate_hc_request, cap_hc_result, execute_host_request,
+    Selection, SelectionWrap, selection_text, highlight_selection, osc52_copy, copy_selection, open_url, report_issue_effects, NotifyLimiter, NOTIFY_WINDOW, osc9_notify, execute_effects, RequestTarget, child_owner, HostRequestJob, worktree_root, llm_config_path, HostRequestDone, HostRequestDispatcher, HC_RESULT_CAP, validate_hc_request, cap_hc_result, execute_host_request,
 };
 pub(crate) use pane_io::{
     demo_echo, unique_terminal_name, demo_new_terminal_in, visible_panes, pane_rects, attach_backoff, selected_pane_inner, attach_mouse_forward, refresh_split_output, apply_read_result, read_poll_delay, read_poll_want, refresh_output, events_label, color, selection_bounds, cross_pane_interiors, apply_resize_drag,
