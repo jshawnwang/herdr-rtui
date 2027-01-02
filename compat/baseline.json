@@ -45,7 +45,7 @@
  },
  "files_sha256": {
   "compat/upstream.json": "19852cd35aadc3dcc6159f0e66d848f243a45d298b4ade239a9705b45cedcf70",
-  "compat/classification.json": "863f1518b8f00b1f605763f64a278764ad5eba5ba9faf1a29d98e729ecb84526",
+  "compat/classification.json": "bd275bc9dae627c0bebc2024b7e4c84a6c7b6c77b4e10fdf7446f67c6c3b20ec",
   "compat/golden.json": "e661af8718faabd45ebaf7b934c08f5d63caa5e2e6950245e4e3e97915dc0b6f"
  },
  "golden": {

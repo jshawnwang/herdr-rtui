@@ -3,17 +3,17 @@
  "corpus": "mods/*/mod.js|main.js shipped corpus",
  "counts": {
   "rtui": {
-   "Compatible": 30,
-   "Full": 6,
+   "Compatible": 31,
+   "Full": 7,
    "Partial": 3
   },
   "universal": {
    "Compatible": 12,
-   "Partial": 27
+   "Partial": 29
   },
   "webview": {
    "Compatible": 12,
-   "Partial": 27
+   "Partial": 29
   }
  },
  "mods": {
@@ -72,7 +72,7 @@
     "text",
     "v_flex"
    ],
-   "source_sha256": "8d78397f97ffb2af9ab12cf93295ab781d39e0731b679571643dfe6afe2a9b50",
+   "source_sha256": "1c10177b3dd741936656c0507967776bdc2b99c0e42877fe20cdc64d11ab7f33",
    "truncated": false,
    "unsupported_nodes": [],
    "verdict": {
@@ -363,6 +363,42 @@
    "wire_rows": [
     "button",
     "canvas",
+    "group",
+    "text"
+   ]
+  },
+  "example-child": {
+   "api_classes": {
+    "action": "rtui-only",
+    "child": "rtui-only",
+    "live": "rtui-only"
+   },
+   "apis": [
+    "action",
+    "child",
+    "live"
+   ],
+   "entry": "mod.js",
+   "error": null,
+   "ignored_effects": [],
+   "node_kinds_static": [
+    "button",
+    "h_flex",
+    "list",
+    "paragraph",
+    "text",
+    "v_flex"
+   ],
+   "source_sha256": "4477d0f81c3281aeb97f7b4bdaf00d9478708510fc57df70279a60937123bd81",
+   "truncated": false,
+   "unsupported_nodes": [],
+   "verdict": {
+    "rtui": "Full",
+    "universal": "Partial",
+    "webview": "Partial"
+   },
+   "wire_rows": [
+    "button",
     "group",
     "text"
    ]
