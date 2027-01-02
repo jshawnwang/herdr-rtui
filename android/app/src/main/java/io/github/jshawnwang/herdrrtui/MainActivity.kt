@@ -13,6 +13,7 @@ import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Rect
 import android.graphics.Typeface
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.text.InputType
@@ -37,6 +38,10 @@ import com.termux.terminal.TerminalSessionClient
 import com.termux.view.TerminalView
 import com.termux.view.TerminalViewClient
 import java.io.File
+import java.net.InetSocketAddress
+import java.net.Socket
+import org.json.JSONArray
+import org.json.JSONObject
 import java.nio.file.Files
 
 /**
@@ -51,8 +56,13 @@ import java.nio.file.Files
  * surface, live against the bundled local hc; Shell stays a tab.
  * If hc or rtui cannot start, the reason is shown in the status chip
  * and the rtui session falls back to a shell — never a silent demo
- * or a placeholder presented as live. Inbox stays a labelled
- * placeholder until a later slice wires it to real state.
+ * or a placeholder presented as live. Needs-you home
+ * (refs #854) is the first tab: declared approve/decline/
+ * choose cards from the desktop brain over its opt-in
+ * tailnet face endpoint (WhoIs allowlist + token), ask
+ * with the phone IME, desktop switch acting on the brain
+ * machine, honest brain-offline state with no fake
+ * approve. Bottom nav: Needs you / Spaces / Pane / Shell.
  */
 class MainActivity : Activity(), TerminalSessionClient, TerminalViewClient {
 
@@ -86,8 +96,22 @@ class MainActivity : Activity(), TerminalSessionClient, TerminalViewClient {
     private lateinit var panelRow: HorizontalScrollView
     private lateinit var composerRow: LinearLayout
     private lateinit var composerInput: EditText
-    private lateinit var inboxView: View
+    private lateinit var needsView: View
+    private lateinit var spacesView: View
     private lateinit var shellView: View
+    // Needs-you face state (refs #854): brain snapshot is
+    // the only truth; offline clears actionable cards.
+    private lateinit var brainStatus: TextView
+    private lateinit var cardsColumn: LinearLayout
+    private lateinit var spacesColumn: LinearLayout
+    private lateinit var desktopStatus: TextView
+    private lateinit var brainHostInput: EditText
+    private lateinit var brainTokenInput: EditText
+    private lateinit var askSpaceInput: EditText
+    private lateinit var askInput: EditText
+    @Volatile private var brainConnected = false
+    private var desktopOn: Boolean? = null
+    private var desktopSwitchable = false
     // Session indices: 0 = herdr-rtui (front door), 1 = shell.
     private var rtuiSession = -1
     private var shellSession = -1
@@ -135,7 +159,7 @@ class MainActivity : Activity(), TerminalSessionClient, TerminalViewClient {
         // with the reason if either fails). Shell stays a tab.
         rtuiSession = newRtuiSession()
         shellSession = newSession()
-        selectTab(1) // herdr-rtui first; Inbox is a labelled placeholder.
+        selectTab(0) // Needs-you home first (refs #854); Pane is one tap.
         // No notification permission prompt at launch: it is asked
         // on demand when the first desktop notification arrives
         // (see onDesktopNotification).
@@ -396,7 +420,7 @@ class MainActivity : Activity(), TerminalSessionClient, TerminalViewClient {
             " [ -f ~/hc-status.txt ] && cat ~/hc-status.txt; exec sh -i"
         } else {
             "echo 'herdr-rtui binary is not bundled in this build.';" +
-            " echo 'Shell fallback. See About in the Inbox tab.'; exec sh -i"
+            " echo 'Shell fallback. See About in the Spaces tab.'; exec sh -i"
         }
         val session = TerminalSession(
             shellPath,
@@ -511,7 +535,8 @@ class MainActivity : Activity(), TerminalSessionClient, TerminalViewClient {
         headerRow.addView(statusChip)
         root.addView(headerRow)
 
-        inboxView = buildBrainView()
+        needsView = buildNeedsView()
+        spacesView = buildSpacesView()
         shellView = buildShellView()
 
         val content = LinearLayout(this).apply {
@@ -520,7 +545,7 @@ class MainActivity : Activity(), TerminalSessionClient, TerminalViewClient {
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f
             )
         }
-        for (view in listOf(inboxView, shellView)) {
+        for (view in listOf(needsView, spacesView, shellView)) {
             view.layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.MATCH_PARENT
@@ -531,7 +556,7 @@ class MainActivity : Activity(), TerminalSessionClient, TerminalViewClient {
 
         // Bottom tabs.
         val tabs = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        listOf("Inbox", "herdr-rtui", "Shell").forEachIndexed { index, label ->
+        listOf("Needs you", "Spaces", "Pane", "Shell").forEachIndexed { index, label ->
             val tab = button(label) { selectTab(index) }
             tab.layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             tabButtons.add(tab)
@@ -542,17 +567,462 @@ class MainActivity : Activity(), TerminalSessionClient, TerminalViewClient {
     }
 
 
+    // ---- Needs-you face (refs #854) -------------------------------------
+    // The desktop daemon is the brain (QuickJS mods and
+    // desktop.* run there); this phone renders its declared
+    // cards and sends declared actions back over the brain's
+    // opt-in tailnet face endpoint: bind is the brain's
+    // Tailscale 100.64/10 address, the brain checks this
+    // device by Tailscale WhoIs allowlist + the persisted
+    // web token. No plain TCP/LAN/Funnel route is opened.
+    // desktop.* on the phone itself is named unavailable.
+    // Offline: cards are cleared, approve is unavailable by
+    // name, never faked; reconnect resumes from a fresh
+    // snapshot.
+
+    private fun faceText(text: String, size: Float, color: Int): TextView =
+        TextView(this).apply {
+            this.text = text
+            setTextColor(color)
+            textSize = size
+            setPadding(0, dp(4), 0, dp(4))
+        }
+
+    private fun bigButton(label: String, row: Boolean = false, onClick: () -> Unit): Button =
+        button(label, onClick).apply {
+            minHeight = dp(56)
+            minimumHeight = dp(56)
+            textSize = 16f
+            layoutParams = if (row) {
+                LinearLayout.LayoutParams(
+                    0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            } else {
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT)
+            }.apply { setMargins(dp(4), dp(4), dp(4), dp(4)) }
+        }
+
+    private fun brainPrefs() =
+        getSharedPreferences("brain", Context.MODE_PRIVATE)
+
+    private fun buildNeedsView(): View {
+        val column = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(18), dp(18), dp(18))
+        }
+        column.addView(faceText("Needs you", 20f, fg))
+        brainStatus = faceText("○ brain not connected yet", 14f, muted)
+        column.addView(brainStatus)
+        column.addView(faceText(
+            "Desktop brain runs QuickJS + desktop.*; " +
+                "desktop.* on this phone: unavailable (named). " +
+                "Flowchart/canvas: step strip here, detail on web.",
+            13f, muted))
+        val prefs = brainPrefs()
+        brainHostInput = EditText(this).apply {
+            hint = "brain tailnet address (100.x.y.z[:port])"
+            setText(prefs.getString("host", ""))
+            setTextColor(fg); setHintTextColor(muted)
+            setBackgroundColor(surface)
+            typeface = Typeface.MONOSPACE; isSingleLine = true
+            inputType = InputType.TYPE_CLASS_TEXT
+        }
+        column.addView(brainHostInput)
+        brainTokenInput = EditText(this).apply {
+            hint = "brain web token (from desktop TUI menu link)"
+            setText(prefs.getString("token", ""))
+            setTextColor(fg); setHintTextColor(muted)
+            setBackgroundColor(surface)
+            typeface = Typeface.MONOSPACE; isSingleLine = true
+            inputType = InputType.TYPE_CLASS_TEXT or
+                InputType.TYPE_TEXT_VARIATION_PASSWORD
+        }
+        column.addView(brainTokenInput)
+        val connectRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+        connectRow.addView(bigButton("Connect / refresh", row = true) {
+            brainPrefs().edit()
+                .putString("host", brainHostInput.text.toString().trim())
+                .putString("token", brainTokenInput.text.toString().trim())
+                .apply()
+            refreshBrain()
+        })
+        connectRow.addView(bigButton("Detail (web)", row = true) { openBrainDetail() })
+        column.addView(connectRow)
+        cardsColumn = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, dp(10), 0, 0)
+        }
+        column.addView(cardsColumn)
+        column.addView(faceText("Ask agent (phone keyboard)", 16f, fg))
+        askSpaceInput = EditText(this).apply {
+            hint = "space slug (blank = first space)"
+            setTextColor(fg); setHintTextColor(muted)
+            setBackgroundColor(surface)
+            typeface = Typeface.MONOSPACE; isSingleLine = true
+            inputType = InputType.TYPE_CLASS_TEXT
+        }
+        column.addView(askSpaceInput)
+        askInput = EditText(this).apply {
+            hint = "Ask the space master agent…"
+            setTextColor(fg); setHintTextColor(muted)
+            setBackgroundColor(surface)
+            imeOptions = EditorInfo.IME_ACTION_SEND
+            inputType = InputType.TYPE_CLASS_TEXT or
+                InputType.TYPE_TEXT_FLAG_MULTI_LINE
+            minLines = 2
+            setOnEditorActionListener { _, actionId, _ ->
+                if (actionId == EditorInfo.IME_ACTION_SEND) {
+                    askBrain(); true
+                } else false
+            }
+        }
+        column.addView(askInput)
+        column.addView(bigButton("Ask") { askBrain() })
+        column.addView(faceText("Desktop (brain machine)", 16f, fg))
+        desktopStatus = faceText("desktop: unknown — connect first", 14f, muted)
+        column.addView(desktopStatus)
+        column.addView(bigButton("Switch desktop on/off") { switchDesktop() })
+        return ScrollView(this).apply { addView(column) }
+    }
+
+    /** Parse "100.x.y.z[:port]"; only Tailscale CGNAT. */
+    private fun brainEndpoint(): Pair<String, Int>? {
+        val raw = brainHostInput.text.toString().trim()
+        val host = raw.substringBefore(":")
+        val port = raw.substringAfter(":", "47890").toIntOrNull() ?: return null
+        val parts = host.split(".")
+        if (parts.size != 4) return null
+        val octets = parts.map { it.toIntOrNull() ?: return null }
+        if (octets.any { it !in 0..255 }) return null
+        if (octets[0] != 100 || octets[1] !in 64..127) return null
+        if (port !in 1..65535) return null
+        return host to port
+    }
+
+    /**
+     * One HTTP request to the brain face endpoint over a
+     * raw socket: the bytes travel inside the Tailscale
+     * WireGuard tunnel to a CGNAT address only, and the
+     * brain still requires WhoIs allowlist + token. Raw
+     * socket (not HttpURLConnection) so no cleartext
+     * exception is opened for arbitrary hosts.
+     */
+    private fun brainRequest(
+        method: String, path: String, body: JSONObject?
+    ): Pair<Int, String> {
+        val (host, port) = brainEndpoint()
+            ?: throw IllegalStateException(
+                "brain address must be a Tailscale 100.64.0.0/10 address")
+        val token = brainTokenInput.text.toString().trim()
+        if (token.isEmpty()) {
+            throw IllegalStateException("brain web token required")
+        }
+        val payload = body?.toString()?.toByteArray(Charsets.UTF_8)
+            ?: ByteArray(0)
+        Socket().use { socket ->
+            socket.connect(InetSocketAddress(host, port), 5000)
+            socket.soTimeout = 8000
+            val head = "$method $path HTTP/1.1\r\n" +
+                "Host: $host:$port\r\n" +
+                "Authorization: Bearer $token\r\n" +
+                "Content-Type: application/json\r\n" +
+                "Content-Length: ${payload.size}\r\n" +
+                "Connection: close\r\n\r\n"
+            val out = socket.getOutputStream()
+            out.write(head.toByteArray(Charsets.UTF_8))
+            out.write(payload)
+            out.flush()
+            val raw = socket.getInputStream().readBytes()
+                .toString(Charsets.UTF_8)
+            val status = raw.lineSequence().firstOrNull()
+                ?.split(" ")?.getOrNull(1)?.toIntOrNull() ?: 0
+            val responseBody = raw.substringAfter("\r\n\r\n", "")
+            return status to responseBody
+        }
+    }
+
+    private fun refreshBrain() {
+        if (!::brainStatus.isInitialized) return
+        if (brainHostInput.text.toString().trim().isEmpty()) {
+            brainConnected = false
+            brainStatus.text = "○ brain offline — enter the brain " +
+                "tailnet address + token; approve unavailable (named)"
+            cardsColumn.removeAllViews()
+            return
+        }
+        brainStatus.text = "… contacting brain"
+        Thread {
+            try {
+                val (status, body) = brainRequest("GET", "/api/snapshot", null)
+                if (status != 200) {
+                    throw IllegalStateException(
+                        "brain refused snapshot (HTTP $status): " +
+                            JSONObject(body).optString("error", body.take(200)))
+                }
+                val snapshot = JSONObject(body)
+                runOnUiThread { renderBrain(snapshot) }
+            } catch (e: Exception) {
+                runOnUiThread { renderBrainOffline(e.message ?: "unreachable") }
+            }
+        }.apply { isDaemon = true }.start()
+    }
+
+    private fun renderBrainOffline(reason: String) {
+        brainConnected = false
+        desktopOn = null
+        desktopSwitchable = false
+        brainStatus.text = "○ brain offline — $reason\n" +
+            "approve/ask/desktop switch unavailable (named, not faked). " +
+            "Local hc + Shell keep working."
+        cardsColumn.removeAllViews()
+        cardsColumn.addView(faceText(
+            "No actionable cards while the brain is offline.", 14f, muted))
+        desktopStatus.text = "desktop: unknown (brain offline)"
+        if (::spacesColumn.isInitialized) {
+            spacesColumn.removeAllViews()
+            spacesColumn.addView(faceText(
+                "Spaces unavailable while the brain is offline.", 14f, muted))
+        }
+    }
+
+    private fun renderBrain(snapshot: JSONObject) {
+        brainConnected = true
+        val desktop = snapshot.optJSONObject("desktop") ?: JSONObject()
+        val phase = desktop.optString("phase", "unknown")
+        desktopOn = if (desktop.has("on") && !desktop.isNull("on")) {
+            desktop.optBoolean("on")
+        } else null
+        desktopSwitchable = desktop.optBoolean("switchable", false)
+        val cards = snapshot.optJSONArray("cards") ?: JSONArray()
+        val agents = snapshot.optJSONArray("agents") ?: JSONArray()
+        var blocked = 0
+        var working = 0
+        var done = 0
+        for (i in 0 until agents.length()) {
+            when (agents.optJSONObject(i)?.optString("status")) {
+                "blocked", "needs-you" -> blocked++
+                "working" -> working++
+                "done" -> done++
+            }
+        }
+        // Status/step strip: current phase explicit, counts
+        // from the same snapshot, stable order below.
+        brainStatus.text = "● brain connected · phase $phase · " +
+            "▶ working $working · ✗ blocked $blocked · ✓ done $done"
+        desktopStatus.text = "desktop on brain: " +
+            when (desktopOn) {
+                true -> "on"
+                false -> "off"
+                null -> "unknown"
+            } + " · phase $phase" +
+            desktop.optString("reason").takeIf { it.isNotEmpty() }
+                ?.let { " · $it" }.orEmpty()
+        cardsColumn.removeAllViews()
+        var shown = 0
+        for (i in 0 until cards.length()) {
+            val card = cards.optJSONObject(i) ?: continue
+            if (card.optString("status") != "needs-you") continue
+            shown++
+            cardsColumn.addView(renderCard(card))
+        }
+        if (shown == 0) {
+            cardsColumn.addView(faceText(
+                if (blocked > 0) {
+                    "$blocked blocked agent(s), no declared card — " +
+                        "open Pane or Detail; nothing to approve here."
+                } else {
+                    "Nothing needs you right now."
+                }, 14f, muted))
+        }
+        // Blocked agents, explicit status, stable order.
+        for (i in 0 until agents.length()) {
+            val agent = agents.optJSONObject(i) ?: continue
+            val status = agent.optString("status")
+            if (status != "blocked" && status != "needs-you") continue
+            cardsColumn.addView(faceText(
+                "✗ ${agent.optString("label", agent.optString("address"))} · " +
+                    "$status · ${agent.optString("space_label")} · " +
+                    agent.optString("blocked_reason"), 13f, fg))
+        }
+        renderSpaces(snapshot)
+        val spaces = snapshot.optJSONArray("spaces") ?: JSONArray()
+        for (i in 0 until spaces.length()) {
+            val slug = spaces.optJSONObject(i)?.optString("slug").orEmpty()
+            if (slug.isNotEmpty() && askSpaceInput.text.toString().isBlank()) {
+                askSpaceInput.setText(slug)
+                break
+            }
+        }
+    }
+
+    private fun renderCard(card: JSONObject): View {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(surface)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(0, dp(6), 0, dp(6)) }
+        }
+        box.addView(faceText(card.optString("title", "Needs you"), 17f, fg))
+        val body = card.optString("body")
+        if (body.isNotEmpty()) box.addView(faceText(body, 14f, muted))
+        val state = card.optString("action_state", "none")
+        box.addView(faceText(
+            "status needs-you · action $state · " +
+                card.optString("source"), 12f, muted))
+        if (state != "pending") {
+            if (state != "none") {
+                box.addView(faceText(
+                    "already $state — no second action sent.", 13f, muted))
+            }
+            return box
+        }
+        val actions = card.optJSONArray("actions") ?: JSONArray()
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+        for (i in 0 until actions.length()) {
+            val action = actions.optJSONObject(i) ?: continue
+            val kind = action.optString("kind")
+            val label = action.optString("label", kind)
+            if (kind == "choose") {
+                val options = action.optJSONArray("options") ?: JSONArray()
+                for (j in 0 until options.length()) {
+                    val option = options.optString(j)
+                    row.addView(bigButton(option, row = true) {
+                        cardAction(card.optString("id"), kind, option)
+                    })
+                }
+            } else if (kind in listOf("approve", "decline", "ack", "focus")) {
+                row.addView(bigButton(
+                    label.replaceFirstChar { it.uppercase() }, row = true) {
+                    cardAction(card.optString("id"), kind, null)
+                })
+            }
+        }
+        box.addView(row)
+        return box
+    }
+
+    private fun renderSpaces(snapshot: JSONObject) {
+        if (!::spacesColumn.isInitialized) return
+        spacesColumn.removeAllViews()
+        val spaces = snapshot.optJSONArray("spaces") ?: JSONArray()
+        if (spaces.length() == 0) {
+            spacesColumn.addView(faceText(
+                "Brain reports no spaces.", 14f, muted))
+            return
+        }
+        for (i in 0 until spaces.length()) {
+            val space = spaces.optJSONObject(i) ?: continue
+            spacesColumn.addView(faceText(
+                "${space.optString("label")} · " +
+                    "${space.optString("machine")} · " +
+                    "status ${space.optString("status", "unknown")} · " +
+                    "${space.optInt("panes")} pane(s)" +
+                    space.optString("slug").takeIf { it.isNotEmpty() }
+                        ?.let { " · /$it/" }.orEmpty(),
+                14f, fg))
+        }
+    }
+
+    private fun brainPost(path: String, body: JSONObject, what: String) {
+        if (!brainConnected) {
+            brainStatus.text = "○ brain offline — $what unavailable " +
+                "(named, not faked)"
+            return
+        }
+        Thread {
+            try {
+                val (status, response) = brainRequest("POST", path, body)
+                if (status != 200) {
+                    throw IllegalStateException(
+                        JSONObject(response).optString(
+                            "error", "HTTP $status"))
+                }
+                runOnUiThread { refreshBrain() }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    renderBrainOffline("$what failed: ${e.message}")
+                }
+            }
+        }.apply { isDaemon = true }.start()
+    }
+
+    private fun cardAction(cardId: String, kind: String, option: String?) {
+        val body = JSONObject()
+            .put("action", "card")
+            .put("card", cardId)
+            .put("kind", kind)
+        if (option != null) body.put("option", option)
+        brainPost("/api/action", body, kind)
+    }
+
+    private fun askBrain() {
+        val text = askInput.text.toString().trim()
+        val slug = askSpaceInput.text.toString().trim()
+        if (text.isEmpty()) {
+            brainStatus.text = "ask: type a question first"
+            return
+        }
+        if (slug.isEmpty()) {
+            brainStatus.text = "ask unavailable: no space slug known yet " +
+                "(connect first)"
+            return
+        }
+        askInput.text.clear()
+        brainPost(
+            "/api/space/${Uri.encode(slug)}/ask",
+            JSONObject().put("text", text), "ask")
+    }
+
+    private fun switchDesktop() {
+        if (!desktopSwitchable || desktopOn == null) {
+            desktopStatus.text = "desktop switch unavailable on brain " +
+                "(named): ${desktopStatus.text}"
+            return
+        }
+        brainPost(
+            "/api/action",
+            JSONObject().put(
+                "action",
+                if (desktopOn == true) "desktop-stop" else "desktop-start"),
+            "desktop switch")
+    }
+
+    private fun openBrainDetail() {
+        val endpoint = brainEndpoint()
+        if (endpoint == null) {
+            brainStatus.text = "detail unavailable: brain address must " +
+                "be a Tailscale 100.64.0.0/10 address"
+            return
+        }
+        val (host, port) = endpoint
+        val token = brainTokenInput.text.toString().trim()
+        // Same fragment-link shape as the desktop TUI menu:
+        // the token stays in the fragment, never sent as a
+        // query parameter.
+        val url = "http://$host:$port/" +
+            if (token.isNotEmpty()) "#t=$token" else ""
+        startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+    }
+
     // Desktop brain over Tailscale (refs #817 slice 2, Tailscale
     // first): local hc adds the desktop as a peer machine; WhoIs
     // allowlist on the peer, never plain TCP/Funnel. LAN token is a
     // later slice. Failure output is shown verbatim, never faked.
-    private fun buildBrainView(): View {
+    private fun buildSpacesView(): View {
         val column = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(18), dp(18), dp(18), dp(18))
         }
         column.addView(TextView(this).apply {
-            text = "Brain — desktop over Tailscale"
+            text = "Spaces — brain over Tailscale"
             setTextColor(fg); textSize = 17f; typeface = Typeface.MONOSPACE
         })
         column.addView(TextView(this).apply {
@@ -588,6 +1058,12 @@ class MainActivity : Activity(), TerminalSessionClient, TerminalViewClient {
             }.start()
         })
         column.addView(status)
+        spacesColumn = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, dp(12), 0, 0)
+        }
+        column.addView(spacesColumn)
+        column.addView(button("Refresh spaces") { refreshBrain() })
         column.addView(TextView(this).apply {
             text = "\n" + aboutText()
             setTextColor(muted); textSize = 12f; setPadding(0, dp(14), 0, 0)
@@ -754,19 +1230,24 @@ class MainActivity : Activity(), TerminalSessionClient, TerminalViewClient {
     }
 
     private fun selectTab(index: Int) {
-        // Inbox is a labelled placeholder; herdr-rtui and Shell share
-        // the one terminal surface (extra keys, Ctrl-B panel and
-        // composer work with both), attaching their own session.
-        inboxView.visibility = if (index == 0) View.VISIBLE else View.GONE
-        shellView.visibility = if (index == 0) View.GONE else View.VISIBLE
+        // Needs you / Spaces are native face views; Pane and
+        // Shell share the one terminal surface (extra keys,
+        // Ctrl-B panel and composer work with both),
+        // attaching their own session. Pane is the same
+        // herdr-rtui binary against local hc; Shell is
+        // BusyBox ash. No second hc client in Kotlin.
+        needsView.visibility = if (index == 0) View.VISIBLE else View.GONE
+        spacesView.visibility = if (index == 1) View.VISIBLE else View.GONE
+        shellView.visibility = if (index >= 2) View.VISIBLE else View.GONE
         tabButtons.forEachIndexed { i, tab ->
             tab.setTextColor(if (i == index) accent else muted)
         }
         when (index) {
-            1 -> if (rtuiSession >= 0) attachSession(rtuiSession)
-            2 -> if (shellSession >= 0) attachSession(shellSession)
+            2 -> if (rtuiSession >= 0) attachSession(rtuiSession)
+            3 -> if (shellSession >= 0) attachSession(shellSession)
         }
-        if (index != 0) terminalView.requestFocus()
+        if (index >= 2) terminalView.requestFocus()
+        if (index == 0 || index == 1) refreshBrain()
     }
 
     // ---- input ----------------------------------------------------------
