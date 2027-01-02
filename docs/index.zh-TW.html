@@ -131,6 +131,18 @@ footer{color:var(--muted);font-size:.88rem;margin-top:2rem}
     <div class="card"><h3>🧩 UniView</h3><p>mod view 定義一次；TUI、web、desktop HUD、Android、VS Code、roam 各自渲染 — face 顯示不了的 node 誠實 degrade（refs #840）。</p></div>
     <div class="card"><h3>✨ DeskDive — 還是夢</h3><p>Vendored 桌面 HUD 顯示 COMMAND/HANDOVER/BLOCKED，今天僅觀察/階段。夢想是：agent 看得到、指得到，而且只在你核准 exact plan 後才行動（refs #811、#820）。真實桌面/Wayland/IME UNVERIFIED。</p></div>
     </div>
+    <figure class="v03-video">
+      <img class="preview" src="assets/dashboard-agent-block.png" alt="真實 web dashboard 截圖：Needs you — agent blocked 附 approve/decline、desktop COMMAND、hc live">
+      <figcaption class="muted">真實截圖，不是 mock：dev daemon <code>0.3.1-pr871</code> + live hc — agent blocked 在 <strong>Needs you</strong> 下附 approve/decline、desktop 階段 COMMAND、space live、hc live。Demo agent/card，標示為 demo。</figcaption>
+    </figure>
+    <figure class="v03-video">
+      <img class="preview" src="assets/dashboard-markdown.png" alt="web dashboard 內真實 markdown report 渲染：faces 表格與 checklist">
+      <figcaption class="muted">同一個 daemon，markdown render：published report 附表格 + task list，在 dashboard 內 sandboxed 渲染。</figcaption>
+    </figure>
+    <figure class="v03-video">
+      <img class="preview" style="max-width:560px" src="assets/deskdive-hud.png" alt="真實 DeskDive HUD 渲染：Ready、鉛筆、Stop pill 與 rtui COMMAND chip">
+      <figcaption class="muted">DeskDive HUD，在 Xvfb 虛擬顯示下的真實渲染（Ready · 鉛筆 · Stop + <code>rtui · COMMAND</code>）— 真實桌面/Wayland/IME 仍 UNVERIFIED。還是夢，現在有臉了。</figcaption>
+    </figure>
     <p><strong>0.3.0 開發中。</strong>最新正式版仍是 v0.2.15 — 尚無 0.3.0 tag/npm。終端機仍是第一級 face；glibc desktop build 中 plain <code>--headless</code> 自動嘗試 HUD，<code>--no-desktop</code> 關閉（refs #839）。Roadmap，標示尚未出貨：QuickJS mods 移入 daemon core、thin TUI、Pi built-in。</p>
     <p>剛開始自己 dogfood — 真的很喜歡。Static musl binary、內建 hc、內建 JS mods（也能自己寫）、split panes、鍵盤優先 + 滑鼠友善。不用安裝，在瀏覽器裡試真的 hc + 真的 shell。</p>
     <div class="buttons">
@@ -240,6 +252,7 @@ mkdir -p herdr-rtui-dev &amp;&amp; tar xzf herdr-rtui-dev.tar.gz -C herdr-rtui-d
       <li>Dev 預設改為 x86_64 glibc desktop build（AlmaLinux 8 等級、GLIBC ≤2.28、內建 desktop feature），取代 x86_64 musl 成為滾動 dev 下載；daemon HUD 預設自動開啟：plain <code>--headless</code> 與 TUI 啟動的 daemon 會嘗試，<code>--desktop</code> 為明確開啟（無 feature 時具名 hard error），<code>--no-desktop</code> 關閉，無 display 時具名記錄且 daemon 繼續服務（refs #839）。aarch64 musl try-page 資產、Windows dev 與正式版矩陣不變；Android 維持 musl、desktop feature 關閉、無 dev APK。UNVERIFIED：真實桌面執行、Wayland/COSMIC、IME、Windows/macOS/Android 介面。</li>
       <li>UniView 是 universal view 的公開名稱（refs #840）：定義一次、每個 face 渲染、誠實 degrade；UiNode 保留 internal protocol type。</li>
       <li>主頁 v0.3 魔法 refactor（refs #847）：首頁改以四大支柱領軍 — QuickJS + 終端機、web dashboard（ours，refs #782）、UniView（refs #840）、DeskDive 桌面 HUD 標示還是夢（refs #811）— EN/zh-TW parity，功能 cards + 架構 UniView strip 同步更新，並還原被後續 stale-branch merge 弄掉的 layout-1 首頁 trial 影片 figure（assets/Pages copy 完好）。Upstream GUI 比較在 repo 內 UNVERIFIED。UNVERIFIED：live Pages 渲染/autoplay、真實桌面 HUD。</li>
+      <li>主頁真實截圖（refs #847）：web dashboard agent-block（Needs you approve/decline、desktop COMMAND、hc live、dev 0.3.1-pr871）、markdown report 渲染、DeskDive HUD 在 Xvfb 虛擬顯示下的渲染 — EN/zh-TW figures 放在 magic cards 下，Pages copy list 同步更新。Demo agent/card 標示為 demo。UNVERIFIED：真實桌面/Wayland/IME HUD、merge+deploy 前的 live Pages 渲染。</li>
     </ul>
     <h3>修正</h3>
     <ul>
