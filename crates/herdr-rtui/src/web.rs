@@ -6129,6 +6129,23 @@ input[type=color]{{padding:0;width:2.2rem;height:1.6rem}} label{{display:inline-
 <div class="dim" id="meta">connecting…</div><div id="stale"></div>
 <main id="app"></main><section id="config"></section>
 <script>
+// Bounded load watchdog (refs #884): a separate script,
+// so even if the main dashboard script fails to parse or
+// the snapshot never arrives, connecting… cannot hang
+// forever — name the failure and offer Retry.
+window.__rtuiDashWatchdog = setTimeout(function() {{
+  if (window.__rtuiDashLive) return;
+  var m = document.getElementById('meta');
+  if (!m) return;
+  m.textContent =
+    'dashboard did not load within 10s — live snapshot or page script failed. ';
+  var b = document.createElement('button');
+  b.textContent = 'Retry';
+  b.onclick = function() {{ location.reload(); }};
+  m.appendChild(b);
+}}, 10000);
+</script>
+<script>
 "use strict";
 const seenOrder = new Map(); let orderCounter = 0;
 function stableSort(rows, key) {{
@@ -6706,32 +6723,6 @@ function parseInlineInto(parent, s) {{
     buf += rest[0]; i += 1;
   }}
   flush();
-function planRow(c) {{
-  const r = row(c.column === 'needs-you' ? 'needs-you' : c.column === 'doing' ? 'working' : '');
-  if (c.url) {{ const a = el('a','grow', c.title); a.href = c.url;
-    a.target = '_blank'; a.rel = 'noopener noreferrer'; r.appendChild(a); }}
-  else r.appendChild(el('span','grow', c.title));
-  r.appendChild(el('span','dim',
-    [c.provider, c.space, (c.labels || []).join(' ')].filter(Boolean).join(' · ') +
-    ' · ' + c.source + ' · ' + age(c.updated_at) + (c.stale ? ' · stale — publisher not running?' : '')));
-  for (const a of c.actions || []) {{
-    if (a.kind === 'open') {{ const link = el('a', null, a.label || 'open');
-      link.href = a.url; link.target = '_blank'; link.rel = 'noopener noreferrer';
-      r.appendChild(link); }}
-    else if (a.kind === 'choose') {{
-      for (const opt of a.options || []) {{
-        const b = actionButton(opt, {{action:'card', card:c.id, kind:'choose', option:opt}});
-        b.disabled = c.stale || !!c.action; r.appendChild(b);
-      }}
-    }} else {{
-      const b = actionButton(a.label || a.kind, {{action:'card', card:c.id, kind:a.kind}});
-      b.disabled = c.stale || (!!c.action && ['approve','decline','refresh'].includes(a.kind));
-      r.appendChild(b);
-    }}
-  }}
-  if (c.action_state && c.action_state !== 'none')
-    r.appendChild(el('span','dim', c.action_state));
-  return r;
 }}
 function cardRow(c) {{
   const r = row(c.status);
@@ -6769,20 +6760,54 @@ function cardRow(c) {{
   if (c.acked_by) r.appendChild(el('span','dim','acked by ' + c.acked_by));
   return r;
 }}
-function applySnapshot(next) {{ snap = next; render(); }}
-fetch('/api/snapshot').then(r => r.json()).then(applySnapshot).catch(() => {{}});
+function showLoadError(msg) {{
+  const stale = document.getElementById('stale');
+  stale.textContent = msg + ' ';
+  const b = el('button', null, 'Retry');
+  b.onclick = () => location.reload();
+  stale.appendChild(b);
+}}
+function applySnapshot(next) {{
+  snap = next;
+  try {{ render(); }}
+  catch (e) {{ showLoadError('dashboard render failed: ' + e); return; }}
+  window.__rtuiDashLive = true;
+  if (window.__rtuiDashWatchdog)
+    clearTimeout(window.__rtuiDashWatchdog);
+}}
+async function loadSnapshot() {{
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), 8000);
+  try {{
+    const r = await fetch('/api/snapshot', {{signal: ctl.signal}});
+    if (!r.ok) throw new Error('snapshot HTTP ' + r.status);
+    applySnapshot(await r.json());
+  }} catch (e) {{
+    if (!window.__rtuiDashLive) showLoadError(
+      'snapshot failed (' +
+      (e && e.name === 'AbortError' ? 'timed out after 8s' : e) +
+      ') — waiting for live updates');
+  }} finally {{ clearTimeout(timer); }}
+}}
+loadSnapshot();
 let ws = null, retryMs = 500;
 function connect() {{
   ws = new WebSocket('ws://' + location.host + '/ws');
   ws.onmessage = (ev) => {{ try {{ applySnapshot(JSON.parse(ev.data));
-    document.getElementById('stale').textContent = ''; }} catch (e) {{}} }};
+    if (window.__rtuiDashLive)
+      document.getElementById('stale').textContent = '';
+    }} catch (e) {{ showLoadError('live update failed: ' + e); }} }};
   ws.onopen = () => {{ retryMs = 500; }};
+  ws.onerror = () => {{ try {{ ws.close(); }} catch (e) {{}} }};
   ws.onclose = () => {{ document.getElementById('stale').textContent =
       'live updates disconnected — retrying (data may be stale)';
+    if (!snap) document.getElementById('meta').textContent =
+      'live updates disconnected — retrying…';
     setTimeout(connect, retryMs); retryMs = Math.min(retryMs * 2, 10000); }};
 }}
 connect();
-setInterval(render, 30000);
+setInterval(() => {{ try {{ render(); }}
+  catch (e) {{ showLoadError('dashboard render failed: ' + e); }} }}, 30000);
 </script></body></html>"#,
         session = escape_html(session)
     )
@@ -9616,5 +9641,97 @@ mod tests {
         assert!(dashboard_html("test").contains("href=\"/plan\""));
         assert!(dashboard_html("test").contains("plan-block"));
         assert!(dashboard_html("test").contains("Open Plan"));
+    }
+
+    #[test]
+    fn dashboard_script_parses_and_load_failure_is_named() {
+        // Regression (refs #884): a missing closing brace
+        // in the dashboard script made the whole script
+        // unparseable, so the page sat on connecting…
+        // forever while /plan and agent pages worked.
+        // Brace-balance every inline script (strings and
+        // comments skipped; regex braces here balance).
+        fn assert_scripts_balanced(html: &str, page: &str) {
+            let mut rest = html;
+            let mut scripts = 0;
+            while let Some(start) = rest.find("<script>") {
+                let body = &rest[start + "<script>".len()..];
+                let end = body.find("</script>").expect("script closes");
+                let js = &body[..end];
+                scripts += 1;
+                let mut depth = 0i32;
+                let mut chars = js.chars().peekable();
+                let mut quote: Option<char> = None;
+                while let Some(c) = chars.next() {
+                    if let Some(q) = quote {
+                        if c == '\\' {
+                            chars.next();
+                        } else if c == q {
+                            quote = None;
+                        }
+                        continue;
+                    }
+                    match c {
+                        '\'' | '"' | '`' => quote = Some(c),
+                        '/' if chars.peek() == Some(&'/') => {
+                            for c in chars.by_ref() {
+                                if c == '\n' {
+                                    break;
+                                }
+                            }
+                        }
+                        '/' if chars.peek() == Some(&'*') => {
+                            chars.next();
+                            let mut prev = '\0';
+                            for c in chars.by_ref() {
+                                if prev == '*' && c == '/' {
+                                    break;
+                                }
+                                prev = c;
+                            }
+                        }
+                        '{' => depth += 1,
+                        '}' => {
+                            depth -= 1;
+                            assert!(depth >= 0, "{page}: extra closing brace");
+                        }
+                        _ => {}
+                    }
+                }
+                assert_eq!(depth, 0, "{page}: unbalanced script braces");
+                assert!(quote.is_none(), "{page}: unterminated string");
+                rest = &body[end + "</script>".len()..];
+            }
+            assert!(scripts > 0, "{page}: no inline script found");
+        }
+        let dash = dashboard_html("test");
+        assert_scripts_balanced(&dash, "dashboard");
+        assert_scripts_balanced(&plan_html("test"), "plan");
+        assert_scripts_balanced(&agent_detail_html("t", "a"), "agent");
+        // Dead duplicate planRow removed from dashboard;
+        // the /plan page keeps its own.
+        assert!(!dash.contains("function planRow"));
+        assert!(plan_html("test").contains("function planRow"));
+        // Bounded, named failure instead of endless
+        // connecting…: independent watchdog, snapshot
+        // timeout, render/live-update errors, Retry.
+        for needle in [
+            "__rtuiDashWatchdog",
+            "dashboard did not load within 10s",
+            "AbortController",
+            "timed out after 8s",
+            "snapshot failed",
+            "dashboard render failed",
+            "live updates disconnected — retrying…",
+            "'Retry'",
+        ] {
+            assert!(dash.contains(needle), "dashboard missing {needle}");
+        }
+        // Watchdog is its own script before the main one,
+        // so a main-script parse failure cannot silence it.
+        let watchdog = dash.find("__rtuiDashWatchdog").unwrap();
+        let main = dash.find("const seenOrder").unwrap();
+        assert!(watchdog < main);
+        assert!(dash[watchdog..main].contains("</script>"));
     }
 }
