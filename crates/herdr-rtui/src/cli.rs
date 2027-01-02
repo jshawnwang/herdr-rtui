@@ -138,6 +138,23 @@ USAGE:
                                     links/sessions die at once)
   herdr-rtui daemon-stop            stop the headless daemon
                                     brain (panes keep running)
+  herdr-rtui uniview [--json] [--live] [--ascii]
+                    [--width <cols>]
+                                    review the locked UniView v1
+                                    component support matrix
+                                    (components x TUI/Web/HUD/
+                                    Android/VS Code/Guest;
+                                    native/reduced/named-
+                                    unavailable + detail link;
+                                    Android target unverified,
+                                    refs #840/#853); --json for
+                                    agents/scripts (schema
+                                    herdr-rtui/uniview-matrix v1);
+                                    --live asks the daemon
+                                    (never spawns one; no daemon
+                                    or no face declarations yet
+                                    named, static table shown,
+                                    exit 0)
 
 RUN:
   --mod <path|name> mod.js to render, or a bundled/installed mod
@@ -539,6 +556,9 @@ EXAMPLES:
   herdr-rtui --mod mods/files-diff/mod.js       # files + git diff of workdir
   herdr-rtui --install-mod ./my-mod            # install, then --mod my-mod
   herdr-rtui --list-mods                       # what is installed
+  herdr-rtui uniview                           # UniView v1 matrix
+  herdr-rtui uniview --json                    # matrix for agents
+  herdr-rtui uniview --live                    # + daemon declarations
   herdr-rtui --run-mod ./cli.js -- doctor      # headless CLI mod
   herdr-rtui --theme ink --session work
   convert-mod herdr-app-mod.js -o converted.js  # audit + convert
@@ -991,6 +1011,15 @@ pub(crate) fn parse_args() -> Result<Option<Args>, String> {
         .is_some_and(|v| crate::web::CLI_VERBS.contains(&v.as_str()))
     {
         match crate::web::cli_command(&raw, VERSION) {
+            Ok(text) => {
+                print_text(&text);
+                return Ok(None);
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    if raw.first().map(String::as_str) == Some("uniview") {
+        match crate::uniview::cli_command(&raw) {
             Ok(text) => {
                 print_text(&text);
                 return Ok(None);
