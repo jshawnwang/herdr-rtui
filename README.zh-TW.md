@@ -304,7 +304,7 @@ not assessed（不是 none）。
 | pty pane (`pty-pane`) | ✓ | ~ | — | ~ | ~ | ~ |
 | panel.html (`panel-html`) | — | ✓ | — | ~ | ✓ | — |
 
-`✓` native · `~` reduced · `—` named unavailable + detail link. HUD ask/input is ✎ editor only. Android: v1 target, unverified — Android face UI not landed.
+`✓` native · `~` reduced · `—` named unavailable + detail link. HUD ask/input is ✎ editor only. Android: v1 target, unverified — Android face UI not landed. In `--json`, `verified: true` means a renderer/code path exists for that face in this build, not real-device verification (HUD/VS Code/guest rows still need real-device checks); `verified: false` means target only, no face UI yet.
 
 <!-- uniview-matrix:end -->
 
