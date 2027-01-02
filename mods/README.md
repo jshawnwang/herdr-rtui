@@ -2,7 +2,7 @@
 
 Small, runnable mods showing one idea each, plus six layout
 presets (`layout-*`, paired with `layouts/<name>.json`).
-41 mods in all (40 runnable + the `example-convert` fixture).
+42 mods in all (41 runnable + the `example-convert` fixture).
 
 The **herdr-app** column says whether the mod, as written,
 also installs in herdr-app (copy the directory to
@@ -67,6 +67,7 @@ Edit a mod file while herdr-rtui runs and it hot-reloads.
 | [example-badge](example-badge/mod.js) | Status-bar badge: `setBadge(text)` cycles ○ -> ● -> ! -> cleared via click or `prefix+.` hotkey; clicking the badge focuses the mod, hover names mod + badge + hotkey (refs #355) | no (rtui-only) | `--mod mods/example-badge/mod.js` |
 | [example-panel](example-panel/mod.js) | Declarative panel: one render tree as TUI cells + VS Code webview rows/buttons/inputs/images/groups via headless panel host; counter + name input + live badge (refs #673) | no (rtui-only) | `--mod mods/example-panel/mod.js` |
 | [example-plan](example-plan/mod.js) | Plan page publisher: `webPublish` fixture items to the web `/plan` columns (Needs you/Doing/Next), refresh declared action round-trips via `webWaitAction`/`webAckAction`, needs-you badge (refs #794) | no (rtui-only) | `--mod mods/example-plan/mod.js` |
+| [gitea](gitea/mod.js) | Gitea board: GitHub + self-hosted Gitea open issues/PRs read-only via `httpGet` GET-only (token by env-var name), label-mapped Plan columns, per-provider errors named, needs-you badge (refs #795) | no (rtui-only) | `--mod mods/gitea/mod.js` |
 | [example-progress](example-progress/mod.js) | Timer-driven progress bar: `setInterval` + `cx.notify()`, Pause/Reset buttons | yes\* | `--mod mods/example-progress/mod.js` |
 | [example-async](example-async/mod.js) | Async basics: clock + counter, timers survive refresh | no (rtui-only) | `--mod mods/example-async/mod.js` |
 | [example-child](example-child/mod.js) | Child session: `herdr.child()` long-lived argv-only child, LF-framed stdin/stdout (cat echo), Ping writes one JSON line (refs #812) | no (rtui-only) | `--mod mods/example-child/mod.js` |
