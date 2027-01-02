@@ -240,4 +240,37 @@ test('flowchart layered layout, caps, and text fallback', () => {
     edges: [{ from: 'a', to: 'b' }, { from: 'b', to: 'a' }],
   });
   assert.ok(cycle.includes('<svg'), 'cycle bounded, still paints');
+  // Loop/back edge (refs #848): start -> check ->
+  // decision -retry-> check + staggered rows below.
+  // Forward columns only (5), retry as labelled return
+  // lane under the boxes, height grows by the lane only.
+  const loop = R.panelFlowchartHtml({
+    text: 'loop',
+    nodes: [
+      { id: 'start', label: 'Collect inputs' },
+      { id: 'check', label: 'Preflight check' },
+      { id: 'decision', label: 'Fix or stop?' },
+      { id: 'left', label: 'Branch left' },
+      { id: 'right', label: 'Branch right' },
+      { id: 'leafL', label: 'Leaf left' },
+      { id: 'leafR', label: 'Leaf right' },
+    ],
+    edges: [
+      { from: 'start', to: 'check' },
+      { from: 'check', to: 'decision' },
+      { from: 'decision', to: 'check', label: 'retry' },
+      { from: 'decision', to: 'left', label: 'yes' },
+      { from: 'decision', to: 'right', label: 'no' },
+      { from: 'left', to: 'leafL' },
+      { from: 'right', to: 'leafR' },
+    ],
+  });
+  assert.ok(loop.includes('retry \u21a9'), 'return label');
+  assert.equal((loop.match(/<path/g) || []).length, 1,
+    'one side return path');
+  const vb = loop.match(/viewBox="0 0 (\d+) (\d+)"/);
+  assert.equal(Number(vb[1]), 10 * 2 + 5 * 150 + 4 * 56,
+    'width = 5 forward columns, no loop columns');
+  assert.equal(Number(vb[2]), 10 * 2 + 2 * 36 + 18 + 24,
+    'height = 2 rows + one return lane');
 });

@@ -136,7 +136,11 @@ Mouse + graphics (guide: Keyboard, mouse, and legacy hotkeys; Mods)
   on wheel over that area (step list scrolls itself).
   causal-graph graph panel is cells by default,
   `cells|pixels` toggle keeps the SVG path; node data
-  rides the panel wire (#686).
+  rides the panel wire (#686). Loop/back edges (#848)
+  never count for layer depth (no stranded first node)
+  and draw as a labelled side return (`retry ↩`) in
+  cells + SVG, return lane under boxes in VS Code;
+  forward layout unchanged.
 - Host button feedback: every mod button gets hover/pressed/active
   by default; disabled gets none (#571). Bracket-free clickable
   words: `button(label, fn, {plain: true})` / `.plain()` /
