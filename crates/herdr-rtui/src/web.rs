@@ -208,6 +208,12 @@ struct Inner {
     /// (TUI first, refs #782 slice 2): kind/name/focus/
     /// live mod badges. Removed on disconnect.
     frontends: HashMap<u64, Value>,
+    /// Terminal window identity per frontend connection
+    /// (refs #852, web Show rtui): daemon-internal only,
+    /// never in the web snapshot (the snapshot carries
+    /// only the identity kind). Removed on disconnect.
+    frontend_windows:
+        HashMap<u64, crate::desktop::TerminalWindowIdentity>,
     /// Brain-local ack for generic blocked panes (no
     /// card): pane address -> {by, at}. Cleared when the
     /// pane stops being blocked; never types keys.
@@ -490,14 +496,16 @@ fn validate_actions(raw: Option<&Value>) -> Result<Vec<Value>, String> {
         };
         if !matches!(
             kind.as_str(),
-            "focus" | "ack" | "approve" | "decline" | "choose"
+            "focus" | "show-rtui" | "ack" | "approve" | "decline" | "choose"
         ) {
             return Err(format!(
-                "card: action {kind} invalid (focus|ack|approve|decline|choose)"
+                "card: action {kind} invalid (focus|show-rtui|ack|approve|decline|choose)"
             ));
         }
-        if kind == "focus" && pane.as_deref().unwrap_or("").is_empty() {
-            return Err("card: focus action needs a pane".into());
+        if matches!(kind.as_str(), "focus" | "show-rtui")
+            && pane.as_deref().unwrap_or("").is_empty()
+        {
+            return Err(format!("card: {kind} action needs a pane"));
         }
         let options = if kind == "choose" {
             let opts = options
@@ -523,7 +531,13 @@ fn validate_actions(raw: Option<&Value>) -> Result<Vec<Value>, String> {
             "kind": kind,
             "label": label
                 .filter(|l| l.chars().count() <= 40)
-                .unwrap_or_else(|| kind.clone()),
+                .unwrap_or_else(|| {
+                    if kind == "show-rtui" {
+                        "Show rtui".into()
+                    } else {
+                        kind.clone()
+                    }
+                }),
             "pane": pane,
             "options": options,
         }));
@@ -751,6 +765,7 @@ impl Brain {
                 serial: 0,
                 sink: None,
                 frontends: HashMap::new(),
+                frontend_windows: HashMap::new(),
                 core_acks: HashMap::new(),
                 static_pages_cache: None,
                 pane_status_since: HashMap::new(),
@@ -1531,6 +1546,57 @@ impl Brain {
         Ok(link)
     }
 
+    /// Parse a frontend's reported terminal window
+    /// identity (refs #852). Strictly validated: pid a
+    /// positive integer, x11 id decimal/hex > 1, display
+    /// a short control-free string. Anything else is
+    /// dropped to missing, never guessed.
+    fn parse_window_identity(
+        value: &Value,
+    ) -> crate::desktop::TerminalWindowIdentity {
+        let window = value.get("window");
+        let pid = window
+            .and_then(|w| w.get("pid"))
+            .and_then(Value::as_u64)
+            .and_then(|pid| u32::try_from(pid).ok())
+            .filter(|pid| *pid > 1);
+        let x11_id = window
+            .and_then(|w| w.get("x11_id"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|id| {
+                let parsed = match id
+                    .strip_prefix("0x")
+                    .or_else(|| id.strip_prefix("0X"))
+                {
+                    Some(hex) => u32::from_str_radix(hex, 16).ok(),
+                    None => id.parse::<u32>().ok(),
+                };
+                parsed.is_some_and(|value| value > 1)
+            })
+            .map(str::to_string);
+        let display = window
+            .and_then(|w| w.get("display"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|d| {
+                !d.is_empty()
+                    && d.chars().count() <= 64
+                    && !d.chars().any(char::is_control)
+            })
+            .map(str::to_string);
+        let wayland = window
+            .and_then(|w| w.get("wayland"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        crate::desktop::TerminalWindowIdentity {
+            pid,
+            x11_id,
+            display,
+            wayland,
+        }
+    }
+
     /// Register/update a frontend (TUI) on its headless
     /// connection: focus + live badges flow to the web.
     pub fn register_frontend(&self, conn_id: u64, value: &Value) {
@@ -1565,6 +1631,7 @@ impl Brain {
                     .collect()
             })
             .unwrap_or_default();
+        let window = Self::parse_window_identity(value);
         {
             let mut inner = self.inner.lock().unwrap();
             let since = inner
@@ -1572,6 +1639,20 @@ impl Brain {
                 .get(&conn_id)
                 .and_then(|f| f.get("since").cloned())
                 .unwrap_or_else(|| json!(now_unix_secs()));
+            // An update without a window object (older
+            // TUI, badge-only refresh) keeps the identity
+            // already registered on this connection.
+            let window = if window.is_empty() && !window.wayland {
+                inner
+                    .frontend_windows
+                    .get(&conn_id)
+                    .cloned()
+                    .unwrap_or(window)
+            } else {
+                window
+            };
+            let window_kind = window.kind();
+            inner.frontend_windows.insert(conn_id, window);
             inner.frontends.insert(
                 conn_id,
                 json!({
@@ -1579,6 +1660,7 @@ impl Brain {
                     "name": if name.is_empty() { "frontend".into() } else { name },
                     "focus": value.get("focus").cloned().unwrap_or(Value::Null),
                     "badges": badges,
+                    "window": window_kind,
                     "since": since,
                 }),
             );
@@ -1593,6 +1675,7 @@ impl Brain {
     pub fn unregister_frontend(&self, conn_id: u64) {
         let removed = {
             let mut inner = self.inner.lock().unwrap();
+            inner.frontend_windows.remove(&conn_id);
             let removed = inner.frontends.remove(&conn_id).is_some();
             if removed {
                 inner.serial += 1;
@@ -1646,6 +1729,110 @@ impl Brain {
                 "focus sent to registered TUI"
             },
         }))
+    }
+
+    /// Web **Show rtui** (refs #852): first the existing
+    /// `focus.request`, so the TUI moves to the pane in
+    /// COMMAND, then raise that TUI's exact terminal
+    /// window (workspace switch included) through the
+    /// daemon desktop runtime. Launching a terminal
+    /// when no TUI runs is out of scope. The raise
+    /// outcome is always named in `show` + `note`; a
+    /// refused raise never undoes or fakes the focus.
+    pub fn show_rtui(&self, pane: &str, actor: &str) -> Result<Value, String> {
+        let mut result = self.request_focus(pane, actor)?;
+        // Pick the TUI that owns this pane: the only
+        // registered TUI, or the only one already
+        // focused on the pane. Anything else is
+        // ambiguous and raises nothing.
+        let target = {
+            let inner = self.inner.lock().unwrap();
+            let mut tuis: Vec<(u64, Option<String>)> = inner
+                .frontends
+                .iter()
+                .filter(|(_, f)| {
+                    f.get("kind").and_then(Value::as_str) == Some("tui")
+                })
+                .map(|(id, f)| {
+                    (
+                        *id,
+                        f.get("focus")
+                            .and_then(Value::as_str)
+                            .map(str::to_string),
+                    )
+                })
+                .collect();
+            tuis.sort_by_key(|(id, _)| *id);
+            let owners: Vec<u64> = tuis
+                .iter()
+                .filter(|(_, focus)| focus.as_deref() == Some(pane))
+                .map(|(id, _)| *id)
+                .collect();
+            let chosen = match (tuis.len(), owners.as_slice()) {
+                (0, _) => Err(
+                    "show rtui unavailable: no TUI registered (launching \
+                     a terminal is a later slice; focus is recorded for \
+                     the next TUI)"
+                        .to_string(),
+                ),
+                (1, _) => Ok(tuis[0].0),
+                (_, [only]) => Ok(*only),
+                (many, _) => Err(format!(
+                    "show rtui ambiguous: {many} TUIs registered and none \
+                     uniquely owns pane {pane}; not raising a guessed window"
+                )),
+            };
+            chosen.and_then(|conn_id| {
+                inner
+                    .frontend_windows
+                    .get(&conn_id)
+                    .cloned()
+                    .filter(|identity| !identity.is_empty() || identity.wayland)
+                    .ok_or_else(|| {
+                        "show rtui unavailable: TUI registered no window \
+                         identity (older TUI? restart it); focus inside \
+                         the TUI still moved"
+                            .to_string()
+                    })
+            })
+        };
+        let show = match target {
+            Err(reason) => json!({"raised": false, "reason": reason}),
+            Ok(identity) => {
+                let runtime = self
+                    .inner
+                    .lock()
+                    .unwrap()
+                    .desktop_runtime
+                    .upgrade();
+                match runtime {
+                    None => json!({
+                        "raised": false,
+                        "reason": "show rtui unavailable: daemon desktop \
+                                   runtime not wired",
+                    }),
+                    Some(runtime) => match runtime.show_terminal_window(&identity) {
+                        Ok(note) => json!({"raised": true, "reason": note}),
+                        Err(reason) => {
+                            json!({"raised": false, "reason": reason})
+                        }
+                    },
+                }
+            }
+        };
+        let focus_note = result
+            .get("note")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let reason = show
+            .get("reason")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        result["note"] = json!(format!("{focus_note}; {reason}"));
+        result["show"] = show;
+        Ok(result)
     }
 
     /// Brain-local ack for a generic blocked pane.
@@ -2153,15 +2340,20 @@ impl Brain {
                     format!("card {card_id}: action {kind} not declared")
                 })?;
             match kind {
-                "focus" => {
+                "focus" | "show-rtui" => {
                     let pane = declared
                         .get("pane")
                         .and_then(Value::as_str)
                         .ok_or("card focus action has no pane")?
                         .to_string();
-                    // Released below via request_focus path:
-                    // encode as a marker the caller resolves.
-                    json!({"ok": true, "focus_pane": pane})
+                    // Released below via the focus/show
+                    // path: encode as a marker the caller
+                    // resolves.
+                    if kind == "show-rtui" {
+                        json!({"ok": true, "show_pane": pane})
+                    } else {
+                        json!({"ok": true, "focus_pane": pane})
+                    }
                 }
                 "ack" => {
                     card.acked_by = Some(actor.to_string());
@@ -2214,6 +2406,10 @@ impl Brain {
         if let Some(pane) = result.get("focus_pane").and_then(Value::as_str) {
             let pane = pane.to_string();
             return self.request_focus(&pane, actor);
+        }
+        if let Some(pane) = result.get("show_pane").and_then(Value::as_str) {
+            let pane = pane.to_string();
+            return self.show_rtui(&pane, actor);
         }
         self.changed.notify_all();
         self.bump();
@@ -3755,6 +3951,12 @@ fn handle_connection(brain: &Brain, mut stream: TcpStream, port: u16) {
                     Some(pane) => brain.request_focus(pane, &actor),
                     None => Err("focus: pane required".into()),
                 },
+                Some("show-rtui") => {
+                    match body.get("pane").and_then(Value::as_str) {
+                        Some(pane) => brain.show_rtui(pane, &actor),
+                        None => Err("show-rtui: pane required".into()),
+                    }
+                }
                 Some("desktop-stop") => {
                     brain.desktop_switch(false, "web")
                 }
@@ -3780,7 +3982,7 @@ fn handle_connection(brain: &Brain, mut stream: TcpStream, port: u16) {
                     }
                 }
                 Some(other) => Err(format!(
-                    "web: action {other} not declared here (focus/ack or a card action)"
+                    "web: action {other} not declared here (focus/show-rtui/ack or a card action)"
                 )),
                 None => Err("web: action required".into()),
             };
@@ -5119,6 +5321,7 @@ function render() {{
       ' for ' + ageSecs(a.age_secs) +
       (a.reach ? ' · ' + a.reach : '')));
     r.appendChild(actionButton('focus', {{action:'focus', pane:a.address}}));
+    r.appendChild(actionButton('Show rtui', {{action:'show-rtui', pane:a.address}}));
   }}
   if (!registered && a.status === 'blocked') {{
     const acked = snap.core_acks && snap.core_acks[a.address];
@@ -5430,6 +5633,7 @@ function render() {{
     r.appendChild(agentLink(p));
     r.appendChild(el('span','dim', (p.agent && p.agent.kind) || 'blocked'));
     r.appendChild(actionButton('focus', {{action:'focus', pane:p.address}}));
+    r.appendChild(actionButton('Show rtui', {{action:'show-rtui', pane:p.address}}));
     const acked = snap.core_acks && snap.core_acks[p.address];
     if (acked) r.appendChild(el('span','dim','acked by ' + acked.by));
     else r.appendChild(actionButton('ack', {{action:'ack', pane:p.address}}));
@@ -5451,6 +5655,7 @@ function render() {{
     r.appendChild(el('span','dim', ((p.agent && p.agent.kind) || 'working') +
       (p.agent && p.agent.reach ? ' · ' + p.agent.reach : '')));
     r.appendChild(actionButton('focus', {{action:'focus', pane:p.address}}));
+    r.appendChild(actionButton('Show rtui', {{action:'show-rtui', pane:p.address}}));
     box.appendChild(r);
   }}
   if (snap.handover) {{ any = true; const r = row('working');
@@ -6318,6 +6523,36 @@ pub fn ensure_daemon(
     }
 }
 
+/// This TUI process's terminal window identity for
+/// web **Show rtui** (refs #852), from the environment
+/// the terminal gave us: pid always, `WINDOWID` when
+/// the terminal set one (many do not — the daemon then
+/// finds the window by ancestor-process ownership),
+/// `DISPLAY`, and Wayland-session presence. Reported
+/// as-is, never guessed.
+pub fn terminal_window_value() -> Value {
+    terminal_window_value_from(
+        std::process::id(),
+        std::env::var("WINDOWID").ok().as_deref(),
+        std::env::var("DISPLAY").ok().as_deref(),
+        std::env::var_os("WAYLAND_DISPLAY").is_some(),
+    )
+}
+
+fn terminal_window_value_from(
+    pid: u32,
+    windowid: Option<&str>,
+    display: Option<&str>,
+    wayland: bool,
+) -> Value {
+    json!({
+        "pid": pid,
+        "x11_id": windowid.map(str::trim).filter(|id| !id.is_empty()),
+        "display": display.map(str::trim).filter(|d| !d.is_empty()),
+        "wayland": wayland,
+    })
+}
+
 /// Events from the daemon to a registered TUI.
 pub enum TuiEvent {
     Focus { pane: String },
@@ -6463,6 +6698,7 @@ pub fn spawn_tui_link(
                             "id": 1, "type": "register-frontend",
                             "kind": "tui", "name": name,
                             "focus": null, "badges": [],
+                            "window": terminal_window_value(),
                         })
                     )
                     .as_bytes(),
@@ -7325,6 +7561,143 @@ mod tests {
             .as_array()
             .unwrap()
             .is_empty());
+    }
+
+    #[test]
+    fn show_rtui_named_outcomes_852() {
+        let brain = test_brain("show-rtui");
+        brain.set_snapshot(json!({
+            "type": "snapshot", "live": true, "source": "hc",
+            "machines": [], "spaces": [],
+            "panes": [{"address": "t1", "label": "agent",
+                "status": "working", "space": "s1",
+                "machine": "local", "agent": null}],
+            "mods": [], "handover": null,
+        }));
+        // No TUI: focus recorded, raise named unavailable,
+        // launch-if-closed explicitly not faked.
+        let show = brain.show_rtui("t1", "web:test").unwrap();
+        assert_eq!(show["show"]["raised"], false);
+        assert!(
+            show["note"].as_str().unwrap().contains("no TUI registered"),
+            "{show}"
+        );
+        assert!(
+            show["show"]["reason"]
+                .as_str()
+                .unwrap()
+                .contains("later slice"),
+            "{show}"
+        );
+        // Unknown pane still errors like focus.
+        assert!(brain.show_rtui("nope", "web:test").is_err());
+
+        // TUI without window identity (older TUI): named.
+        brain.register_frontend(
+            7,
+            &json!({"kind": "tui", "name": "tui:1", "focus": "t1",
+                "badges": []}),
+        );
+        let show = brain.show_rtui("t1", "web:test").unwrap();
+        assert_eq!(show["show"]["raised"], false);
+        assert!(
+            show["show"]["reason"]
+                .as_str()
+                .unwrap()
+                .contains("no window identity"),
+            "{show}"
+        );
+
+        // Identity registered: snapshot shows only the
+        // kind, never the id/pid; desktop runtime unwired
+        // here, so the raise names that instead.
+        brain.register_frontend(
+            7,
+            &json!({"kind": "tui", "name": "tui:1", "focus": "t1",
+                "badges": [],
+                "window": {"pid": 4242, "x11_id": "0x2a",
+                    "display": ":0", "wayland": false}}),
+        );
+        let snap = brain.snapshot_value();
+        assert_eq!(snap["frontends"][0]["window"], "x11");
+        assert!(
+            !snap["frontends"].to_string().contains("4242"),
+            "window identity stays daemon-internal: {snap}"
+        );
+        let show = brain.show_rtui("t1", "web:test").unwrap();
+        assert_eq!(show["show"]["raised"], false);
+        assert!(
+            show["show"]["reason"]
+                .as_str()
+                .unwrap()
+                .contains("desktop runtime not wired"),
+            "{show}"
+        );
+        // Badge-only refresh keeps the identity.
+        brain.register_frontend(
+            7,
+            &json!({"kind": "tui", "name": "tui:1", "focus": "t1",
+                "badges": [{"mod": "clock", "text": "3"}]}),
+        );
+        assert_eq!(
+            brain.snapshot_value()["frontends"][0]["window"],
+            "x11"
+        );
+
+        // Second TUI, neither uniquely owning t1 after
+        // the first moves focus away: ambiguous, no raise.
+        brain.register_frontend(
+            7,
+            &json!({"kind": "tui", "name": "tui:1", "focus": "t9",
+                "badges": []}),
+        );
+        brain.register_frontend(
+            8,
+            &json!({"kind": "tui", "name": "tui:2", "focus": "t8",
+                "badges": [],
+                "window": {"pid": 4343, "x11_id": "43",
+                    "display": ":0", "wayland": false}}),
+        );
+        let show = brain.show_rtui("t1", "web:test").unwrap();
+        assert_eq!(show["show"]["raised"], false);
+        assert!(
+            show["show"]["reason"]
+                .as_str()
+                .unwrap()
+                .contains("ambiguous"),
+            "{show}"
+        );
+
+        // Declared card action: show-rtui needs a pane,
+        // defaults to the Show rtui label, click routes
+        // through show_rtui (named outcome here).
+        assert!(validate_actions(Some(&json!([{"kind": "show-rtui"}])))
+            .unwrap_err()
+            .contains("needs a pane"));
+        let actions = validate_actions(Some(&json!([
+            {"kind": "show-rtui", "pane": "t1"}
+        ])))
+        .unwrap();
+        assert_eq!(actions[0]["label"], "Show rtui");
+        brain
+            .publish_card(
+                &json!({"card": {"id": "show-card", "title": "Show",
+                    "status": "info", "body": "x",
+                    "actions": [{"kind": "show-rtui", "pane": "t1"}]}}),
+                "agent:test",
+            )
+            .unwrap();
+        let clicked = brain
+            .click_card_action("show-card", "show-rtui", None, "web:test")
+            .unwrap();
+        assert_eq!(clicked["show"]["raised"], false);
+        assert!(clicked["note"].as_str().unwrap().contains("ambiguous"));
+
+        // Dashboard + agent page carry the button beside
+        // focus (declared action, same endpoint).
+        assert!(dashboard_html("test").contains("Show rtui"));
+        assert!(dashboard_html("test").contains("show-rtui"));
+        assert!(agent_detail_html("test", "a-t1").contains("Show rtui"));
     }
 
     #[test]
