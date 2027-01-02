@@ -198,6 +198,14 @@ Headless protocol (guide: Headless protocol)
   UniView = public universal view name (define once,
   every face TUI/web/HUD/Android/VSCode/roam, honest
   degrade; UiNode internal protocol type stays, ours).
+  Android needs-you face (#854): Needs you/Spaces/Pane/Shell
+  nav, declared approve/decline/choose + IME ask + phase
+  strip + brain desktop switch + web detail; opt-in
+  `web.tailnet {bind: 100.64/10, allow: [WhoIs login/node]}`
+  face endpoint (token + WhoIs, face routes only, never
+  LAN/public/Funnel), offline approve named unavailable,
+  phone `desktop.*` named unavailable, real phone/tailnet
+  UNVERIFIED.
   universal mods: snapshot `mods[]` badge/state/commands
   (badge `"!"` broken/missing, live `setBadge` once a
   backend panel instance runs) + `mod` open (new hc pane,
