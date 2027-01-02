@@ -600,11 +600,11 @@ fn annotate_panel(
                         let authored = map.get("action").and_then(|v| v.as_object()).cloned();
                         let descriptor = match authored {
                             Some(a) => ActionDescriptor {
-                                id: a
-                                    .get("id")
-                                    .and_then(|v| v.as_str())
-                                    .unwrap_or(&dispatch)
-                                    .to_string(),
+                                // Descriptor id is the dispatch
+                                // id (host handler lookup);
+                                // authored role/effect/confirm/
+                                // label are kept as restricted.
+                                id: dispatch.clone(),
                                 label: a
                                     .get("label")
                                     .and_then(|v| v.as_str())
@@ -1186,6 +1186,23 @@ impl ShareStore {
         out
     }
 
+    pub fn share_ids(&self) -> Vec<String> {
+        self.shares.keys().cloned().collect()
+    }
+
+    pub fn included_mod_names(&self, share_id: &str) -> Vec<String> {
+        self.shares
+            .get(share_id)
+            .map(|s| {
+                s.descriptor
+                    .included_mods
+                    .iter()
+                    .map(|m| m.name.clone())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     pub fn descriptor(&self, share_id: &str) -> Result<&TabDescriptor, ShareError> {
         self.shares
             .get(share_id)
@@ -1487,6 +1504,28 @@ impl ShareStore {
             .get_mut(share_id)
             .map(|s| std::mem::take(&mut s.mod_clicks))
             .unwrap_or_default()
+    }
+
+    /// Drain only one mod's queued clicks (dispatch loop
+    /// must never drop another mod's clicks).
+    pub fn drain_mod_clicks_for(
+        &mut self,
+        share_id: &str,
+        mod_name: &str,
+    ) -> Vec<ModClick> {
+        let Some(share) = self.shares.get_mut(share_id) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        share.mod_clicks.retain(|click| {
+            if click.mod_name == mod_name {
+                out.push(click.clone());
+                false
+            } else {
+                true
+            }
+        });
+        out
     }
 
     /// Guest hello version gate, kept beside authorize so
@@ -3397,6 +3436,139 @@ impl PaneSource for HcPaneSource {
     }
 }
 
+/// Convert headless panel rows (PanelHost wire shape)
+/// into a declarative UiNode tree for guest relay
+/// (refs #832 1d). Buttons keep dispatch id + label;
+/// authored descriptor role/effect/confirm is not
+/// carried through panel rows yet, so synthesized
+/// descriptors stay participant/mod (named remainder).
+pub fn panel_rows_to_tree(rows: &serde_json::Value) -> serde_json::Value {
+    fn convert(row: &serde_json::Value) -> Option<serde_json::Value> {
+        match row["kind"].as_str() {
+            Some("button") => Some(serde_json::json!({
+                "type": "button",
+                "text": row["label"].as_str().unwrap_or("button"),
+                "on_click": row["id"].as_str().unwrap_or(""),
+                "id": row["node_id"],
+                "tone": row["tone"],
+                // Authored descriptor carried through
+                // PanelHost rows (refs #832): an editor/
+                // desktop action stays restricted, never
+                // synthesized down to participant/mod.
+                "action": row["action"],
+            })),
+            Some("text") => Some(serde_json::json!({
+                "type": "text",
+                "text": row["text"].as_str().unwrap_or(""),
+            })),
+            Some("group") => {
+                let children: Vec<serde_json::Value> = row["rows"]
+                    .as_array()
+                    .map(|rows| rows.iter().filter_map(convert).collect())
+                    .unwrap_or_default();
+                Some(serde_json::json!({
+                    "type": "div",
+                    "title": row["label"],
+                    "children": children,
+                }))
+            }
+            Some(kind) => Some(serde_json::json!({
+                "type": "text",
+                "text": format!("({kind}: guest text fallback)"),
+            })),
+            None => None,
+        }
+    }
+    let children: Vec<serde_json::Value> = rows
+        .as_array()
+        .map(|rows| rows.iter().filter_map(convert).collect())
+        .unwrap_or_default();
+    serde_json::json!({"type": "v_flex", "children": children})
+}
+
+/// Host dispatch loop (refs #832 1d): the tab-share
+/// daemon hosts included mods once via PanelHost
+/// (QuickJS host-side, never guest-side), relays their
+/// panels, and dispatches queued participant clicks to
+/// the mod handler after the daemon descriptor check
+/// already ran at queue time. Mods not in the catalog
+/// are named in the daemon log, never silently skipped.
+#[cfg(unix)]
+fn spawn_mod_dispatch(
+    store: std::sync::Arc<std::sync::Mutex<ShareStore>>,
+    session: Option<String>,
+) {
+    std::thread::spawn(move || {
+        let cfg = crate::config::Config::load(&crate::config::Overrides {
+            session,
+            ..Default::default()
+        });
+        let catalog = crate::headless::mod_catalog(&cfg);
+        let host = crate::headless::PanelHost::new();
+        let mut announced: std::collections::HashSet<String> =
+            std::collections::HashSet::new();
+        loop {
+            std::thread::sleep(std::time::Duration::from_millis(250));
+            let shares = store.lock().unwrap().share_ids();
+            for share in shares {
+                let mods = store.lock().unwrap().included_mod_names(&share);
+                for mod_name in mods {
+                    let Some(entry) =
+                        catalog.iter().find(|e| e.name == mod_name)
+                    else {
+                        if announced.insert(format!("{share}/{mod_name}")) {
+                            eprintln!(
+                                "tab-share: mod {mod_name} not in catalog; panel/dispatch unavailable for share {share}"
+                            );
+                        }
+                        continue;
+                    };
+                    // Drain queued clicks for this mod.
+                    let clicks: Vec<ModClick> = store
+                        .lock()
+                        .unwrap()
+                        .drain_mod_clicks_for(&share, &mod_name);
+                    let mut outcome = None;
+                    for click in &clicks {
+                        match host.action(entry, &click.action) {
+                            Ok(o) => outcome = Some(o),
+                            Err(e) => eprintln!(
+                                "tab-share: dispatch {mod_name}:{} failed: {e}",
+                                click.action
+                            ),
+                        }
+                    }
+                    if outcome.is_none() {
+                        match host.panel(entry) {
+                            Ok(o) => outcome = Some(o),
+                            Err(e) => {
+                                if announced
+                                    .insert(format!("panel/{share}/{mod_name}"))
+                                {
+                                    eprintln!(
+                                        "tab-share: panel {mod_name} unavailable: {e}"
+                                    );
+                                }
+                                continue;
+                            }
+                        }
+                    }
+                    if let Some(outcome) = outcome {
+                        if outcome.changed || !clicks.is_empty() {
+                            let tree =
+                                panel_rows_to_tree(&outcome.tree["rows"]);
+                            let _ = store
+                                .lock()
+                                .unwrap()
+                                .set_mod_panel(&share, &mod_name, tree);
+                        }
+                    }
+                }
+            }
+        }
+    });
+}
+
 #[cfg(unix)]
 pub fn run_daemon(
     session: &Option<String>,
@@ -3431,6 +3603,7 @@ pub fn run_daemon(
             let _ = serve_guest_tls(listener, endpoint, lan_store, lan_source);
         });
     }
+    spawn_mod_dispatch(Arc::clone(&store), session.clone());
     let guest_store = Arc::clone(&store);
     std::thread::spawn(move || {
         let _ = guest_socket::serve_guest(guest_listener, guest_store, source);
@@ -3749,15 +3922,147 @@ fn put_text(frame: &mut [Vec<char>], x: u16, y: u16, text: &str, max_w: u16) {
 
 /// Exact guest frame: header row + pane areas. Pure, so
 /// tests pin the whole frame, not substrings.
+/// Guest Participant UI state (refs #832 sub-slice 1c).
+/// The `?ask` draft is private to this guest until Enter
+/// submits it — it is never sent, synced, or rendered
+/// for anyone else. Confirm holds one pending declared
+/// action. Revoked clears snapshot cache + draft.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct GuestUi {
+    pub draft: Option<String>,
+    pub notice: Option<String>,
+    pub confirm: Option<(String, String, String)>,
+    pub revoked: bool,
+    pub last_pointer: Option<(String, u16, u16)>,
+}
+
+/// Declared actions a participant may invoke from this
+/// snapshot: (mod, descriptor) in stable order, only
+/// role participant/viewer + effect mod (daemon checks
+/// again before queueing; this is render honesty).
+fn guest_actions(snapshot: &serde_json::Value) -> Vec<(String, serde_json::Value)> {
+    let mut out = Vec::new();
+    if let Some(mods) = snapshot["mods"].as_object() {
+        let mut names: Vec<&String> = mods.keys().collect();
+        names.sort();
+        for name in names {
+            if let Some(actions) = mods[name]["actions"].as_array() {
+                for action in actions {
+                    let role = action["role"].as_str().unwrap_or("participant");
+                    let effect = action["effect"].as_str().unwrap_or("mod");
+                    if matches!(role, "viewer" | "participant") && effect == "mod" {
+                        out.push((name.clone(), action.clone()));
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+fn collect_pane_leaves(tree: &serde_json::Value, out: &mut Vec<String>) {
+    if let Some(leaf) = tree["leaf"].as_str() {
+        out.push(leaf.to_string());
+    }
+    for key in ["row", "column"] {
+        if let Some(items) = tree[key].as_array() {
+            for item in items {
+                if let Some(child) = item.get(1) {
+                    collect_pane_leaves(child, out);
+                }
+            }
+        }
+    }
+    if let Some(child) = tree.get("child") {
+        collect_pane_leaves(child, out);
+    }
+}
+
+/// Participant footer lines (refs #832 1c): actions,
+/// own ?ask thread, private draft / confirm / notice,
+/// help. Viewer sees no action keys (daemon refuses
+/// anyway). Mod panel rows stack above these.
+fn guest_footer_lines(
+    snapshot: &serde_json::Value,
+    role: &str,
+    ui: &GuestUi,
+) -> Vec<String> {
+    let participant = role == "participant";
+    let mut foot: Vec<String> = Vec::new();
+    if participant {
+        let actions = guest_actions(snapshot);
+        if !actions.is_empty() {
+            foot.push(
+                actions
+                    .iter()
+                    .take(9)
+                    .enumerate()
+                    .map(|(i, (mod_name, action))| {
+                        format!(
+                            "[{} {}:{}]",
+                            i + 1,
+                            mod_name,
+                            action["label"].as_str().unwrap_or("action")
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            );
+        }
+        if let Some(asks) = snapshot["asks"].as_array() {
+            if let Some(last) = asks.last() {
+                let answer = last["answer"].as_str().unwrap_or("…waiting for your agent");
+                foot.push(format!(
+                    "? {} → {}",
+                    last["text"].as_str().unwrap_or(""),
+                    answer
+                ));
+            }
+        }
+    }
+    if let Some((mod_name, _action, label)) = &ui.confirm {
+        foot.push(format!("confirm {mod_name}:{label}? y/n"));
+    } else if let Some(draft) = &ui.draft {
+        foot.push(format!("?ask (private draft) {draft}▌ Enter send · Esc cancel"));
+    } else if let Some(notice) = &ui.notice {
+        foot.push(notice.clone());
+    }
+    foot.push(if participant {
+        "? ask own agent · m mark · M clear marks · 1-9 action · q leave".to_string()
+    } else {
+        "viewer: point only · q leave".to_string()
+    });
+    foot
+}
+
 pub fn render_guest_frame(
+    snapshot: &serde_json::Value,
+    role: &str,
+    ui: &GuestUi,
+) -> Vec<String> {
+    render_guest_frame_ui(snapshot, width, height, stale, &GuestUi::default())
+}
+
+pub fn render_guest_frame_ui(
     snapshot: &serde_json::Value,
     width: u16,
     height: u16,
     stale: bool,
+    ui: &GuestUi,
 ) -> Vec<String> {
     let width = width.max(10);
     let height = height.max(3);
     let mut frame = vec![vec![' '; width as usize]; height as usize];
+    if ui.revoked {
+        // Cache cleared by caller; nothing of the tab
+        // remains on screen after revoke/expiry.
+        put_text(&mut frame, 0, 0, "● access ended (revoked or expired)", width);
+        put_text(&mut frame, 0, 1, "guest cache cleared · q leave", width);
+        return frame
+            .into_iter()
+            .map(|row| row.into_iter().collect::<String>().trim_end().to_string())
+            .collect();
+    }
     let descriptor = &snapshot["descriptor"];
     let name = descriptor["name"].as_str().unwrap_or("tab");
     let roster: Vec<String> = snapshot["roster"]
@@ -3766,9 +4071,13 @@ pub fn render_guest_frame(
             rows.iter()
                 .map(|r| {
                     format!(
-                        "{}({})",
+                        "{}({}/{})",
                         r["label"].as_str().unwrap_or("?"),
-                        r["color"].as_str().unwrap_or("?")
+                        r["color"].as_str().unwrap_or("?"),
+                        match r["role"].as_str() {
+                            Some("participant") => "P",
+                            _ => "V",
+                        }
                     )
                 })
                 .collect()
@@ -3820,12 +4129,35 @@ pub fn render_guest_frame(
             }
         }
     }
+    // Participant marks (✚) at pane coordinates.
+    if let Some(marks) = snapshot["marks"].as_array() {
+        for mark in marks {
+            let (Some(pane), Some(px), Some(py)) = (
+                mark["pane"].as_str(),
+                mark["x"].as_u64(),
+                mark["y"].as_u64(),
+            ) else {
+                continue;
+            };
+            if let Some((_, x, y, w, h)) = rects.iter().find(|(p, ..)| p == pane) {
+                let cx = x + (px as u16).min(w.saturating_sub(1));
+                let cy = y + 1 + (py as u16).min(h.saturating_sub(2));
+                if (cy as usize) < frame.len() && (cx as usize) < frame[cy as usize].len() {
+                    frame[cy as usize][cx as usize] = '✚';
+                }
+            }
+        }
+    }
+    let foot = guest_footer_lines(snapshot, role, ui);
     // Included mod panels as footer lines (declarative
-    // tree flattened to its text leaves, host-run only).
+    // tree flattened to its text leaves, host-run only),
+    // stacked above the participant footer rows.
     if let Some(mods) = snapshot["mods"].as_object() {
         let mut names: Vec<&String> = mods.keys().collect();
         names.sort();
-        let mut row = height.saturating_sub(1);
+        let mut row = height
+            .saturating_sub(1)
+            .saturating_sub(foot.len() as u16);
         for name in names.iter().rev() {
             let mut texts = Vec::new();
             collect_panel_text(&mods[*name]["tree"], &mut texts);
@@ -3841,6 +4173,18 @@ pub fn render_guest_frame(
             );
             row = row.saturating_sub(1);
         }
+    }
+    let mut row = height;
+    for line in foot.iter().rev() {
+        if row == 0 {
+            break;
+        }
+        row -= 1;
+        // Clear the row first: footer owns its rows.
+        for cell in frame[row as usize].iter_mut() {
+            *cell = ' ';
+        }
+        put_text(&mut frame, 0, row, line, width);
     }
     frame
         .into_iter()
@@ -4033,10 +4377,11 @@ pub fn join_tab_watch(session: &Option<String>, token: &str) -> Result<(), Strin
         let mut stale = false;
         let mut last_poll = std::time::Instant::now();
         let mut dirty = true;
+        let mut ui = GuestUi::default();
         let result = (|| -> Result<(), String> {
             loop {
                 let (w, h) = crossterm::terminal::size().unwrap_or((80, 24));
-                let frame = render_guest_frame(&snapshot, w, h, stale);
+                let frame = render_guest_frame_ui(&snapshot, w, h, stale, &ui);
                 let mut out = String::from("\x1b[H");
                 for (i, line) in frame.iter().enumerate() {
                     if i > 0 {
@@ -4056,12 +4401,201 @@ pub fn join_tab_watch(session: &Option<String>, token: &str) -> Result<(), Strin
                     .map_err(|e| format!("join-tab: event: {e}"))?
                 {
                     match event::read().map_err(|e| format!("join-tab: event: {e}"))? {
+                        Event::Key(key) if ui.draft.is_some() => {
+                            // Private ?ask draft: typing stays
+                            // local until Enter submits.
+                            dirty = true;
+                            match key.code {
+                                KeyCode::Esc => ui.draft = None,
+                                KeyCode::Enter => {
+                                    let text = ui.draft.take().unwrap_or_default();
+                                    if !text.trim().is_empty() {
+                                        match client.call(serde_json::json!({
+                                            "verb": "ask", "text": text,
+                                        })) {
+                                            Ok(reply) if reply["ok"] == true => {
+                                                ui.notice = Some(
+                                                    "asked your own agent".into(),
+                                                );
+                                            }
+                                            Ok(reply) => {
+                                                ui.notice = Some(
+                                                    reply["error"]
+                                                        .as_str()
+                                                        .unwrap_or("refused")
+                                                        .to_string(),
+                                                );
+                                            }
+                                            Err(e) => ui.notice = Some(e),
+                                        }
+                                    }
+                                }
+                                KeyCode::Backspace => {
+                                    if let Some(draft) = &mut ui.draft {
+                                        draft.pop();
+                                    }
+                                }
+                                KeyCode::Char(c) if !c.is_control() => {
+                                    if let Some(draft) = &mut ui.draft {
+                                        if draft.chars().count() < MAX_ASK_CHARS {
+                                            draft.push(c);
+                                        }
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                        Event::Key(key) if ui.confirm.is_some() => {
+                            dirty = true;
+                            let (mod_name, action, _label) =
+                                ui.confirm.take().unwrap();
+                            if key.code == KeyCode::Char('y') {
+                                match client.call(serde_json::json!({
+                                    "verb": "mod.click", "mod": mod_name,
+                                    "action": action, "confirm": true,
+                                })) {
+                                    Ok(reply) if reply["ok"] == true => {
+                                        ui.notice =
+                                            Some(format!("sent {mod_name}:{action}"));
+                                    }
+                                    Ok(reply) => {
+                                        ui.notice = Some(
+                                            reply["error"]
+                                                .as_str()
+                                                .unwrap_or("refused")
+                                                .to_string(),
+                                        );
+                                    }
+                                    Err(e) => ui.notice = Some(e),
+                                }
+                            } else {
+                                ui.notice = Some("cancelled".into());
+                            }
+                        }
                         Event::Key(key)
                             if matches!(key.code, KeyCode::Char('q') | KeyCode::Esc) =>
                         {
                             return Ok(());
                         }
-                        Event::Mouse(mouse) if matches!(mouse.kind, MouseEventKind::Moved) => {
+                        Event::Key(key) => {
+                            dirty = true;
+                            let participant =
+                                snapshot["role"].as_str() == Some("participant");
+                            match key.code {
+                                KeyCode::Char('?') if participant && !ui.revoked => {
+                                    ui.draft = Some(String::new());
+                                    ui.notice = None;
+                                }
+                                KeyCode::Char('?') => {
+                                    ui.notice = Some(
+                                        "refused: viewer cannot ?ask (participant only)"
+                                            .into(),
+                                    );
+                                }
+                                KeyCode::Char('m') if participant && !ui.revoked => {
+                                    let (pane, x, y) =
+                                        ui.last_pointer.clone().unwrap_or_else(|| {
+                                            let mut leaves = Vec::new();
+                                            collect_pane_leaves(
+                                                &snapshot["descriptor"]["tree"],
+                                                &mut leaves,
+                                            );
+                                            (
+                                                leaves
+                                                    .first()
+                                                    .cloned()
+                                                    .unwrap_or_default(),
+                                                0,
+                                                0,
+                                            )
+                                        });
+                                    match client.call(serde_json::json!({
+                                        "verb": "mark", "pane": pane,
+                                        "x": x, "y": y,
+                                    })) {
+                                        Ok(reply) if reply["ok"] == true => {
+                                            ui.notice =
+                                                Some(format!("marked {pane}"));
+                                        }
+                                        Ok(reply) => {
+                                            ui.notice = Some(
+                                                reply["error"]
+                                                    .as_str()
+                                                    .unwrap_or("refused")
+                                                    .to_string(),
+                                            );
+                                        }
+                                        Err(e) => ui.notice = Some(e),
+                                    }
+                                }
+                                KeyCode::Char('M') if participant && !ui.revoked => {
+                                    let _ = client
+                                        .call(serde_json::json!({"verb": "mark.clear"}));
+                                    ui.notice = Some("marks cleared".into());
+                                }
+                                KeyCode::Char(c @ '1'..='9')
+                                    if participant && !ui.revoked =>
+                                {
+                                    let idx = c as usize - '1' as usize;
+                                    let actions = guest_actions(&snapshot);
+                                    if let Some((mod_name, action)) =
+                                        actions.get(idx)
+                                    {
+                                        let action_id = action["id"]
+                                            .as_str()
+                                            .unwrap_or("")
+                                            .to_string();
+                                        let label = action["label"]
+                                            .as_str()
+                                            .unwrap_or(&action_id)
+                                            .to_string();
+                                        if action["confirm"] == true {
+                                            ui.confirm = Some((
+                                                mod_name.clone(),
+                                                action_id,
+                                                label,
+                                            ));
+                                        } else {
+                                            match client.call(serde_json::json!({
+                                                "verb": "mod.click",
+                                                "mod": mod_name,
+                                                "action": action_id,
+                                            })) {
+                                                Ok(reply)
+                                                    if reply["ok"] == true =>
+                                                {
+                                                    ui.notice = Some(format!(
+                                                        "sent {mod_name}:{label}"
+                                                    ));
+                                                }
+                                                Ok(reply) => {
+                                                    ui.notice = Some(
+                                                        reply["error"]
+                                                            .as_str()
+                                                            .unwrap_or("refused")
+                                                            .to_string(),
+                                                    );
+                                                }
+                                                Err(e) => ui.notice = Some(e),
+                                            }
+                                        }
+                                    }
+                                }
+                                KeyCode::Char('m' | 'M' | '1'..='9') => {
+                                    ui.notice = Some(
+                                        "refused: viewer cannot do that (participant only)"
+                                            .into(),
+                                    );
+                                }
+                                _ => {}
+                            }
+                        }
+                        Event::Mouse(mouse)
+                            if matches!(
+                                mouse.kind,
+                                MouseEventKind::Moved | MouseEventKind::Down(_)
+                            ) =>
+                        {
                             let mut rects = Vec::new();
                             guest_pane_rects(
                                 &snapshot["descriptor"]["tree"],
@@ -4079,10 +4613,25 @@ pub fn join_tab_watch(session: &Option<String>, token: &str) -> Result<(), Strin
                                         && mouse.row < y + rh
                                 })
                             {
+                                let px = mouse.column - x;
+                                let py = mouse.row - y - 1;
+                                ui.last_pointer =
+                                    Some((pane.clone(), px, py));
                                 let _ = client.call(serde_json::json!({
                                     "verb": "pointer", "pane": pane,
-                                    "x": mouse.column - x, "y": mouse.row - y - 1,
+                                    "x": px, "y": py,
                                 }));
+                                if matches!(mouse.kind, MouseEventKind::Down(_))
+                                    && snapshot["role"].as_str()
+                                        == Some("participant")
+                                    && !ui.revoked
+                                {
+                                    let _ = client.call(serde_json::json!({
+                                        "verb": "mark", "pane": pane,
+                                        "x": px, "y": py,
+                                    }));
+                                    dirty = true;
+                                }
                             }
                         }
                         Event::Resize(_, _) => dirty = true,
@@ -4100,6 +4649,19 @@ pub fn join_tab_watch(session: &Option<String>, token: &str) -> Result<(), Strin
                             let before = snapshot.clone();
                             apply_guest_diff(&mut snapshot, &reply["result"]);
                             if snapshot != before {
+                                dirty = true;
+                            }
+                        }
+                        Ok(reply)
+                            if reply["error"].as_str() == Some("denied") =>
+                        {
+                            // Revoke/expiry cuts the guest:
+                            // clear cache + private draft.
+                            if !ui.revoked {
+                                ui.revoked = true;
+                                ui.draft = None;
+                                ui.confirm = None;
+                                snapshot = serde_json::json!({});
                                 dirty = true;
                             }
                         }
@@ -4155,11 +4717,11 @@ mod guest_view_tests {
         assert_eq!(
             frame,
             vec![
-                "● work · viewer · alice(teal)",
+                "● work · viewer · alice(teal/V)",
                 "─ a                 ─ b",
                 "he◆lo               (unavailable)",
                 "world",
-                "",
+                "viewer: point only · q leave",
             ]
         );
         let stale = render_guest_frame(&snapshot(), 40, 5, true);
@@ -4789,6 +5351,112 @@ pub fn host_share_tab(
         })
         .unwrap_or_default();
     Ok((invite, qr))
+}
+
+/// Owner-client call helper (refs #832 1d host surface):
+/// one verb over the daemon owner socket, honest error
+/// when the daemon is absent.
+#[cfg(unix)]
+fn owner_call(
+    session: Option<&str>,
+    req: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    use std::io::{BufRead, BufReader, Write};
+    let owner_path = default_owner_socket_path(session)?;
+    let mut stream = std::os::unix::net::UnixStream::connect(&owner_path).map_err(|_| {
+        "tab share daemon not running — start: herdr-rtui --tab-share-daemon".to_string()
+    })?;
+    let mut reader = BufReader::new(
+        stream
+            .try_clone()
+            .map_err(|e| format!("tab share: {e}"))?,
+    );
+    writeln!(stream, "{req}").map_err(|e| format!("tab share: {e}"))?;
+    let mut line = String::new();
+    reader
+        .read_line(&mut line)
+        .map_err(|e| format!("tab share: {e}"))?;
+    let v: serde_json::Value =
+        serde_json::from_str(&line).map_err(|e| format!("tab share: {e}"))?;
+    if v["ok"] == true {
+        Ok(v["result"].clone())
+    } else {
+        Err(format!(
+            "tab share: {}",
+            v["error"].as_str().unwrap_or("daemon error")
+        ))
+    }
+}
+
+/// Host roster for one share: guests with role/expiry,
+/// marks (refs #832).
+#[cfg(unix)]
+pub fn host_roster(
+    session: Option<&str>,
+    share: &str,
+) -> Result<serde_json::Value, String> {
+    owner_call(
+        session,
+        serde_json::json!({"id": 1, "verb": "share.roster", "share": share}),
+    )
+}
+
+/// Host revokes one guest immediately (marks/asks/clicks
+/// cleared daemon-side, guest frame shows access-ended).
+#[cfg(unix)]
+pub fn host_revoke_guest(
+    session: Option<&str>,
+    share: &str,
+    guest: &str,
+) -> Result<serde_json::Value, String> {
+    owner_call(
+        session,
+        serde_json::json!({
+            "id": 1, "verb": "guest.revoke",
+            "share": share, "guest": guest,
+        }),
+    )
+}
+
+/// Host invites a Participant (and optionally their bound
+/// agent guest for ?ask) — returns (participant invite,
+/// agent token when requested). Editor invites are
+/// refused by the daemon by name, never downgraded.
+#[cfg(unix)]
+pub fn host_invite_participant(
+    session: Option<&str>,
+    share: &str,
+    label: &str,
+    with_agent: bool,
+) -> Result<(String, Option<String>), String> {
+    let guest_path = default_guest_socket_path(session)?;
+    let invited = owner_call(
+        session,
+        serde_json::json!({
+            "id": 1, "verb": "guest.invite", "share": share,
+            "label": label, "role": "participant",
+            "socket": guest_path.to_string_lossy(),
+        }),
+    )?;
+    let invite = invited["invite"]
+        .as_str()
+        .ok_or("tab share: daemon returned no invite")?
+        .to_string();
+    let participant = invited["guest"].as_str().unwrap_or("").to_string();
+    let agent_token = if with_agent && !participant.is_empty() {
+        let minted = owner_call(
+            session,
+            serde_json::json!({
+                "id": 2, "verb": "guest.mint", "share": share,
+                "label": format!("{label}-agent"), "kind": "agent",
+                "role": "participant", "agent_for": participant,
+            }),
+        )?;
+        minted["token"].as_str().map(str::to_string)
+    } else {
+        None
+    };
+    Ok((invite, agent_token))
 }
 
 #[cfg(test)]
@@ -5558,5 +6226,270 @@ mod uinode_tests {
             "{reply}"
         );
         assert_eq!(store.drain_mod_clicks(&share).len(), 0);
+    }
+}
+
+// ---- Guest Participant UI sub-slice 1c (refs #832) ----
+#[cfg(test)]
+mod guest_ui_tests {
+    use super::*;
+
+    fn participant_snapshot() -> serde_json::Value {
+        serde_json::json!({
+            "revision": 3,
+            "role": "participant",
+            "descriptor": {
+                "tab_id": "tab-1", "name": "work",
+                "tree": {"leaf": "a"},
+                "float_pane": null,
+                "included_mods": [{"name": "clock", "private": false}],
+                "allow_private_mods": false
+            },
+            "panes": {"a": {"text": "build ok\nsecond line"}},
+            "roster": [
+                {"guest": "guest-1", "label": "alice", "kind": "human",
+                 "role": "participant", "color": "teal", "pointer": null},
+                {"guest": "guest-2", "label": "bob", "kind": "human",
+                 "role": "viewer", "color": "amber", "pointer": null}
+            ],
+            "marks": [
+                {"guest": "guest-1", "label": "alice", "color": "teal",
+                 "pane": "a", "x": 2, "y": 0, "note": "here", "at_ms": 1}
+            ],
+            "asks": [
+                {"id": "ask-1", "from": "guest-1",
+                 "text": "what is failing?", "answer": "the build", "at_ms": 1}
+            ],
+            "mods": {
+                "clock": {
+                    "revision": 1,
+                    "tree": {"type": "button", "text": "Refresh",
+                             "on_click": "refresh", "id": "clock:0"},
+                    "actions": [
+                        {"id": "refresh", "label": "Refresh",
+                         "role": "participant", "effect": "mod",
+                         "confirm": true},
+                        {"id": "stop", "label": "Stop",
+                         "role": "participant", "effect": "desktop",
+                         "confirm": false}
+                    ],
+                    "degraded": []
+                }
+            }
+        })
+    }
+
+    #[test]
+    fn participant_frame_exact_832() {
+        let frame = render_guest_frame(&participant_snapshot(), 60, 10, false);
+        assert_eq!(frame[0], "● work · participant · alice(teal/P) bob(amber/V)");
+        assert!(frame[2].contains('✚'), "mark glyph: {frame:?}");
+        // Desktop-effect action never offered as a key.
+        let joined = frame.join("\n");
+        assert!(joined.contains("[1 clock:Refresh]"), "{joined}");
+        assert!(!joined.contains("clock:Stop"), "{joined}");
+        assert!(joined.contains("? what is failing? → the build"), "{joined}");
+        assert!(
+            frame[9].starts_with("? ask own agent · m mark"),
+            "{frame:?}"
+        );
+    }
+
+    #[test]
+    fn draft_is_private_and_confirm_named_832() {
+        let ui = GuestUi {
+            draft: Some("secret draft".into()),
+            ..Default::default()
+        };
+        let frame = render_guest_frame_ui(&participant_snapshot(), 60, 10, false, &ui);
+        assert!(
+            frame.join("\n").contains("?ask (private draft) secret draft"),
+            "{frame:?}"
+        );
+        let ui = GuestUi {
+            confirm: Some(("clock".into(), "refresh".into(), "Refresh".into())),
+            ..Default::default()
+        };
+        let frame = render_guest_frame_ui(&participant_snapshot(), 60, 10, false, &ui);
+        assert!(frame.join("\n").contains("confirm clock:Refresh? y/n"), "{frame:?}");
+    }
+
+    #[test]
+    fn revoked_frame_clears_tab_832() {
+        let ui = GuestUi {
+            revoked: true,
+            ..Default::default()
+        };
+        let frame = render_guest_frame_ui(&serde_json::json!({}), 60, 5, false, &ui);
+        assert_eq!(frame[0], "● access ended (revoked or expired)");
+        assert_eq!(frame[1], "guest cache cleared · q leave");
+        assert!(!frame.join("\n").contains("work"));
+    }
+
+    #[test]
+    fn viewer_frame_offers_no_actions_832() {
+        let mut snap = participant_snapshot();
+        snap["role"] = serde_json::json!("viewer");
+        snap["asks"] = serde_json::json!([]);
+        let frame = render_guest_frame(&snap, 60, 10, false);
+        let joined = frame.join("\n");
+        assert!(!joined.contains("[1 clock:Refresh]"), "{joined}");
+        assert!(frame[9].starts_with("viewer: point only"), "{frame:?}");
+    }
+}
+
+// ---- Host surface + dispatch sub-slice 1d (refs #832) ----
+#[cfg(test)]
+mod host_dispatch_tests {
+    use super::*;
+
+    #[test]
+    fn panel_rows_to_tree_832() {
+        let tree = panel_rows_to_tree(&serde_json::json!([
+            {"kind": "text", "text": "12:00"},
+            {"kind": "button", "id": "refresh", "label": "Refresh"},
+            {"kind": "group", "label": "More", "rows": [
+                {"kind": "button", "id": "stop", "label": "Stop"}
+            ]},
+            {"kind": "canvas"},
+        ]));
+        assert_eq!(tree["type"], "v_flex");
+        assert_eq!(tree["children"][1]["type"], "button");
+        assert_eq!(tree["children"][1]["on_click"], "refresh");
+        assert_eq!(tree["children"][2]["children"][0]["on_click"], "stop");
+        assert!(
+            tree["children"][3]["text"]
+                .as_str()
+                .unwrap()
+                .contains("canvas"),
+            "{tree}"
+        );
+    }
+
+    #[test]
+    fn drain_clicks_for_one_mod_keeps_others_832() {
+        let mut store = ShareStore::new();
+        let descriptor = TabDescriptor {
+            tab_id: "tab-1".into(),
+            name: "work".into(),
+            tree: PaneTree::leaf("a"),
+            float_pane: None,
+            included_mods: vec![
+                ModInclusion {
+                    name: "clock".into(),
+                    private: false,
+                },
+                ModInclusion {
+                    name: "counter".into(),
+                    private: false,
+                },
+            ],
+            allow_private_mods: false,
+        };
+        let share = store.create_share(descriptor).unwrap();
+        for (mod_name, action) in [("clock", "refresh"), ("counter", "inc")] {
+            store
+                .set_mod_panel(
+                    &share,
+                    mod_name,
+                    serde_json::json!({"type": "button", "text": action,
+                                       "on_click": action}),
+                )
+                .unwrap();
+            store
+                .queue_mod_click(
+                    &share,
+                    "guest-1",
+                    GuestRole::Participant,
+                    mod_name,
+                    action,
+                    false,
+                    1,
+                )
+                .unwrap();
+        }
+        let drained = store.drain_mod_clicks_for(&share, "clock");
+        assert_eq!(drained.len(), 1);
+        assert_eq!(drained[0].action, "refresh");
+        let rest = store.drain_mod_clicks(&share);
+        assert_eq!(rest.len(), 1);
+        assert_eq!(rest[0].mod_name, "counter");
+    }
+}
+
+// ---- Authored descriptor through PanelHost (refs #832) ----
+#[cfg(test)]
+mod authored_descriptor_tests {
+    use super::*;
+
+    #[test]
+    fn authored_editor_desktop_refused_participant_dispatches_832() {
+        // PanelHost rows as headless panel_rows emits them
+        // for authored descriptors: editor-role and
+        // desktop-effect actions must stay restricted for
+        // a Participant; participant/mod still queues.
+        let rows = serde_json::json!([
+            {"kind": "button", "id": "refresh", "label": "Refresh",
+             "action": {"id": "refresh", "label": "Refresh",
+                        "role": "participant", "effect": "mod",
+                        "confirm": false}},
+            {"kind": "button", "id": "type_it", "label": "Type",
+             "action": {"id": "type_it", "label": "Type",
+                        "role": "editor", "effect": "pane-input",
+                        "confirm": false}},
+            {"kind": "button", "id": "stop", "label": "Stop",
+             "action": {"id": "stop", "label": "Stop",
+                        "role": "participant", "effect": "desktop",
+                        "confirm": false}},
+        ]);
+        let tree = panel_rows_to_tree(&rows);
+        let mut store = ShareStore::new();
+        let descriptor = TabDescriptor {
+            tab_id: "tab-1".into(),
+            name: "work".into(),
+            tree: PaneTree::leaf("a"),
+            float_pane: None,
+            included_mods: vec![ModInclusion {
+                name: "clock".into(),
+                private: false,
+            }],
+            allow_private_mods: false,
+        };
+        let share = store.create_share(descriptor).unwrap();
+        store.set_mod_panel(&share, "clock", tree).unwrap();
+        for (action, needle) in [
+            ("type_it", "needs role editor"),
+            ("stop", "effect desktop"),
+        ] {
+            let err = store
+                .queue_mod_click(
+                    &share,
+                    "guest-1",
+                    GuestRole::Participant,
+                    "clock",
+                    action,
+                    true,
+                    1,
+                )
+                .unwrap_err();
+            assert!(
+                format!("{err:?}").contains(needle),
+                "{action}: {err:?}"
+            );
+        }
+        store
+            .queue_mod_click(
+                &share,
+                "guest-1",
+                GuestRole::Participant,
+                "clock",
+                "refresh",
+                false,
+                1,
+            )
+            .unwrap();
+        let clicks = store.drain_mod_clicks(&share);
+        assert_eq!(clicks.len(), 1);
+        assert_eq!(clicks[0].action, "refresh");
     }
 }
