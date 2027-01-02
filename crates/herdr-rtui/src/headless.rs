@@ -108,11 +108,11 @@ pub struct HeadlessOpts {
     /// a newer build names a stale daemon instead of
     /// silently using it.
     pub version: String,
-    /// `--desktop` (refs #811 slice 2): show the rtui
-    /// phase on the desktop HUD via the vendored
-    /// DeskDive crate. Needs the `desktop` Cargo
-    /// feature; named unavailable otherwise.
-    pub desktop: bool,
+    /// Desktop HUD mode (refs #811, auto-on default
+    /// refs #839): Auto tries the HUD in
+    /// desktop-feature builds, On is explicit
+    /// `--desktop`, Off is `--no-desktop`.
+    pub desktop: crate::desktop::DesktopMode,
 }
 
 /// One universal mod on the wire (refs #673 slice A).
@@ -4476,7 +4476,7 @@ mod unix {
         panel: &PanelHost,
         brain: &Arc<crate::web::Brain>,
         opts: &HeadlessOpts,
-        hud: Option<&crate::desktop::DesktopHud>,
+        hud: &crate::desktop::DesktopRuntime,
         first: bool,
     ) -> Option<PathBuf> {
         let mut snap = hc::snapshot_with(
@@ -4495,12 +4495,10 @@ mod unix {
         panel.set_live(snap.socket.clone(), snap.live);
         // Desktop HUD phase (refs #811): daemon truth —
         // handover held wins, else hc liveness.
-        if let Some(hud) = hud {
-            hud.set_phase(crate::desktop::phase_for(
-                snap.live,
-                handover.lock().unwrap().is_some(),
-            ));
-        }
+        hud.set_phase(crate::desktop::phase_for(
+            snap.live,
+            handover.lock().unwrap().is_some(),
+        ));
         let socket = snap.socket.clone();
         // Project catalog (refs #686): key = pane cwds +
         // trust-file stamp, so a TUI trust decision or a
@@ -4592,7 +4590,7 @@ mod unix {
         panel: Arc<PanelHost>,
         brain: Arc<crate::web::Brain>,
         opts: HeadlessOpts,
-        hud: Option<crate::desktop::DesktopHud>,
+        hud: Arc<crate::desktop::DesktopRuntime>,
     ) {
         let (tx, rx) = std::sync::mpsc::channel::<hc::LiveEvent>();
         let mut events_stop: Option<Arc<AtomicBool>> = None;
@@ -4604,7 +4602,7 @@ mod unix {
             if STOP.load(Ordering::SeqCst) {
                 break;
             }
-            let socket = refresh(&shared, &handover, &panel, &brain, &opts, hud.as_ref(), first);
+            let socket = refresh(&shared, &handover, &panel, &brain, &opts, &hud, first);
             first = false;
             if socket != events_socket {
                 if let Some(stop) = events_stop.take() {
@@ -4671,6 +4669,7 @@ mod unix {
         handover: HandoverState,
         panel: Arc<PanelHost>,
         brain: Arc<crate::web::Brain>,
+        desktop: Arc<crate::desktop::DesktopRuntime>,
         opts: Arc<HeadlessOpts>,
         id: u64,
         stream: UnixStream,
@@ -4975,6 +4974,29 @@ mod unix {
                                 Err(e) => error_reply(&req_id, e),
                             })
                         }
+                        "desktop-state" => Some(json!({
+                            "id": req_id, "type": "ok",
+                            "verb": "desktop-state",
+                            "desktop": desktop.state().to_value(),
+                        })),
+                        "desktop-switch" => {
+                            // TUI menu way back (refs #849):
+                            // same daemon-owned switch as the
+                            // HUD Stop click and web card.
+                            // Explicit on/off, or toggle.
+                            let on = req
+                                .get("on")
+                                .and_then(Value::as_bool)
+                                .unwrap_or(!desktop.state().on);
+                            Some(match desktop.switch(on, "tui-menu") {
+                                Ok(state) => json!({
+                                    "id": req_id, "type": "ok",
+                                    "verb": "desktop-switch",
+                                    "desktop": state.to_value(),
+                                }),
+                                Err(e) => error_reply(&req_id, e),
+                            })
+                        }
                         "daemon-stop" => {
                             STOP.store(true, Ordering::SeqCst);
                             Some(json!({
@@ -5049,34 +5071,6 @@ mod unix {
             libc::signal(libc::SIGINT, on_signal as *const () as usize);
             libc::signal(libc::SIGTERM, on_signal as *const () as usize);
         }
-        // Desktop HUD face (refs #811): explicit
-        // --desktop on a build without the feature is a
-        // named hard error; with the feature but no
-        // reachable display, log named and keep serving.
-        let hud: Option<crate::desktop::DesktopHud> =
-            if opts.desktop {
-                match crate::desktop::start() {
-                    Ok(hud) => {
-                        ratatui_shell::desktop::set_available(true, "");
-                        println!(
-                            "herdr-rtui headless: desktop HUD on (phase from daemon state)"
-                        );
-                        Some(hud)
-                    }
-                    Err(e) => {
-                        #[cfg(not(feature = "desktop"))]
-                        return Err(e);
-                        #[cfg(feature = "desktop")]
-                        {
-                            ratatui_shell::desktop::set_available(false, &e);
-                            eprintln!("herdr-rtui headless: {e}; serving without HUD");
-                            None
-                        }
-                    }
-                }
-            } else {
-                None
-            };
         let shared: SharedState = Arc::new(Mutex::new(Shared {
             snapshot: snapshot_value(
                 &hc::Snapshot {
@@ -5162,12 +5156,165 @@ mod unix {
                 broadcast(&shared_sink, &event.to_string());
             }));
         }
+        // Desktop HUD + runtime switch (refs #811/#839,
+        // clickable Stop/pencil refs #849): one
+        // daemon-owned state for HUD Stop, TUI menu, and
+        // web card. Remembered switch-off lives beside
+        // the socket; --no-desktop wins for the run;
+        // explicit --desktop without the feature is the
+        // named hard error. No display = named off state,
+        // daemon keeps serving.
+        let desktop = match crate::desktop::DesktopRuntime::start(
+            opts.desktop,
+            Some(path.with_extension("desktop-off")),
+        ) {
+            Ok(desktop) => desktop,
+            Err(e) => {
+                let _ = std::fs::remove_file(&path);
+                return Err(e);
+            }
+        };
+        brain.set_desktop_runtime(&desktop);
+        {
+            let brain = brain.clone();
+            desktop.set_listener(Arc::new(move |state| {
+                ratatui_shell::desktop::set_available(
+                    state.on,
+                    &state.reason,
+                );
+                brain.set_desktop_state(state.to_value());
+            }));
+        }
+        {
+            // Pencil ask (refs #849 slice 2): Enter in
+            // the HUD editor goes through the existing
+            // daemon ask verb as frontend `hud`, focused
+            // pane/space from the registered TUI, framed
+            // [ask \u{b7} hud \u{b7} space \u{b7} human] by the verb
+            // itself. No focused pane / no agent / hc
+            // down are the verb's named errors, shown on
+            // the HUD label — never silent loss.
+            let shared = shared.clone();
+            let handover = handover.clone();
+            let panel = panel.clone();
+            let brain = brain.clone();
+            desktop.set_ask_handler(Arc::new(move |text| {
+                let (snapshot, hc_socket_live, catalog) = {
+                    let guard = shared.lock().unwrap();
+                    (
+                        guard.snapshot.clone(),
+                        guard.hc_socket_live.clone(),
+                        guard.catalog.clone(),
+                    )
+                };
+                let mut frontend = FrontendState {
+                    name: "hud".into(),
+                    focus: brain.focused_pane(),
+                    space: None,
+                };
+                let line = json!({
+                    "id": 1, "type": "ask", "text": text,
+                })
+                .to_string();
+                let deliver = |address: &str, text: &str| {
+                    match &hc_socket_live {
+                        Some(socket) => {
+                            hc::send_line(socket, address, text)
+                        }
+                        None => Err(
+                            "hc not connected: no hc socket known"
+                                .into(),
+                        ),
+                    }
+                };
+                let spawn = |_: Option<&str>| {
+                    Err("ask: spawn not available from HUD".into())
+                };
+                let open_mod = |_: &str| {
+                    Err("ask: mod open not available from HUD".into())
+                };
+                let (reply, _, _) = handle_request(
+                    &line,
+                    &snapshot,
+                    &mut frontend,
+                    0,
+                    &handover,
+                    &deliver,
+                    &spawn,
+                    &catalog,
+                    &open_mod,
+                    &panel,
+                );
+                if reply.get("type").and_then(Value::as_str)
+                    == Some("ok")
+                {
+                    let label = reply
+                        .get("label")
+                        .and_then(Value::as_str)
+                        .unwrap_or("agent");
+                    Ok(format!("ask sent to {label}"))
+                } else {
+                    Err(reply
+                        .get("error")
+                        .and_then(Value::as_str)
+                        .unwrap_or("ask failed")
+                        .to_string())
+                }
+            }));
+        }
+        {
+            // Resume on BLOCKED (refs #849 slice 2):
+            // re-snapshot hc for real; still down stays
+            // BLOCKED, named — never a fake resume.
+            let handover = handover.clone();
+            let hc_socket = opts.hc_socket.clone();
+            let session = opts.session.clone();
+            desktop.set_recheck_handler(Arc::new(move || {
+                let snap = hc::snapshot_with(
+                    false,
+                    hc_socket.as_deref(),
+                    session.as_deref(),
+                );
+                let phase = crate::desktop::phase_for(
+                    snap.live,
+                    handover.lock().unwrap().is_some(),
+                );
+                let note = if snap.live {
+                    format!(
+                        "hc live again \u{b7} {}",
+                        phase.label()
+                    )
+                } else {
+                    "BLOCKED \u{b7} hc still not connected".into()
+                };
+                (phase, note)
+            }));
+        }
+        {
+            let state = desktop.state();
+            if state.on {
+                println!(
+                    "herdr-rtui headless: desktop HUD on (phase from daemon state; Stop/pencil wired, refs #849)"
+                );
+            } else if opts.desktop
+                == crate::desktop::DesktopMode::Off
+            {
+                eprintln!(
+                    "herdr-rtui headless: desktop HUD off (--no-desktop); serving without HUD"
+                );
+            } else {
+                eprintln!(
+                    "herdr-rtui headless: {}; serving without HUD",
+                    state.reason
+                );
+            }
+        }
         crate::web::serve(brain.clone());
         let opts = Arc::new(opts);
         // First snapshot before announcing, so the first
         // client already sees real state (or honest
         // live:false), never a placeholder.
-        refresh(&shared, &handover, &panel, &brain, &opts, hud.as_ref(), true);
+        refresh(&shared, &handover, &panel, &brain, &opts, &desktop, true);
         println!(
             "herdr-rtui headless: protocol v{PROTOCOL_VERSION} \
              commands, socket {}",
@@ -5187,7 +5334,7 @@ mod unix {
         }
         let panel2 = panel.clone();
         let brain2 = brain.clone();
-        let hud2 = hud.clone();
+        let hud2 = desktop.clone();
         let refresher = std::thread::spawn(move || {
             refresh_loop(shared2, handover2, panel2, brain2, refresh_opts, hud2)
         });
@@ -5216,10 +5363,11 @@ mod unix {
                     let panel3 = panel.clone();
                     let brain3 = brain.clone();
                     let opts3 = opts.clone();
+                    let desktop3 = desktop.clone();
                     std::thread::spawn(move || {
                         serve_client(
-                            shared3, handover3, panel3, brain3, opts3, id,
-                            stream, writer,
+                            shared3, handover3, panel3, brain3,
+                            desktop3, opts3, id, stream, writer,
                         )
                     });
                 }
@@ -5233,10 +5381,11 @@ mod unix {
             }
         }
         STOP.store(true, Ordering::SeqCst);
-        if let Some(hud) = &hud {
-            hud.set_phase(crate::desktop::DesktopPhase::Stopped);
-        }
+        desktop.set_phase(crate::desktop::DesktopPhase::Stopped);
         let _ = refresher.join();
+        // Release the overlay; a daemon stop does not
+        // remember switch-off (refs #849).
+        desktop.shutdown();
         // Clean up our socket file; a successor may bind
         // the same path immediately.
         let _ = std::fs::remove_file(&path);

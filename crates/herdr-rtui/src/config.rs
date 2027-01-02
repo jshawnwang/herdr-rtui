@@ -7190,11 +7190,14 @@ mod tests {
         if let Some(home) = std::env::var_os("HOME")
             .filter(|h| Path::new(h).is_absolute())
         {
+            // Expand canonicalizes the existing ancestor
+            // (Windows verbatim prefix, macOS /private);
+            // expect that canonical identity, not lexical.
             assert_eq!(
                 expand_dir_mod_dir("~/work"),
-                Some(normalize_abs_path(
+                Some(canonicalize_lenient(&normalize_abs_path(
                     &PathBuf::from(home).join("work")
-                ))
+                )))
             );
         }
         assert_eq!(expand_dir_mod_dir("work"), None);

@@ -3,7 +3,12 @@
 //! laid out in layers (longest-path depth, top-down — the
 //! same geometry the causal-graph SVG path uses, quantized
 //! to cells) and painted as status-coloured boxes with
-//! orthogonal edges. No graphics protocol: works over SSH,
+//! orthogonal edges. Loop/back edges (refs #848) never
+//! count for layer depth — a retry loop cannot strand the
+//! first node above empty layers — and draw as a labelled
+//! side return (`retry ↩`) in a left gutter reserved
+//! only when a back edge exists; the forward layout below
+//! is exactly the acyclic layout. No graphics protocol: works over SSH,
 //! on Android and in plain terminals, CJK labels in the
 //! terminal's own font, text copyable. Hover/pressed
 //! recolour cells only; a click on a box dispatches the
@@ -340,6 +345,33 @@ struct Layout {
     edges: Vec<FlowEdge>,
     width: i32,
     height: i32,
+    /// Per edge: loop/back edge (refs #848) — excluded
+    /// from layer depth, drawn as a side return.
+    back: Vec<bool>,
+    /// Side-return lane per back edge (edge order).
+    lane: Vec<usize>,
+    /// Label zone width inside the side-return gutter,
+    /// left of lanes (gutter width is folded into
+    /// `width` and box x offsets).
+    label_w: i32,
+}
+
+/// Side-return label (refs #848): the edge label plus a
+/// return mark, or the mark alone when unlabelled.
+fn back_label(label: &str, ascii: bool) -> String {
+    let label = clean(label);
+    match (label.is_empty(), ascii) {
+        (true, true) => "<-".to_string(),
+        (true, false) => "\u{21a9}".to_string(),
+        (false, true) => format!("{label} <-"),
+        (false, false) => format!("{label} \u{21a9}"),
+    }
+}
+
+/// Cells reserved for a side-return label: the wider
+/// ascii form, capped, so toggling ascii never relayouts.
+fn back_label_cells(label: &str) -> i32 {
+    text_cells(&back_label(label, true)).min(14)
 }
 
 fn text_cells(s: &str) -> i32 {
@@ -411,20 +443,76 @@ fn layout(node: &UiNode, area_w: i32) -> Layout {
             edges,
             width: 0,
             height: 0,
+            back: Vec::new(),
+            lane: Vec::new(),
+            label_w: 0,
         };
     }
-    // Layered layout: longest-path depth, cycles capped
-    // (same rule as mods/causal-graph/flowchart.js).
+    // Layered layout: longest-path depth over forward
+    // edges only (same rule as
+    // mods/causal-graph/flowchart.js, refs #848). A DFS
+    // from indegree-zero roots first (then remaining
+    // nodes in order) marks edges into a node still on
+    // the DFS stack as loop/back edges; those never push
+    // their target deeper, so a retry loop cannot strand
+    // the first node above empty layers. Acyclic graphs
+    // get exactly the old layout.
     let index: HashMap<&str, usize> = nodes
         .iter()
         .enumerate()
         .map(|(i, n)| (n.id.as_str(), i))
         .collect();
+    let ends: Vec<(usize, usize)> = edges
+        .iter()
+        .map(|e| (index[e.from.as_str()], index[e.to.as_str()]))
+        .collect();
+    let mut back = vec![false; edges.len()];
+    {
+        let mut adj: Vec<Vec<usize>> = vec![Vec::new(); nodes.len()];
+        let mut indegree = vec![0usize; nodes.len()];
+        for (ei, &(a, b)) in ends.iter().enumerate() {
+            adj[a].push(ei);
+            if a != b {
+                indegree[b] += 1;
+            }
+        }
+        // 0 = unseen, 1 = on DFS stack, 2 = done.
+        let mut state = vec![0u8; nodes.len()];
+        let roots: Vec<usize> = (0..nodes.len())
+            .filter(|&i| indegree[i] == 0)
+            .chain((0..nodes.len()).filter(|&i| indegree[i] > 0))
+            .collect();
+        for root in roots {
+            if state[root] != 0 {
+                continue;
+            }
+            state[root] = 1;
+            let mut stack: Vec<(usize, usize)> = vec![(root, 0)];
+            while let Some(&(u, next)) = stack.last() {
+                if next >= adj[u].len() {
+                    state[u] = 2;
+                    stack.pop();
+                    continue;
+                }
+                stack.last_mut().expect("stack top").1 += 1;
+                let ei = adj[u][next];
+                let v = ends[ei].1;
+                if v == u || state[v] == 1 {
+                    back[ei] = true;
+                } else if state[v] == 0 {
+                    state[v] = 1;
+                    stack.push((v, 0));
+                }
+            }
+        }
+    }
     let mut depth = vec![0usize; nodes.len()];
     for _ in 0..nodes.len() {
         let mut moved = false;
-        for e in &edges {
-            let (a, b) = (index[e.from.as_str()], index[e.to.as_str()]);
+        for (ei, &(a, b)) in ends.iter().enumerate() {
+            if back[ei] {
+                continue;
+            }
             let d = depth[a] + 1;
             if d > depth[b] && d <= nodes.len() {
                 depth[b] = d;
@@ -435,6 +523,29 @@ fn layout(node: &UiNode, area_w: i32) -> Layout {
             break;
         }
     }
+    // Any edge still not pointing down a layer (cross
+    // edge into an earlier layer) also draws as a side
+    // return instead of vanishing or pointing up.
+    for (ei, &(a, b)) in ends.iter().enumerate() {
+        if depth[b] <= depth[a] {
+            back[ei] = true;
+        }
+    }
+    let mut lane = vec![usize::MAX; edges.len()];
+    let mut lanes = 0usize;
+    let mut label_w = 0i32;
+    for (ei, e) in edges.iter().enumerate() {
+        if back[ei] {
+            lane[ei] = lanes;
+            lanes += 1;
+            label_w = label_w.max(back_label_cells(&e.label));
+        }
+    }
+    let gutter = if lanes > 0 {
+        label_w + 2 + 2 * lanes as i32
+    } else {
+        0
+    };
     let layer_count = depth.iter().max().copied().unwrap_or(0) + 1;
     let mut layers: Vec<Vec<usize>> = vec![Vec::new(); layer_count];
     for (i, d) in depth.iter().enumerate() {
@@ -454,13 +565,13 @@ fn layout(node: &UiNode, area_w: i32) -> Layout {
     let mut box_w = (content + 4).clamp(16, MAX_BOX_W);
     let widest = layers.iter().map(|l| l.len() as i32).max().unwrap_or(1);
     if widest > 1 && area_w > 0 {
-        let fit_w = (area_w - GAP_X * (widest - 1)) / widest;
+        let fit_w = (area_w - gutter - GAP_X * (widest - 1)) / widest;
         if fit_w >= MIN_BOX_W {
             box_w = box_w.min(fit_w);
         }
     }
     if area_w > 0 {
-        box_w = box_w.min(area_w.max(8));
+        box_w = box_w.min((area_w - gutter).max(8));
     }
     let box_h = if nodes.iter().any(|n| !clean(&n.summary).is_empty()) {
         4
@@ -469,7 +580,7 @@ fn layout(node: &UiNode, area_w: i32) -> Layout {
     };
     let layer_w =
         |row: &[usize]| -> i32 { row.len() as i32 * box_w + GAP_X * (row.len() as i32 - 1).max(0) };
-    let width = layers.iter().map(|r| layer_w(r)).max().unwrap_or(0);
+    let width = layers.iter().map(|r| layer_w(r)).max().unwrap_or(0) + gutter;
     let height = layer_count as i32 * box_h + (layer_count as i32 - 1).max(0) * GAP_Y;
     let mut boxes = vec![
         BoxPos {
@@ -481,7 +592,7 @@ fn layout(node: &UiNode, area_w: i32) -> Layout {
         nodes.len()
     ];
     for (d, row) in layers.iter().enumerate() {
-        let mut x = (width - layer_w(row)) / 2;
+        let mut x = gutter + (width - gutter - layer_w(row)) / 2;
         let y = d as i32 * (box_h + GAP_Y);
         for &i in row {
             boxes[i] = BoxPos {
@@ -499,6 +610,9 @@ fn layout(node: &UiNode, area_w: i32) -> Layout {
         edges,
         width,
         height,
+        back,
+        lane,
+        label_w,
     }
 }
 
@@ -685,13 +799,68 @@ pub(crate) fn render_flowchart(
     let mut arrows: Vec<(i32, i32, Style)> = Vec::new();
     let mut labels: Vec<(i32, i32, String, Style)> = Vec::new();
     let mut from_count: HashMap<&str, i32> = HashMap::new();
-    for e in &lay.edges {
+    // Side-return arrowheads/junctions on box borders
+    // (refs #848), painted after the boxes like `arrows`.
+    let mut side_marks: Vec<(i32, i32, Style, char)> = Vec::new();
+    for (ei, e) in lay.edges.iter().enumerate() {
         let a = lay.boxes[index[e.from.as_str()]];
         let b = lay.boxes[index[e.to.as_str()]];
+        if lay.back[ei] {
+            // Loop/back edge: out the source's left side,
+            // up its gutter lane, into the target's left
+            // side, label in the gutter (refs #848).
+            let lane_x = lay.label_w + 1 + 2 * lay.lane[ei] as i32;
+            let (sy, ty) = (a.y + a.h / 2, b.y + b.h / 2);
+            let seg = |lines: &mut HashMap<(i32, i32), u8>, x: i32, y: i32, bits: u8| {
+                *lines.entry((x, y)).or_insert(0) |= bits;
+            };
+            for y in ty..=sy {
+                let mut bits = 0;
+                if y > ty {
+                    bits |= N;
+                }
+                if y < sy {
+                    bits |= S;
+                }
+                seg(&mut lines, lane_x, y, bits);
+            }
+            for (row, edge_x) in [(sy, a.x), (ty, b.x)] {
+                for x in lane_x..edge_x {
+                    let mut bits = E;
+                    if x > lane_x {
+                        bits |= W;
+                    }
+                    seg(&mut lines, x, row, bits);
+                }
+            }
+            let target = &lay.nodes[index[e.to.as_str()]];
+            let style = Style::default().fg(status_color(if e.status.is_empty() {
+                &target.status
+            } else {
+                &e.status
+            }));
+            side_marks.push((
+                b.x,
+                ty,
+                Style::default().fg(status_color(&target.status)),
+                if ascii { '>' } else { '\u{25b6}' },
+            ));
+            let src = &lay.nodes[index[e.from.as_str()]];
+            side_marks.push((
+                a.x,
+                sy,
+                Style::default().fg(status_color(&src.status)),
+                if ascii { '+' } else { '\u{2524}' },
+            ));
+            let text = fit(&back_label(&e.label, ascii), lay.label_w, ascii);
+            let lx = (lay.label_w - text_cells(&text)).max(0);
+            labels.push((lx, (sy + ty) / 2, text, style));
+            continue;
+        }
         let (x1, y1) = (a.cx(), a.y + a.h - 1);
         let (x2, y2) = (b.cx(), b.y);
         if y2 <= y1 {
-            continue; // back/cycle edge: not drawn top-down
+            continue; // cannot happen: non-back points down
         }
         let bus_y = y2 - 1;
         let seg = |lines: &mut HashMap<(i32, i32), u8>, x: i32, y: i32, bits: u8| {
@@ -894,7 +1063,13 @@ pub(crate) fn render_flowchart(
     for (x, y, style) in &arrows {
         put(frame, *x, *y, if ascii { 'v' } else { '\u{25bc}' }, *style);
     }
-    for e in &lay.edges {
+    for (x, y, style, glyph) in &side_marks {
+        put(frame, *x, *y, *glyph, *style);
+    }
+    for (ei, e) in lay.edges.iter().enumerate() {
+        if lay.back[ei] {
+            continue;
+        }
         let a = lay.boxes[index[e.from.as_str()]];
         let b = lay.boxes[index[e.to.as_str()]];
         if b.y <= a.y + a.h - 1 {
@@ -1230,6 +1405,94 @@ mod tests {
         hb.iter()
             .find_map(|h| h.flow.as_ref().map(|f| f.offset))
             .expect("flowchart viewport hitbox")
+    }
+
+    /// Synthetic loop fixture (refs #848): start ->
+    /// check -> decision -retry-> check, staggered
+    /// branch rows below. The retry back edge must not
+    /// inflate layers: start sits directly above check,
+    /// height is forward layers only, and the loop draws
+    /// as a labelled side return.
+    fn loop_fixture() -> UiNode {
+        let mut decision = FlowNode::new("decision", "Fix or stop?")
+            .status("unknown")
+            .action("pick:decision");
+        decision.decision = true;
+        flowchart(
+            vec![
+                FlowNode::new("start", "Collect inputs")
+                    .status("ok")
+                    .action("pick:start"),
+                FlowNode::new("check", "Preflight check")
+                    .status("ok")
+                    .action("pick:check"),
+                decision,
+                FlowNode::new("left", "Branch left")
+                    .status("ok")
+                    .action("pick:left"),
+                FlowNode::new("right", "Branch right")
+                    .status("ok")
+                    .action("pick:right"),
+                FlowNode::new("leaf-l", "Leaf left")
+                    .status("ok")
+                    .action("pick:leaf-l"),
+                FlowNode::new("leaf-r", "Leaf right")
+                    .status("ok")
+                    .action("pick:leaf-r"),
+            ],
+            vec![
+                FlowEdge::new("start", "check"),
+                FlowEdge::new("check", "decision"),
+                FlowEdge::new("decision", "check").label("retry"),
+                FlowEdge::new("decision", "left").label("yes"),
+                FlowEdge::new("decision", "right").label("no"),
+                FlowEdge::new("left", "leaf-l"),
+                FlowEdge::new("right", "leaf-r"),
+            ],
+        )
+    }
+
+    #[test]
+    fn loop_back_edge_no_layer_inflation_848() {
+        let tree = loop_fixture();
+        let lay = layout(&tree, 100);
+        // Forward layers only: 5 layers x 3-row boxes +
+        // 4 gaps of 2 = 23, no empty loop layers.
+        assert_eq!(lay.height, 23, "forward height only");
+        assert_eq!(lay.boxes[0].y, 0, "start at top");
+        assert_eq!(lay.boxes[1].y, 5, "check directly below start");
+        assert_eq!(lay.boxes[2].y, 10, "decision below check");
+        assert_eq!(lay.back.iter().filter(|b| **b).count(), 1);
+        assert!(lay.boxes.iter().map(|b| b.x).min().unwrap() >= 10,
+                "side-return gutter reserved");
+        // Acyclic sample keeps the old layout: no gutter.
+        let plain = layout(&sample(), 100);
+        assert_eq!(plain.label_w, 0, "acyclic: no gutter");
+        assert!(plain.back.iter().all(|b| !b));
+        for w in [60u16, 80, 100] {
+            let (text, hb, _t) = draw(&tree, w, 30, &PaneStyle::default());
+            for line in text.lines() {
+                assert!(line.chars().count() <= w as usize, "{w}: {line:?}");
+            }
+            assert!(text.contains("Collect inputs"), "{w}:\n{text}");
+            assert!(text.contains("Preflight check"), "{w}:\n{text}");
+            assert!(text.contains("retry"), "loop label {w}:\n{text}");
+            assert!(text.contains('\u{21a9}'), "return mark {w}:\n{text}");
+            assert!(text.contains('\u{25b6}'), "side arrowhead {w}:\n{text}");
+            assert_eq!(
+                hb.iter().filter(|h| !h.action.is_empty()).count(),
+                7,
+                "clicks unchanged {w}"
+            );
+        }
+        // Ascii icons: return mark degrades, no unicode.
+        let pane = PaneStyle {
+            ascii: true,
+            ..Default::default()
+        };
+        let (text, _hb, _t) = draw(&tree, 100, 30, &pane);
+        assert!(text.contains("retry <-"), "ascii return:\n{text}");
+        assert!(!text.contains('\u{21a9}'), "ascii clean:\n{text}");
     }
 
     #[test]

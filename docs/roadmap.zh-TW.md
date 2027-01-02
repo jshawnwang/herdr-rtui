@@ -20,7 +20,8 @@ daemon 是大腦；TUI、web、desktop 是它的 face。
 - Ratatui 0.30 + crossterm 0.29；現有 TUI 不變，維持
   static musl binary、無 GUI stack。
 - Headless daemon 以 `desktop` Cargo feature import
-  vendored crate：`--headless --desktop` 把 rtui 階段
+  vendored crate：plain `--headless` 自動嘗試 HUD
+  （`--desktop` 明確、`--no-desktop` 關閉，refs #839），把 rtui 階段
   （COMMAND/HANDOVER/BLOCKED，來自 daemon 狀態）顯示在
   桌面 HUD 上。僅觀察/階段，無操作。
 - CI 含 AlmaLinux 8 daemon build proof（glibc ≤ 2.28）；
