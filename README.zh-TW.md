@@ -135,7 +135,7 @@ hover 時變紅）、光暈延伸到 padding 格、較粗字形（`×`→`✕`�
 `"click_bar": "compact"|"off"` 或 `--click-bar` 可精簡／移除，
 80 欄以下自動 compact；report issue 在 `≡` 選單裡，
 另有 `--report-issue` 診斷資訊 + 預填好的
-issue URL，不必載入 mod），以及 41 個內建 mods（40 個可執行 + converter fixture；可從
+issue URL，不必載入 mod），以及 42 個內建 mods（41 個可執行 + converter fixture；可從
 小巧的 `example-button` / `example-toggle` /
 `example-progress` / `example-input` 開始），每個都在 CI 中 snapshot、在畫廊
 預覽，並在畫廊與 `mods/README.md` 標示 herdr-app 支援
@@ -192,7 +192,7 @@ herdr-app 是我們的 upstream，相容是目標，所以共享的東西標示�
 | 功能 | upstream（herdr-app / hc） | rtui（我們的） |
 |---|---|---|
 | 設定／按鍵／themes | 共享 `settings.json`/`keys.json`/themes/layouts/mods 格式 + settings mod（herdr-app GUI 未驗證）；font/sounds/zoom/telemetry 等 key 沒有 cell 對應（會回報、不套用） | 同一格式 + rtui 擴充 key（見使用者指南），ASCII 圖示／動態逃生口，`/config` Settings\|Keys hub：scalar key 可即時編輯並儲存，Keys 有效綁定表唯讀（#636） |
-| JS mods | gpui 風格 mods、`main.js`；gallery `yes*` = 程式碼相容、GUI 未驗證 | `mod.js`（改名即可裝到 upstream）+ host 擴充：`herdr.bundle`、`herdr.username()`（#766）、canvas/`svg()`/inline image regions、`flowchart()` cell node 含 host 滑鼠平移（#690/#774）、`wheel_up`/`wheel_down` 區域（#774）、型別化 `herdr.hc`/`herdr.exec`/`herdr.llmComplete`、`herdr.child` 長駐 child sessions（refs #812：argv-only、LF framing stdin/stdout，供 background agents/adapters，4/mod，unload 殺 process group）、Pi built-in codemode proof `--codemode-proof`（fresh daemon QuickJS context、僅 fake tools/provider，refs #821） |
+| JS mods | gpui 風格 mods、`main.js`；gallery `yes*` = 程式碼相容、GUI 未驗證 | `mod.js`（改名即可裝到 upstream）+ host 擴充：`herdr.bundle`、`herdr.username()`（#766）、canvas/`svg()`/inline image regions、`flowchart()` cell node 含 host 滑鼠平移（#690/#774）、`wheel_up`/`wheel_down` 區域（#774）、型別化 `herdr.hc`/`herdr.exec`/`herdr.llmComplete`、`herdr.child` 長駐 child sessions（refs #812：argv-only、LF framing stdin/stdout，供 background agents/adapters，4/mod，unload 殺 process group）、Pi built-in codemode proof `--codemode-proof`（fresh daemon QuickJS context、僅 fake tools/provider，refs #821）、Pi durable proof `--durable-proof`（daemon QuickJS 內 vendored pi-durable subset + host JSONL storage、僅 fake provider/tools、kill/resume proof，refs #846） |
 | 輸入 | prefix + hotkeys、`layout.switch` | modal TYPE/COMMAND/HANDOVER、`?ask`/`@`、`/commands`、Smart Esc、Alt layers、每個 agent 自己的 `◆` 顏色 + `◎`/`◉` reach 指示 + `reach read/send` 動詞（#525/#526/#457/#592/#606）；repo 內的 upstream 文件沒有對應功能（GUI 未驗證） |
 | 版面 | layout presets + switch | tab = pin + flagged layout（#631）、space = machine + repo（worktree `↳` 分組）、partial/multi-stack layout-tree node + focused `prefix+c` + Stack all/Unstack 切換（#723）、space stack、bookmarks、分割跟著可見 pane 到它的分頁、點 active 分頁／Alt+編號還原其版面、離開釘選落在 pane 所屬分頁或 main、main anchor 不可移除／不可改名、mod 指定 close/select/pin 解析所屬分頁、layout tree + expanded panes + restore tree 依 layout/flagged 分頁保存（main 只在 session 內）＋重啟回到最後 active 分頁、關非 active tab 不移動位置、move/drag 不破壞 pin、space-stack 從 tab／Alt／prefix／menu／mod 路徑離開一致、branch 列即門（點按／`j`/`k`+Enter stack 該 worktree、`↳` 只摺疊）＋一般 idle pane 收合為 `◆`/`○`/`!` 摘要計數（單數不顯示數字、點計數原地展開、`sidebar_idle_panes: "show"` 還原每一列）（#768）、tab-bar `+N` overflow + ≡ 選單分頁列、分隔線滑鼠調整大小含 stack 旁、main／一般分頁自動清除可證明已死的 leaf + flagged／pin 分頁 slot 的 `?N unavailable · remove all`（#723/#497/#553/#556/#630/#639/#640/#641/#642/#643/#644/#645/#646/#300/#754） |
 | 滑鼠 | mod `.hover()`/`.cursor_pointer()` API（compat report） | 可點擊 chrome、X 風格 hover/halo/tooltip、host button 預設 hover/pressed/active、無括號 plain 可點擊文字、依目標的右鍵 context menu（pane/tab/space/mod；TYPE body 時程式保留右鍵；upstream 對應功能未驗證）（#301/#486/#571/#742/#780） |
@@ -203,7 +203,8 @@ herdr-app 是我們的 upstream，相容是目標，所以共享的東西標示�
 | DeskDive applet | repo 內的 upstream 文件沒有對應功能（GUI 未驗證） | ours：pinned dock mod 以 MCP 遙控獨立的 pinned DeskDive 程序，slice 1 僅 observe（狀態點 colour-wins、discovery config→PATH→rtui 旁、semantic-first observe、dashboard card；無 actuation）（#796） |
 | Desktop HUD（daemon） | repo 內的 upstream 文件沒有對應功能（GUI 未驗證） | ours：glibc desktop build 中 headless daemon HUD 預設自動開啟（plain `--headless`／TUI 啟動的 daemon 會嘗試；`--desktop` 明確開啟、`--no-desktop` 關閉），以 vendored DeskDive HUD 顯示 rtui phase（COMMAND/HANDOVER/BLOCKED），dev x86_64 glibc（GLIBC ≤2.28）為預設 dev 下載；daemon QuickJS mods 有 `herdr.desktop.*` observe/annotate/hud 免費、plan 僅 propose 含 id+hash、act 需 human approve 精確 id+hash（v1 steps annotate/hud/observe），thin/Android（musl、desktop feature 關閉）具名 unavailable（#811/#820/#839）；HUD Stop/鉛筆已接線（#849）：Stop = desktop runtime switch 關閉且真的釋放（HUD thread 停止、overlay/display 釋放、`desktop.*` 具名 unavailable），可由 TUI menu／web card 開回（有上限時間的 present 確認後才宣稱開啟，失敗在 menu／toast／web 具名），關閉狀態會記住，`--no-desktop` 在該次執行全程優先，thin/Android switch 停用並具名原因；鉛筆 Enter 向 focused space master 提問 `[ask · hud · space · human]` 並明確顯示 sending／已送出或具名錯誤（空白 Enter 取消回 pill），BLOCKED 時 Resume 會誠實重查 hc |
 | Headless protocol | repo 內的 upstream 文件沒有對應功能（GUI 未驗證） | `--headless` protocol v1 給其他 frontend：0600 Unix socket、JSON-lines `hello`/`snapshot`（machines/spaces/panes）+ `focus`/`ask`/`send`/`handover`/`space`/`open-terminal` commands + universal mods `mods[]` badge/state/commands + `mod` open/panel declarative tree，含 live data + background ticker + async host requests + read-only pty snapshot + backend-served panel.html escape hatch + static universal verdict（picker/`--list-mods`/install review/`--check`/`mods[]`；不執行 mod code、上限 Compatible、reasons 具名）（#617/#620/#626/#673/#686/#770/#772）；internal web dashboard（ours，#782）：daemon brain + browser face，127.0.0.1:47890 + token，Needs-you/Now/Spaces/Reports/System，publish-card/report/html + declared approve/choose callback，`"web": false` 可關閉；space pages（ours，#784）：local space working-dir 的 `pages/` 在 `/localhost/<slug>/`，dashboard Static pages 依 space 分組，token + jail，永不自動建立；agent detail（ours，#786）：Needs-you/Now 列連到 `/localhost/agent/<slug>/` — status/space/machine/age/blocked reason、對應的 cards/reports、pages 連結，只有 focus/ack + declared approve/choose; per-space config（ours，#787）：`<space>/.herdr/config.json` 只有 safe keys（`color`、`web.pages`、space 內的 `web.pages_dir`、`stack_default`、pinned installed mods），覆蓋 global `settings.json`，nearest-ancestor discovery 停在 `$HOME`，第一次 web save 前永不自動建立，dashboard Config Space tab 編輯器含每列 source badge + Reset，unknown/powerful keys 以具名 warning 忽略（dashboard + `--check`），此檔永不執行 env/command/code；Config Global tab（slice 2）編輯 `settings.json`——prefix press-to-capture（plain keys + Ctrl+g lock 具名拒絕、永不保存）、theme picker、`/config` scalar toggles——保留 unknown keys、invalid JSON 永不覆寫、每列 source badge + Reset、在已連線 TUI 即時套用（restart-labelled 列具名）；pinned-mods 的 TUI dock 套用為具名 remainder（僅 stored + validated）；；agent available + ask（ours，#789）：non-pane agent 用 CLI register/heartbeat（brain 戳 last-seen、TTL 後 stale、永不猜 done）與 pane agent 並列，space page `/localhost/<space>/` 是 front door — agent widget（`/agent.js`，注入 space pages，custom page 可 drop-in/API）經既有 ask routing 問 space master agent，答案在 page Q&A thread + dashboard card，no-agent/busy 排隊並具名 expiry，只有 declared actions，sandboxed published HTML 只讀；markdown pages（ours，#790）：每個 `pages/*.md` 都渲染成可讀頁面（`?raw=1` 為原始檔案、dashboard Static pages 也列 `.md`），GitHub-like 手寫子集（tables/task lists/anchors/TOC、無新 dependency），local-first links/images（external image click-to-open、永不自動載入），root `README.md` index fallback 只提供被引用的檔案（無 dotfiles/`.git`），`pages/*.md` raw HTML 如 `pages/*.html` 為 explicit publish，root README/reports 則為 safe subset + strict CSP，card body 只有 inline markdown |
-| Gallery mods | herdr-app mods 是相容目標；`convert-mod` 稽核移植 | 41 個內建 mods（40 個可跑 + converter fixture），每個都在 CI snapshot，並在 `mods/README.md` 標示 herdr-app 支援（yes = 程式碼相容、GUI 未驗證；no = rtui-only） |
+| Gallery mods | herdr-app mods 是相容目標；`convert-mod` 稽核移植 | 42 個內建 mods（41 個可跑 + converter fixture），每個都在 CI snapshot，並在 `mods/README.md` 標示 herdr-app 支援（yes = 程式碼相容、GUI 未驗證；no = rtui-only） |
+| UniView matrix | repo 內的 upstream 文件沒有對應功能（GUI 未驗證） | ours：UniView v1 component x face support matrix（TUI/Web/HUD/Android/VS Code/Guest），一份 source data 同時餵 `herdr-rtui uniview [--json] [--live]`、web dashboard `/uniview/` 與 README/guide/`--skill` 表格，附 anti-drift test；Android 欄為 target 未驗證，`--live` 具名缺少的 face capability declarations（尚不存在，drift not assessed）（#840/#853） |
 | Headless protocol | repo 內的 upstream 文件沒有對應功能（GUI 未驗證） | `--headless` protocol v1 給其他 frontend：0600 Unix socket、JSON-lines `hello`/`snapshot`（machines/spaces/panes）+ `focus`/`ask`/`send`/`handover`/`space`/`open-terminal` commands + universal mods `mods[]` badge/state/commands + `mod` open/panel declarative tree，含 live data + background ticker + async host requests + read-only pty snapshot + backend-served panel.html escape hatch + static universal verdict（picker/`--list-mods`/install review/`--check`/`mods[]`；不執行 mod code、上限 Compatible、reasons 具名）（#617/#620/#626/#673/#686/#770/#772）；internal web dashboard（ours，#782）：daemon brain + browser face，127.0.0.1:47890 + token，Needs-you/Now/Spaces/Reports/System，publish-card/report/html + declared approve/choose callback，`"web": false` 可關閉；space pages（ours，#784）：local space working-dir 的 `pages/` 在 `/localhost/<slug>/`，dashboard Static pages 依 space 分組，token + jail，永不自動建立；agent detail（ours，#786）：Needs-you/Now 列連到 `/localhost/agent/<slug>/` — status/space/machine/age/blocked reason、對應的 cards/reports、pages 連結，只有 focus/ack + declared approve/choose; per-space config（ours，#787 slice 1）：`<space>/.herdr/config.json` 只有 safe keys（`color`、`web.pages`、space 內的 `web.pages_dir`、`stack_default`、pinned installed mods），覆蓋 global `settings.json`，nearest-ancestor discovery 停在 `$HOME`，第一次 web save 前永不自動建立，dashboard Config Space tab 編輯器含每列 source badge + Reset，unknown/powerful keys 以具名 warning 忽略（dashboard + `--check`），此檔永不執行 env/command/code；Global tab 為 slice 2，pinned-mods 的 TUI dock 套用為具名 remainder（僅 stored + validated）；；agent available + ask（ours，#789）：non-pane agent 用 CLI register/heartbeat（brain 戳 last-seen、TTL 後 stale、永不猜 done）與 pane agent 並列，space page `/localhost/<space>/` 是 front door — agent widget（`/agent.js`，注入 space pages，custom page 可 drop-in/API）經既有 ask routing 問 space master agent，答案在 page Q&A thread + dashboard card，no-agent/busy 排隊並具名 expiry，只有 declared actions，sandboxed published HTML 只讀；Plan page（ours，#794）：mod 經 `herdr.webPublish`/`webWaitAction`/`webAckAction`（或 `publish-plan` CLI）發布 plan items，brain 在 `/plan` 依 Needs you/Doing/Next/Blocked/Unsorted 欄位渲染 + space/provider 篩選，dashboard Needs-you + TUI strip 計數，declared open/refresh/approve/decline/choose one-click ack，replace-by-source，ttl stale 具名 |
 | Gallery mods | herdr-app mods 是相容目標；`convert-mod` 稽核移植 | 40 個內建 mods（39 個可跑 + converter fixture），每個都在 CI snapshot，並在 `mods/README.md` 標示 herdr-app 支援（yes = 程式碼相容、GUI 未驗證；no = rtui-only） |
 
@@ -258,6 +259,56 @@ terminal。**UniView** 是 universal view 的公開名稱：mod view 定義一�
 roam — face 無法顯示的 node 誠實 degrade。`UiNode` 保留為
 internal protocol type 名稱（ours；不破壞 upstream compat）。
 從 TUI/desktop 到 universal mod：一棵 declarative tree，多個 faces。
+
+**UniView v1 support matrix**（ours，refs #840/#853）：UniView 只承載
+human + AI 一起工作需要的 components — needs-you、approve/choose、
+ask、status/badge、switch、progress/step strip、link to detail —
+不承載 detail info；detail 屬於 web pages/reports/mod pages，
+UniView 承載 decision + link。同一個 QuickJS mod 在每個支援的 face
+上不用 recompile 就能跑；不支援的 component 以 named unavailable +
+detail link 誠實 degrade，永不假裝。從產品裡 review：
+`herdr-rtui uniview`（可讀 table，`--ascii`/`--width <cols>`，尊重
+settings `"icons": "ascii"`）、`herdr-rtui uniview --json`
+（agents/scripts，schema `herdr-rtui/uniview-matrix` version 1）、
+`herdr-rtui uniview --live`（問 daemon，永不 spawn；沒有 daemon，
+或尚無 face capability declarations，都具名說明，static locked
+table 照樣顯示，exit 0），或 web dashboard `/uniview/` page
+（相同 token auth）。Code 裡一份 source data
+（`crates/herdr-rtui/src/uniview.rs`）同時餵 command、web page 與
+這張表；anti-drift test 會在不一致時 fail。Android 欄是 locked v1
+target，未驗證 — Android face UI 尚未落地，不是已存在的 UI。
+Daemon protocol 尚無 face capability declarations；`--live` 會具名
+每個缺 declaration 的 face，在該 protocol slice 落地前 drift 是
+not assessed（不是 none）。
+
+<!-- uniview-matrix:begin generated from crates/herdr-rtui/src/uniview.rs (refs #853); do not hand-edit -->
+
+| Component | TUI | Web | HUD | Android | VS Code | Guest |
+|---|---|---|---|---|---|---|
+| **Core - every face** | | | | | | |
+| text / heading / badge (`text-heading-badge`) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| status (`status`) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| button / action (`button-action`) | ✓ | ✓ | ~ | ✓ | ✓ | ✓ |
+| switch (`switch`) | ✓ | ✓ | ~ | ✓ | ✓ | ~ |
+| link to detail (`link`) | ✓ | ✓ | ~ | ✓ | ✓ | ✓ |
+| progress / step strip (`progress-step-strip`) | ✓ | ✓ | ~ | ✓ | ✓ | ✓ |
+| needs-you card (`needs-you`) | ✓ | ✓ | ~ | ✓ | ✓ | ✓ |
+| **Input - most faces** | | | | | | |
+| ask / input (`ask-input`) | ✓ | ✓ | ~ | ✓ | ✓ | ✓ |
+| textarea (`textarea`) | ✓ | ✓ | — | ✓ | ✓ | ✓ |
+| choose / picker (`choose-picker`) | ✓ | ✓ | — | ✓ | ✓ | ✓ |
+| **Layout - simple only** | | | | | | |
+| group / row / column (`group-row-column`) | ✓ | ✓ | ~ | ✓ | ✓ | ✓ |
+| short list (`short-list`) | ✓ | ✓ | ~ | ✓ | ✓ | ✓ |
+| **Face capability - not core UniView** | | | | | | |
+| canvas / flowchart full (`canvas-flowchart-full`) | ✓ | ✓ | — | ~ | ~ | ~ |
+| image / svg (`image-svg`) | ~ | ✓ | — | ✓ | ✓ | ~ |
+| pty pane (`pty-pane`) | ✓ | ~ | — | ~ | ~ | ~ |
+| panel.html (`panel-html`) | — | ✓ | — | ~ | ✓ | — |
+
+`✓` native · `~` reduced · `—` named unavailable + detail link. HUD ask/input is ✎ editor only. Android: v1 target, unverified — Android face UI not landed. In `--json`, `verified: true` means a renderer/code path exists for that face in this build, not real-device verification (HUD/VS Code/guest rows still need real-device checks); `verified: false` means target only, no face UI yet.
+
+<!-- uniview-matrix:end -->
 
 Universal mods（refs #673）：snapshot
 `mods[]` 列出每個 bundled/installed mod，含
