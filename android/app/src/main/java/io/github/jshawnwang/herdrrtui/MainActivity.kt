@@ -931,7 +931,10 @@ class MainActivity : Activity(), TerminalSessionClient, TerminalViewClient {
         }
     }
 
-    private fun brainPost(path: String, body: JSONObject, what: String) {
+    private fun brainPost(
+        path: String, body: JSONObject, what: String,
+        onSuccess: (() -> Unit)? = null,
+    ) {
         if (!brainConnected) {
             brainStatus.text = "○ brain offline — $what unavailable " +
                 "(named, not faked)"
@@ -945,7 +948,7 @@ class MainActivity : Activity(), TerminalSessionClient, TerminalViewClient {
                         JSONObject(response).optString(
                             "error", "HTTP $status"))
                 }
-                runOnUiThread { refreshBrain() }
+                runOnUiThread { onSuccess?.invoke(); refreshBrain() }
             } catch (e: Exception) {
                 runOnUiThread {
                     renderBrainOffline("$what failed: ${e.message}")
@@ -975,10 +978,12 @@ class MainActivity : Activity(), TerminalSessionClient, TerminalViewClient {
                 "(connect first)"
             return
         }
-        askInput.text.clear()
+        // Clear only after the brain accepts: offline or a
+        // failed ask keeps the typed question for retry.
         brainPost(
             "/api/space/${Uri.encode(slug)}/ask",
-            JSONObject().put("text", text), "ask")
+            JSONObject().put("text", text), "ask",
+        ) { askInput.text.clear() }
     }
 
     private fun switchDesktop() {
