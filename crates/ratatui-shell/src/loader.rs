@@ -1743,14 +1743,27 @@ globalThis.herdr = (() => {
     // Deep copy so a mod cannot mutate the shared entries.
     changelog: () => JSON.parse(JSON.stringify(
       globalThis.__rtui_changelog || [])),
-    // desktop.* (refs #820, rtui extension): daemon-core
-    // QuickJS only; observe/annotate/hud free, plan
-    // propose-only id+hash, act only after human approve
-    // exact id+hash. Thin/Android: named unavailable error.
+    // desktop.* (refs #820, C1 eyes refs #855, rtui
+    // extension): daemon-core QuickJS only;
+    // observe/annotate/hud free, plan propose-only
+    // id+hash, act only after human approve exact
+    // id+hash. Observe is grant-scoped: a human grants
+    // one window/workspace (desktop-grant verb), mods
+    // cannot grant themselves; no/expired grant, switch
+    // off, and thin/Android are named refusals.
+    // Annotate draws arrow/box/label + companion on the
+    // real overlay (ttlSecs, clear-by-id); human
+    // mark-back arrives as named desktop.mark events
+    // drained by events().
     desktop: {
-      observe: () => hostCall("desktop.observe", null),
+      observe: (spec) => hostCall("desktop.observe",
+        JSON.stringify(spec || {})),
       annotate: (spec) => hostCall("desktop.annotate",
         JSON.stringify(spec || {})),
+      clearAnnotate: (annotationId) =>
+        hostCall("desktop.clear-annotate",
+          JSON.stringify({ annotationId: String(annotationId ?? "") })),
+      events: () => hostCall("desktop.events", null),
       hud: (text) => hostCall("desktop.hud",
         JSON.stringify({ text: String(text ?? "") })),
       plan: (steps) => hostCall("desktop.plan",
