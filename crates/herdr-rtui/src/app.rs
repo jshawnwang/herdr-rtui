@@ -474,6 +474,9 @@ pub(crate) struct App {
     pub(crate) desktop_switchable: Option<bool>,
     pub(crate) desktop_reason: Option<String>,
     pub(crate) desktop_reason_short: Option<String>,
+    /// Plan needs-you count from the daemon brain
+    /// (refs #794); 0 = no strip row.
+    pub(crate) plan_needs_you: usize,
     /// #163 flags: prefix one-shot pending, and locked
     /// (only Ctrl+g intercepted; every other key incl. the
     /// prefix is reserved for the program until raw attach).
@@ -727,6 +730,7 @@ impl Default for App {
             desktop_switchable: None,
             desktop_reason: None,
             desktop_reason_short: None,
+            plan_needs_you: 0,
             prefix_pending: false,
             prefix_since: None,
             zoom: None,
