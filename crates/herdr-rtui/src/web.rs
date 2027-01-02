@@ -4324,6 +4324,29 @@ fn handle_connection(brain: &Brain, mut stream: TcpStream, port: u16) {
             }
             respond_json(&mut stream, "200 OK", &brain.snapshot_value());
         }
+        // UniView v1 support matrix page (refs #853):
+        // rendered from the same single-source data as
+        // `herdr-rtui uniview`; token auth unchanged.
+        ("GET", "/uniview/") | ("GET", "/uniview") => {
+            if !authed(brain, &req, port) {
+                respond_json(
+                    &mut stream,
+                    "401 Unauthorized",
+                    &json!({"error": "web: token required; open/copy the link from the TUI menu"}),
+                );
+                return;
+            }
+            respond(
+                &mut stream,
+                "200 OK",
+                "text/html; charset=utf-8",
+                crate::uniview::render_html().as_bytes(),
+                &[
+                    ("Content-Security-Policy", MD_SAFE_CSP.into()),
+                    ("Cache-Control", "no-store".into()),
+                ],
+            );
+        }
         ("POST", "/api/action") => {
             if !authed(brain, &req, port) {
                 respond_json(
@@ -7898,6 +7921,14 @@ mod tests {
         let dash = get("/", Some(&cookie));
         assert!(dash.contains("Needs you"));
         assert!(dash.contains("Spaces + machines"));
+        // UniView matrix page (refs #853): same token
+        // gate, same single-source data as the CLI.
+        assert!(get("/uniview/", None).contains("401"));
+        let uniview = get("/uniview/", Some(&cookie));
+        assert!(uniview.contains("200 OK"), "{uniview}");
+        assert!(uniview.contains("UniView v1 support matrix"));
+        assert!(uniview.contains("needs-you"));
+        assert!(uniview.contains("Android: v1 target, unverified"));
         // Rotate kills the old cookie at once.
         brain.rotate().unwrap();
         assert!(get("/api/snapshot", Some(&cookie)).contains("401"));

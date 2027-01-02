@@ -91,6 +91,7 @@ in sync when a feature ships or changes (refs #595).
 | Desktop HUD (daemon) | no equivalent in in-repo upstream docs (GUI UNVERIFIED) | ours: headless daemon HUD auto-on in glibc desktop builds (plain `--headless` / TUI-spawned daemon tries it; `--desktop` explicit-on, `--no-desktop` opt-out) shows rtui phase (COMMAND/HANDOVER/BLOCKED) on the vendored DeskDive HUD, dev x86_64 glibc (GLIBC ≤2.28) is the default dev download; daemon QuickJS mods get `herdr.desktop.*` observe/annotate/hud free, plan propose-only id+hash, act only after human approve exact id+hash (v1 steps annotate/hud/observe), thin/Android (musl, desktop feature off) named unavailable (#811/#820/#839); HUD Stop/pencil wired (#849): Stop = desktop runtime switch off with real release (HUD thread stops, overlay/display released, `desktop.*` named unavailable), way back via TUI menu / web card, remembered off, `--no-desktop` wins for the run, thin/Android switch disabled named; pencil Enter asks the focused space master `[ask · hud · space · human]`, Resume on BLOCKED re-checks hc |
 | Headless protocol | no equivalent in in-repo upstream docs (GUI UNVERIFIED) | `--headless` protocol v1 for frontends: 0600 Unix socket, JSON-lines `hello`/`snapshot` + `focus`/`ask`/`send`/`handover`/`space`/`open-terminal` commands + universal mods `mods[]`/`mod` open/panel declarative tree with live data + background ticker + read-only pty snapshots + backend-served panel.html escape hatch + static universal verdict in picker/`--list-mods`/install review/`--check`/`mods[]` (no mod code runs, capped Compatible, reasons named) (#617/#620/#626/#673/#686/#770/#772); internal web dashboard (ours, #782): daemon brain + browser face on 127.0.0.1:47890 + token, publish-card/report/html, declared approve/choose; space pages (ours, #784): local space working-dir `pages/` at `/localhost/<slug>/`; agent detail (ours, #786): Needs-you/Now rows link to `/localhost/agent/<slug>/`; per-space config (ours, #787): `<space>/.herdr/config.json` safe keys (`color`, `web.pages`, `web.pages_dir`, `stack_default`, pinned installed mods) over `settings.json`, web Config Space tab editor + Global tab editing `settings.json` (prefix press-to-capture, theme, `/config` scalars; unknown keys preserved, live in connected TUIs), pinned-mods TUI dock apply a named remainder (stored + validated only); agent available + ask (ours, #789): CLI register/heartbeat presence for non-pane agents + ask the space master agent from its page — [Web dashboard](#web-dashboard-refs-782) — [Headless protocol](#headless-protocol-refs-617); — [Web dashboard](#web-dashboard-refs-782) — [Headless protocol](#headless-protocol-refs-617); markdown pages (ours, #790): every `pages/*.md` renders as a readable page (`?raw=1` exact file, dashboard Static pages lists `.md` too), GitHub-like hand-rolled subset (tables/task lists/anchors/TOC, no new dependency), local-first links/images (external images click-to-open, never auto-loaded), root `README.md` index fallback serving referenced files only (no dotfiles/`.git`), `pages/*.md` raw HTML is explicit publish like `pages/*.html` while root README/reports get a safe subset + strict CSP, card bodies inline markdown only — [Web dashboard](#web-dashboard-refs-782) — [Headless protocol](#headless-protocol-refs-617) |
 | Gallery mods | herdr-app mods are the compat target; `convert-mod` audits porting | 42 bundled mods (41 runnable + converter fixture), each snapshotted in CI and labelled in `mods/README.md` for herdr-app support (yes = code-compatible, GUI unverified; no = rtui-only) — [Mods](#mods), [convert-mod](#convert-mod-auditing-a-herdr-app-mod) |
+| UniView matrix | no equivalent in in-repo upstream docs (GUI UNVERIFIED) | ours: UniView v1 component x face support matrix (TUI/Web/HUD/Android/VS Code/Guest), single source data feeding `herdr-rtui uniview [--json] [--live]`, web dashboard `/uniview/`, and the README/guide/`--skill` table with anti-drift test; Android column target unverified, `--live` names missing face capability declarations (none exist yet, drift not assessed) (#840/#853) |
 
 ## Install
 
@@ -2277,6 +2278,59 @@ Android, VS Code, roam — with honest degrade where a face cannot
 show a node. `UiNode` stays the internal protocol type name
 (ours; no upstream compat break). From TUI/desktop to universal
 mod: one declarative tree, many faces.
+
+**UniView v1 support matrix** (ours, refs #840/#853): UniView
+carries only the components human + AI need to work together —
+needs-you, approve/choose, ask, status/badge, switch,
+progress/step strip, link to detail — not detail info; detail
+belongs on web pages/reports/mod pages, UniView carries the
+decision + link. The same QuickJS mod runs on every supporting
+face without recompile; unsupported components degrade by name
+with a detail link, never faked. Review it from the product:
+`herdr-rtui uniview` (readable table, `--ascii`/`--width <cols>`,
+settings `"icons": "ascii"` respected), `herdr-rtui uniview
+--json` (agents/scripts, schema `herdr-rtui/uniview-matrix`
+version 1), `herdr-rtui uniview --live` (asks the daemon, never
+spawns one; no daemon, or no face capability declarations yet,
+is named honestly and the static locked table is still shown,
+exit 0), or the web dashboard `/uniview/` page (same token
+auth). One source data in code
+(`crates/herdr-rtui/src/uniview.rs`) feeds the command, the web
+page and this table; an anti-drift test fails if they disagree.
+The Android column is the locked v1 target, unverified —
+Android face UI has not landed, so it is not existing UI.
+Face capability declarations in the daemon protocol do not
+exist yet; `--live` names every face missing one and drift is
+not assessed (not none) until that protocol slice lands.
+
+<!-- uniview-matrix:begin generated from crates/herdr-rtui/src/uniview.rs (refs #853); do not hand-edit -->
+
+| Component | TUI | Web | HUD | Android | VS Code | Guest |
+|---|---|---|---|---|---|---|
+| **Core - every face** | | | | | | |
+| text / heading / badge (`text-heading-badge`) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| status (`status`) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| button / action (`button-action`) | ✓ | ✓ | ~ | ✓ | ✓ | ✓ |
+| switch (`switch`) | ✓ | ✓ | ~ | ✓ | ✓ | ~ |
+| link to detail (`link`) | ✓ | ✓ | ~ | ✓ | ✓ | ✓ |
+| progress / step strip (`progress-step-strip`) | ✓ | ✓ | ~ | ✓ | ✓ | ✓ |
+| needs-you card (`needs-you`) | ✓ | ✓ | ~ | ✓ | ✓ | ✓ |
+| **Input - most faces** | | | | | | |
+| ask / input (`ask-input`) | ✓ | ✓ | ~ | ✓ | ✓ | ✓ |
+| textarea (`textarea`) | ✓ | ✓ | — | ✓ | ✓ | ✓ |
+| choose / picker (`choose-picker`) | ✓ | ✓ | — | ✓ | ✓ | ✓ |
+| **Layout - simple only** | | | | | | |
+| group / row / column (`group-row-column`) | ✓ | ✓ | ~ | ✓ | ✓ | ✓ |
+| short list (`short-list`) | ✓ | ✓ | ~ | ✓ | ✓ | ✓ |
+| **Face capability - not core UniView** | | | | | | |
+| canvas / flowchart full (`canvas-flowchart-full`) | ✓ | ✓ | — | ~ | ~ | ~ |
+| image / svg (`image-svg`) | ~ | ✓ | — | ✓ | ✓ | ~ |
+| pty pane (`pty-pane`) | ✓ | ~ | — | ~ | ~ | ~ |
+| panel.html (`panel-html`) | — | ✓ | — | ~ | ✓ | — |
+
+`✓` native · `~` reduced · `—` named unavailable + detail link. HUD ask/input is ✎ editor only. Android: v1 target, unverified — Android face UI not landed. In `--json`, `verified: true` means a renderer/code path exists for that face in this build, not real-device verification (HUD/VS Code/guest rows still need real-device checks); `verified: false` means target only, no face UI yet.
+
+<!-- uniview-matrix:end -->
 
 - Universal mods (refs #673): snapshot `mods[]` is
   the backend config catalog — every bundled/installed mod

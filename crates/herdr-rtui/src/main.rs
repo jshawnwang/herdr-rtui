@@ -197,6 +197,9 @@ mod space;
 // (refs #787).
 mod space_config;
 mod status;
+// UniView v1 support matrix: single source data +
+// uniview command / web page / docs table (refs #853).
+mod uniview;
 // Static universal verdict engine + generated registry
 // tables (refs #772).
 mod verdict;
