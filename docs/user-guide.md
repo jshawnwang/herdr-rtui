@@ -79,7 +79,7 @@ in sync when a feature ships or changes (refs #595).
 | Feature | upstream (herdr-app / hc) | rtui (ours) |
 |---|---|---|
 | Config/keys/themes | shared `settings.json`/`keys.json`/themes/layouts/mods format + settings mod (herdr-app GUI UNVERIFIED); font/sounds/zoom/telemetry keys have no cell equivalent (reported, not applied) | same format + rtui-extension keys (settings table below), ASCII icon/motion escape hatches, `/config` Settings\|Keys hub (#636) — [Configuration](#configuration) |
-| JS mods | gpui-style mods, `main.js`; gallery `yes*` = code-compatible, GUI UNVERIFIED | `mod.js` (rename to install upstream) + host extensions: `herdr.bundle`, `herdr.username()` (#766), canvas/`svg()`/inline image regions, `flowchart()` cell node with host mouse pan (#690/#774), `wheel_up`/`wheel_down` areas (#774), typed `herdr.hc`/`herdr.exec`/`herdr.llmComplete`, `herdr.child` long-lived child sessions (refs #812: argv-only, LF-framed stdin/stdout for background agents/adapters, 4/mod, unload kills the process group), Pi built-in codemode proof `--codemode-proof` (fresh daemon QuickJS context, fake tools/provider only, refs #821) — [Mods](#mods), [herdr-app compat](#herdr-app-compat) |
+| JS mods | gpui-style mods, `main.js`; gallery `yes*` = code-compatible, GUI UNVERIFIED | `mod.js` (rename to install upstream) + host extensions: `herdr.bundle`, `herdr.username()` (#766), canvas/`svg()`/inline image regions, `flowchart()` cell node with host mouse pan (#690/#774), `wheel_up`/`wheel_down` areas (#774), typed `herdr.hc`/`herdr.exec`/`herdr.llmComplete`, `herdr.child` long-lived child sessions (refs #812: argv-only, LF-framed stdin/stdout for background agents/adapters, 4/mod, unload kills the process group), Pi built-in codemode proof `--codemode-proof` (fresh daemon QuickJS context, fake tools/provider only, refs #821) — [Mods](#mods), [herdr-app compat](#herdr-app-compat) , Pi durable proof `--durable-proof <dir> <start|resume|open|export-package>` (vendored pi-durable subset in daemon QuickJS over host JSONL storage, fake provider/tools, kill/resume proof only, refs #846) — [Mods](#mods), [herdr-app compat](#herdr-app-compat) |
 | Input | prefix + hotkeys, `layout.switch` | modal TYPE/COMMAND/HANDOVER, `?ask`/`@`, `/commands`, Smart Esc, Alt layers, per-agent `◆` colour (#525/#526/#457/#592); no equivalent in in-repo upstream docs (GUI UNVERIFIED) — [Using the TUI](#using-the-tui), [Keyboard, mouse, and legacy hotkeys](#keyboard-mouse-and-legacy-hotkeys) |
 | Layout | layout presets + switch | tab = pin + flagged layout (#631), space = machine + repo (worktree `↳` groups), partial/multi-stack layout-tree node with focused `prefix+c` + Stack all/Unstack toggle (#723), space stack, bookmarks, split follows visible pane to its tab, active-tab click/Alt+number restores its layout, leaving a pin lands on the pane's owning tab or main, main anchor unremovable/unrenamable, mod addressed close/select/pin resolves the owning tab, layout tree + expanded panes + restore tree persisted per layout/flagged tab (main session-only) + restart lands last active tab, inactive tab close keeps place, move/drag cannot break pins, space-stack exit uniform across tab/Alt/prefix/menu/mod paths, branch row as door (click/`j`/`k`+Enter stacks the worktree, `↳` folds only) + plain idle panes collapsed to `◆`/`○`/`!` summary counts (singular drops the number, count click expands in place, `sidebar_idle_panes: "show"` restores every row) (#768), tab-bar `+N` overflow + ≡ menu tab rows, divider mouse resize incl. beside a stack, provably-dead leaves auto-pruned from main/ordinary tabs + `?N unavailable · remove all` for flagged/pin-tab slots (#723/#497/#553/#556/#630/#639/#640/#641/#642/#643/#644/#645/#646/#300/#754/#768) — [Using the TUI](#using-the-tui), [Layouts](#layouts) |
 | Mouse | mod `.hover()`/`.cursor_pointer()` APIs (compat report) | clickable chrome, X-style hover/halo/tooltip, host button hover/pressed/active by default, bracket-free plain clickable words, right-click context menu per target (pane/tab/space/mod; program keeps right-click in TYPE body; upstream equivalent UNVERIFIED) (#301/#486/#571/#742/#780) — [Keyboard, mouse, and legacy hotkeys](#keyboard-mouse-and-legacy-hotkeys) |
@@ -2553,15 +2553,23 @@ raise is direct in-process EWMH activation (DeskDive
 (zero-install on a plain RHEL 8 desktop) and no
 synthetic taskbar/window click, which could
 toggle-minimize an already-active window. The TUI
-registers its window identity with the daemon (pid,
-`WINDOWID` when the terminal sets one, `DISPLAY`,
-Wayland-session presence); terminals that set no
-`WINDOWID` are resolved by exact ancestor-process
-window ownership (`_NET_WM_PID`), never by title
-guessing. Named outcomes, with the pane focus still
-applied: no TUI registered (launching a terminal is
-a later slice), missing window identity, several
-TUIs/windows with no unique owner (ambiguous),
+registers its verified window identity with the
+daemon (pid + process start time, so a reused pid is
+never trusted; `WINDOWID` when the terminal sets
+one; `DISPLAY`, required and parseable on both
+sides; Wayland-session presence). A window is only
+raised when ancestor-process ownership
+(`_NET_WM_PID`) confirms it — a `WINDOWID` no
+ancestor window confirms is unverified and refused,
+never raised on trust, and never by title guessing.
+Success means the window manager confirmed the
+window active/focused, not merely that activation
+was requested. Named outcomes, with the pane focus
+still applied: no TUI registered (launching a
+terminal is a later slice), missing/unverified
+window identity, several TUIs with none uniquely
+focused on the pane or several ancestor windows
+(ambiguous),
 desktop switch off / no desktop feature, Wayland
 session, a different display, or the window manager
 not confirming activation. Cards may declare a
