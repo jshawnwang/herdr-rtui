@@ -876,7 +876,9 @@ mod tests {
             "skills/herdr-rtui/SKILL.md",
         ] {
             let text = std::fs::read_to_string(root.join(rel))
-                .unwrap_or_else(|e| panic!("read {rel}: {e}"));
+                .unwrap_or_else(|e| panic!("read {rel}: {e}"))
+                // Windows checkout may be CRLF; table is LF.
+                .replace("\r\n", "\n");
             assert!(
                 text.contains(table),
                 "{rel} missing generated UniView matrix table; \
