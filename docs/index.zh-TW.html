@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>herdr-rtui — herdr-core 的 Ratatui 終端機用戶端</title>
-<meta name="description" content="快速的字元格終端機用戶端，給 herdr-core 用，支援 QuickJS mods、web dashboard 與 UniView。無 GPU、可透過 SSH 使用。在瀏覽器即時試用，或下載最新穩定版／滾動 dev 版。">
+<meta name="description" content="快速的字元格終端機用戶端，給 herdr-core 用，支援 JavaScript mods。無 GPU、可透過 SSH 使用。在瀏覽器即時試用，或下載最新穩定版／滾動 dev 版。">
 <link rel="icon" href="assets/logo-icon.png">
 <link rel="alternate" hreflang="en" href="index.html">
 <link rel="alternate" hreflang="zh-Hant-TW" href="index.zh-TW.html">
@@ -103,10 +103,9 @@ footer{color:var(--muted);font-size:.88rem;margin-top:2rem}
   <main>
   <section id="home" data-pane="home" class="on">
     <h1 class="slogan">終端機優先，桌面感知。</h1>
-    <p class="subslogan">GUI 很好，但我們是 CLI 派的 — v0.3 魔法：終端機裡的 QuickJS mods、web dashboard、每個 face 上的 UniView，還有 DeskDive 桌面 HUD（還是夢 ✨）。</p>
+    <p class="subslogan">GUI 很好，但我們是 CLI 派的 — 現在加上桌面 HUD 階段、QuickJS 移入 core、thin TUI 即將到來（roadmap）。</p>
     <div class="shiny">
       <a class="c1" href="#try" data-goto="try">✦ 瀏覽器裡的真 Linux</a>
-      <a class="c2" href="#features" data-goto="features">✨ v0.3 魔法：QuickJS + 終端機 · web · UniView · DeskDive 夢</a>
       <a class="c3" href="#story" data-goto="story">📱 Android app · dev</a>
       <a class="c4" href="#mods" data-goto="mods">🎮 Game Boy mod</a>
       <a class="c5" href="#story" data-goto="story">🤝 分享單一 pane · 有範圍·會過期·可撤銷 · 展望</a>
@@ -114,24 +113,7 @@ footer{color:var(--muted);font-size:.88rem;margin-top:2rem}
       <a class="c7" href="#mods" data-goto="mods">🧩 JS mods，hot reload</a>
       <a class="c8" href="#story" data-goto="story">🐶 Dogfood：同一個 agent、同一個 pane</a>
     </div>
-    <figure class="v03-video">
-      <video autoplay muted loop playsinline preload="metadata" poster="assets/v03-trial-poster.png" width="1280" height="720" aria-label="herdr-rtui v0.3 預覽分鏡：一個 daemon 大腦，許多 face — 示意圖，不是真實錄影">
-        <source src="assets/v03-trial.webm" type="video/webm">
-        <source src="assets/v03-trial.mp4" type="video/mp4">
-        <track kind="captions" src="assets/v03-trial.en.vtt" srclang="en" label="English">
-        <track kind="captions" src="assets/v03-trial.zh-TW.vtt" srclang="zh-TW" label="繁體中文" default>
-      </video>
-      <figcaption class="muted">預覽分鏡 — 示意圖，<strong>不是真實錄影</strong>。正式 v0.3.0 後以 45 秒真實 hc-live 影片（TUI + web dashboard + DeskDive）取代；最新正式版仍是 v0.2.15。</figcaption>
-    </figure>
-    <h2>✨ v0.3 的魔法 — 一個 daemon 大腦，許多 face</h2>
-    <p>Upstream herdr-app 的 mods 住在 GUI 裡。我們保留同一個 QuickJS mod package，加上 CLI 派真正坐在前面的 face — 終端機優先，想要時用 web，桌面等它值得時再說。底下同一個 herdr-core，mod 相容性是算出來的 verdict，不是承諾。<span class="muted">（Upstream GUI 比較在 repo 內 UNVERIFIED。）</span></p>
-    <div class="grid">
-    <div class="card"><h3>⌨ QuickJS + 終端機</h3><p>同一個 <code>mod.json</code> + <code>main.js</code>、ES imports、hot reload — 用 character cells 渲染。SSH、headless、不用 GPU、static musl。GUI 現在是選配。</p></div>
-    <div class="card"><h3>🌐 Web dashboard</h3><p>daemon 的 web face，在 <code>127.0.0.1</code> + token：Needs-you / Now / Spaces、declarative cards、approve/choose、config editor（ours，refs #782）。</p></div>
-    <div class="card"><h3>🧩 UniView</h3><p>mod view 定義一次；TUI、web、desktop HUD、Android、VS Code、roam 各自渲染 — face 顯示不了的 node 誠實 degrade（refs #840）。</p></div>
-    <div class="card"><h3>✨ DeskDive — 還是夢</h3><p>Vendored 桌面 HUD 顯示 COMMAND/HANDOVER/BLOCKED，今天僅觀察/階段。夢想是：agent 看得到、指得到，而且只在你核准 exact plan 後才行動（refs #811、#820）。真實桌面/Wayland/IME UNVERIFIED。</p></div>
-    </div>
-    <p><strong>0.3.0 開發中。</strong>最新正式版仍是 v0.2.15 — 尚無 0.3.0 tag/npm。終端機仍是第一級 face；glibc desktop build 中 plain <code>--headless</code> 自動嘗試 HUD，<code>--no-desktop</code> 關閉（refs #839）。Roadmap，標示尚未出貨：QuickJS mods 移入 daemon core、thin TUI、Pi built-in。</p>
+    <p><strong>0.3.0 開發中 — daemon 是大腦，許多 face。</strong>GUI 很好，但我們是 CLI 派的：daemon 是大腦，TUI / web / desktop 是它的 face。DeskDive 以 crate 形式 vendored，daemon 在 glibc desktop build 中 plain <code>--headless</code> 自動嘗試把 rtui 階段（COMMAND/HANDOVER/BLOCKED）顯示在桌面 HUD 上（<code>--no-desktop</code> 關閉，refs #839；僅觀察/階段）；終端機仍是第一級 face。最新正式版仍是 v0.2.15 — 尚無 0.3.0 tag/npm。Roadmap：QuickJS mods 移入 daemon core、thin TUI、Pi built-in（標示為 roadmap，尚未出貨）。</p>
     <p>剛開始自己 dogfood — 真的很喜歡。Static musl binary、內建 hc、內建 JS mods（也能自己寫）、split panes、鍵盤優先 + 滑鼠友善。不用安裝，在瀏覽器裡試真的 hc + 真的 shell。</p>
     <div class="buttons">
       <a href="try.html">▶ 在瀏覽器試真的 hc + shell</a>
@@ -161,15 +143,13 @@ footer{color:var(--muted);font-size:.88rem;margin-top:2rem}
     <a href="#home" data-goto="home"><img class="preview" src="assets/v03-trial-poster.png" alt="herdr-rtui v0.3 預覽分鏡 poster — 示意圖，不是真實錄影"></a>
     <p>同一個 herdr-core，輕很多：character cells、static musl binary、內建 hc 自動啟動。Split panes、tabs、spaces — 鍵盤優先、滑鼠友善的 chrome，還有內建 JavaScript mods。處處同一套詞彙：<strong>pane</strong> 是 <strong>machine</strong> 上的真實終端機；<strong>space</strong> 是 machine + repo（git 外是 exact dir），衍生而來，worktree 是裡面的 <strong>↳ branch</strong> group；<strong>tab</strong> 是 pin（一個 pane）或 layout（多個 pane）；<strong>stack</strong> 是 layout tree 裡的 node（partial/multi-stack，refs #723）；<code>prefix+f</code> 把 split pane 浮成視窗蓋在 tiled area 上（每分頁一個，refs #667）；<strong>main</strong> 是綠球旁的單 pane tab，跟隨 sidebar。分頁很多時以 <code>+N</code> overflow 標記 windowing；≡ 選單把每個分頁列為切換列，編號超過 9 的分頁仍到得了（refs #646）。</p>
     <div class="grid">
-    <div class="card"><h3>⌨ QuickJS + 終端機</h3><p>Upstream 式 QuickJS mods，支援 ES imports：<code>import { terminals } from "herdr"</code>、<code>"ratatui-shell"</code> 的 builders、熱重載 — 在 character cells 裡、透過 SSH、不用 GPU。GUI 是選配。</p></div>
-    <div class="card"><h3>🌐 Web dashboard</h3><p>daemon web face，在 <code>127.0.0.1</code> + token（ours，refs #782）：Needs-you / Now / Spaces、declarative cards、declared approve/choose、space + global config editor、附 Stop 的 desktop card。</p></div>
-    <div class="card"><h3>🧩 UniView</h3><p>mod view 定義一次，每個 face 都渲染 — TUI、web、desktop HUD、Android、VS Code、roam — face 顯示不了的 node 誠實 degrade；<code>UiNode</code> 維持 internal（refs #840）。</p></div>
+    <div class="card"><h3>JS mods</h3><p>支援 ES imports 的 QuickJS mods：<code>import { terminals } from "herdr"</code>、<code>"ratatui-shell"</code> 的 builders、熱重載。</p></div>
     <div class="card"><h3>PTY pane</h3><p>選取終端機、聚焦其 pane、讀取即時輸出、送回整行。</p></div>
     <div class="card"><h3>Async mods</h3><p>Render-function mods、計時器、<code>sleep()</code>、top-level await — 有邊界，失控 mod 不能 hang 住 UI。</p></div>
     <div class="card"><h3>即時事件</h3><p>真實的 <code>events.subscribe</code> 訂閱，含 heartbeat 與重連。</p></div>
     <div class="card"><h3>點擊派發</h3><p>按鈕可點擊；鍵盤與滑鼠都能用。</p></div>
     <div class="card"><h3>Headless protocol</h3><p><code>--headless</code> 服務其他 frontend（0600 Unix socket、JSON-lines snapshot + focus/ask/send/handover commands + UniView universal view（定義一次、每個 face、誠實 degrade；UiNode internal）+ universal mods badge/state/commands + declarative panel tree（button/input/image/group/canvas/pty snapshot，含 live data + background ticker + async hc/exec/llm、project mods trust-gated））——VS Code extension 在 <code>vscode/</code>。</p></div>
-    <div class="card"><h3>✨ DeskDive HUD — 還是夢（0.3.0 dev）</h3><p>Vendored DeskDive crate 在 daemon 內：glibc desktop build 中 plain <code>--headless</code> 自動嘗試 HUD（<code>--no-desktop</code> 關閉），顯示來自 daemon 狀態的 COMMAND/HANDOVER/BLOCKED。Dev x86_64 即該 glibc build（GLIBC ≤2.28）；aarch64/Android 維持 musl、desktop feature 關閉。Thin TUI 維持 static musl、無 GUI stack。真實桌面/Wayland/IME UNVERIFIED。</p></div>
+    <div class="card"><h3>Desktop HUD（0.3.0 dev）</h3><p>Vendored DeskDive crate 在 daemon 內：glibc desktop build 中 plain <code>--headless</code> 自動嘗試 HUD（<code>--no-desktop</code> 關閉），顯示來自 daemon 狀態的 COMMAND/HANDOVER/BLOCKED。Dev x86_64 即該 glibc build（GLIBC ≤2.28）；aarch64/Android 維持 musl、desktop feature 關閉。Thin TUI 維持 static musl、無 GUI stack。真實桌面/Wayland/IME UNVERIFIED。</p></div>
     <div class="card"><h3>Snapshot CI</h3><p>GitHub Actions 每次 push 渲染文字 snapshot 並錄製 asciinema cast。</p></div>
     </div>
   </section>
@@ -233,13 +213,13 @@ mkdir -p herdr-rtui-dev &amp;&amp; tar xzf herdr-rtui-dev.tar.gz -C herdr-rtui-d
       <li>Roam guest Participant UI sub-slice 1c（refs #832）：guest rtui header 顯示 roster 與 role（P/V）、participant marks 在 pane 內畫 ✚、declared mod actions 為數字鍵（desktop/pane-input effects 永不提供；confirm actions 先問 y/n）、<code>?</code> 開 private ?ask draft（Enter 前只在本機，Esc 取消）且 own-agent thread 在 footer、<code>m</code>/click mark、<code>M</code> 清除 marks、viewer 按鍵在 footer 具名拒絕、revoke/expiry 清除 guest cache + draft 並顯示 access-ended 而非 tab。UNVERIFIED：真實第二裝置、Android/browser guest、Windows guest。</li>
       <li>Roam host surface sub-slice 1d（refs #832）：tab-share daemon 以 PanelHost 主持 included mods 一次（QuickJS 在 host 端）、relay panel 給 guest，並在 descriptor 檢查後把 queued participant clicks dispatch 給 mod handler；catalog 找不到的 mod 在 daemon log 具名。Host owner-client helpers：roster（role/expiry/marks）、per-guest revoke、Participant invite（可選 bound ?ask agent）。Own-vs-upstream Sharing 列與 sharing docs 已同步 SKILL.md、README EN/zh-TW 與 user guide。Authored descriptor role/effect/confirm 穿過 PanelHost panel rows（editor/desktop actions 對 Participant 保持受限，end-to-end 測試）。具名 remainders：function handlers 的 compat-click descriptor ids 每次 render 改變、project mods 尚未 daemon-hosted。UNVERIFIED：真實第二裝置、Windows daemon。</li>
       <li>主頁 v0.3 預覽影片（refs #847）：layout-1 首頁 embed（autoplay muted loop、poster、WebVTT EN/zh-TW 字幕、reduced-motion fallback），內容為已標示的示意 pipeline trial — 不是真實錄影；正式 v0.3.0 後以 45 秒真實 hc-live 影片取代（最新正式版 v0.2.15）。功能頁 asciinema 連結改為 trial poster。UNVERIFIED：live Pages autoplay/字幕渲染、真實桌面 HUD 錄影。</li>
+      <li>Web <strong>Show rtui</strong> raise 既有 terminal window（refs #852）：dashboard/agent 頁在 focus 旁的按鈕先送 <code>focus.request</code>（pane 以 COMMAND 聚焦），daemon 再以 in-process EWMH（DeskDive <code>focus_window_by_id</code>、無 <code>wmctrl</code>、無合成點擊）activate 該 TUI 的確切 terminal window 並切換 workspace。TUI 註冊 pid + <code>WINDOWID</code>/<code>DISPLAY</code>/Wayland identity；ancestor-process window ownership 解析未設定 <code>WINDOWID</code> 的 terminal；no-TUI、missing、ambiguous、desktop-off、Wayland 都具名，永不猜 window。Launch-if-closed 為後續 slice。UNVERIFIED：真實 MATE/RHEL 8 window-manager verdict、Wayland activation、Windows/macOS/Android。</li>
     </ul>
     <h3>變更</h3>
     <ul>
       <li>貢獻流程改為「human judges, -R closes」（refs #824）：bug report 與 feature/architecture discuss 的 issue templates、SECURITY.md 私下回報管道、區分清單的 labels（<code>user-reported</code>、<code>needs-judge</code>、<code>agent-task</code>）、claim-before-building 規則，以及較輕的首次貢獻路徑。僅文件/templates，無行為變更。UNVERIFIED: 合併前 live template rendering 未驗證。</li>
       <li>Dev 預設改為 x86_64 glibc desktop build（AlmaLinux 8 等級、GLIBC ≤2.28、內建 desktop feature），取代 x86_64 musl 成為滾動 dev 下載；daemon HUD 預設自動開啟：plain <code>--headless</code> 與 TUI 啟動的 daemon 會嘗試，<code>--desktop</code> 為明確開啟（無 feature 時具名 hard error），<code>--no-desktop</code> 關閉，無 display 時具名記錄且 daemon 繼續服務（refs #839）。aarch64 musl try-page 資產、Windows dev 與正式版矩陣不變；Android 維持 musl、desktop feature 關閉、無 dev APK。UNVERIFIED：真實桌面執行、Wayland/COSMIC、IME、Windows/macOS/Android 介面。</li>
       <li>UniView 是 universal view 的公開名稱（refs #840）：定義一次、每個 face 渲染、誠實 degrade；UiNode 保留 internal protocol type。</li>
-      <li>主頁 v0.3 魔法 refactor（refs #847）：首頁改以四大支柱領軍 — QuickJS + 終端機、web dashboard（ours，refs #782）、UniView（refs #840）、DeskDive 桌面 HUD 標示還是夢（refs #811）— EN/zh-TW parity，功能 cards + 架構 UniView strip 同步更新，並還原被後續 stale-branch merge 弄掉的 layout-1 首頁 trial 影片 figure（assets/Pages copy 完好）。Upstream GUI 比較在 repo 內 UNVERIFIED。UNVERIFIED：live Pages 渲染/autoplay、真實桌面 HUD。</li>
     </ul>
     <h3>修正</h3>
     <ul>
@@ -279,10 +259,9 @@ export default v_flex(
       <div style="border:2px solid #8fa3bf;border-radius:10px;padding:.5rem .8rem"><small style="color:#8fa3bf">Rio · 你坐的位置</small><br><strong>你的終端機</strong> — 鍵盤優先，打字永不被偷</div>
       <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:.5rem">
         <div style="border:2px solid #39ff14;border-radius:10px;padding:.5rem .8rem"><small style="color:#39ff14">ours · TUI face</small><br><strong>下面是 Ratatui</strong><br>Zellij style 只在這裡：panes、tabs、stack、sidebar</div>
-        <div style="border:2px solid #00d4ff;border-radius:10px;padding:.5rem .8rem"><small style="color:#00d4ff">ours · web face</small><br><strong>Web dashboard</strong><br>127.0.0.1 + token、Needs-you/cards、approve/choose（ours，refs #782）</div>
-        <div style="border:2px solid #c792ea;border-radius:10px;padding:.5rem .8rem"><small style="color:#c792ea">DeskDive vendored · desktop face</small><br><strong>Desktop HUD — 還是夢 ✨</strong><br>階段 COMMAND/HANDOVER/BLOCKED，僅觀察（0.3.0 dev）</div>
+        <div style="border:2px solid #00d4ff;border-radius:10px;padding:.5rem .8rem"><small style="color:#00d4ff">ours · web face</small><br><strong>Dashboard</strong><br>本機 web face、declarative cards、approve/choose</div>
+        <div style="border:2px solid #c792ea;border-radius:10px;padding:.5rem .8rem"><small style="color:#c792ea">DeskDive vendored · desktop face</small><br><strong>Desktop HUD</strong><br>階段 COMMAND/HANDOVER/BLOCKED，僅觀察（0.3.0 dev）</div>
       </div>
-      <div style="border:2px solid #0f9b8e;border-radius:10px;padding:.5rem .8rem"><small style="color:#0f9b8e">ours · UniView</small><br><strong>定義一次，每個 face 都渲染</strong> — 誠實 degrade，沒有 silent no-op（refs #840）</div>
       <div style="border:2px solid #ffc440;border-radius:10px;padding:.5rem .8rem"><small style="color:#ffc440">ours · daemon 大腦</small><br><strong>Headless daemon</strong> — 一個大腦，每個 face 渲染它；QuickJS mods 移入 core 是 roadmap，尚未出貨</div>
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:.5rem">
         <div style="border:2px solid #8fa3bf;border-radius:10px;padding:.5rem .8rem"><small style="color:#8fa3bf">upstream · herdr-core (hc)</small><br><strong>Live terminals + agents</strong><br>狀態留在這裡，face 保持 thin</div>

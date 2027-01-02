@@ -89,7 +89,7 @@ in sync when a feature ships or changes (refs #595).
 | Pinned/dir/project mods | no equivalent in in-repo upstream docs (GUI UNVERIFIED) | pinned mods (up to 4, badge, hidden-running, #557); dir mods badge on cd-in (#576); project mods in `.herdr-mods/` with trust prompt, `"primary": true` chooses the badge (#582/#598) — [Mod discovery](#mod-discovery) |
 | DeskDive applet | no equivalent in in-repo upstream docs (GUI UNVERIFIED) | ours: pinned dock mod remote-controls a separate pinned DeskDive process over MCP, observe-only slice 1 (status dot colour-wins, discovery config→PATH→beside rtui, semantic-first observe, dashboard card; no actuation) (#796) |
 | Desktop HUD (daemon) | no equivalent in in-repo upstream docs (GUI UNVERIFIED) | ours: headless daemon HUD auto-on in glibc desktop builds (plain `--headless` / TUI-spawned daemon tries it; `--desktop` explicit-on, `--no-desktop` opt-out) shows rtui phase (COMMAND/HANDOVER/BLOCKED) on the vendored DeskDive HUD, dev x86_64 glibc (GLIBC ≤2.28) is the default dev download; daemon QuickJS mods get `herdr.desktop.*` observe/annotate/hud free, plan propose-only id+hash, act only after human approve exact id+hash (v1 steps annotate/hud/observe), thin/Android (musl, desktop feature off) named unavailable (#811/#820/#839); HUD Stop/pencil wired (#849): Stop = desktop runtime switch off with real release (HUD thread stops, overlay/display released, `desktop.*` named unavailable), way back via TUI menu / web card, remembered off, `--no-desktop` wins for the run, thin/Android switch disabled named; pencil Enter asks the focused space master `[ask · hud · space · human]`, Resume on BLOCKED re-checks hc |
-| Headless protocol | no equivalent in in-repo upstream docs (GUI UNVERIFIED) | `--headless` protocol v1 for frontends: 0600 Unix socket, JSON-lines `hello`/`snapshot` + `focus`/`ask`/`send`/`handover`/`space`/`open-terminal` commands + universal mods `mods[]`/`mod` open/panel declarative tree with live data + background ticker + read-only pty snapshots + backend-served panel.html escape hatch + static universal verdict in picker/`--list-mods`/install review/`--check`/`mods[]` (no mod code runs, capped Compatible, reasons named) (#617/#620/#626/#673/#686/#770/#772); internal web dashboard (ours, #782): daemon brain + browser face on 127.0.0.1:47890 + token, publish-card/report/html, declared approve/choose; space pages (ours, #784): local space working-dir `pages/` at `/localhost/<slug>/`; agent detail (ours, #786): Needs-you/Now rows link to `/localhost/agent/<slug>/`; per-space config (ours, #787): `<space>/.herdr/config.json` safe keys (`color`, `web.pages`, `web.pages_dir`, `stack_default`, pinned installed mods) over `settings.json`, web Config Space tab editor + Global tab editing `settings.json` (prefix press-to-capture, theme, `/config` scalars; unknown keys preserved, live in connected TUIs), pinned-mods TUI dock apply a named remainder (stored + validated only); agent available + ask (ours, #789): CLI register/heartbeat presence for non-pane agents + ask the space master agent from its page — [Web dashboard](#web-dashboard-refs-782) — [Headless protocol](#headless-protocol-refs-617); — [Web dashboard](#web-dashboard-refs-782) — [Headless protocol](#headless-protocol-refs-617); markdown pages (ours, #790): every `pages/*.md` renders as a readable page (`?raw=1` exact file, dashboard Static pages lists `.md` too), GitHub-like hand-rolled subset (tables/task lists/anchors/TOC, no new dependency), local-first links/images (external images click-to-open, never auto-loaded), root `README.md` index fallback serving referenced files only (no dotfiles/`.git`), `pages/*.md` raw HTML is explicit publish like `pages/*.html` while root README/reports get a safe subset + strict CSP, card bodies inline markdown only — [Web dashboard](#web-dashboard-refs-782) — [Headless protocol](#headless-protocol-refs-617) |
+| Headless protocol | no equivalent in in-repo upstream docs (GUI UNVERIFIED) | `--headless` protocol v1 for frontends: 0600 Unix socket, JSON-lines `hello`/`snapshot` + `focus`/`ask`/`send`/`handover`/`space`/`open-terminal` commands + universal mods `mods[]`/`mod` open/panel declarative tree with live data + background ticker + read-only pty snapshots + backend-served panel.html escape hatch + static universal verdict in picker/`--list-mods`/install review/`--check`/`mods[]` (no mod code runs, capped Compatible, reasons named) (#617/#620/#626/#673/#686/#770/#772); internal web dashboard (ours, #782): daemon brain + browser face on 127.0.0.1:47890 + token, publish-card/report/html, declared approve/choose; space pages (ours, #784): local space working-dir `pages/` at `/localhost/<slug>/`; agent detail (ours, #786): Needs-you/Now rows link to `/localhost/agent/<slug>/`; per-space config (ours, #787): `<space>/.herdr/config.json` safe keys (`color`, `web.pages`, `web.pages_dir`, `stack_default`, pinned installed mods) over `settings.json`, web Config Space tab editor + Global tab editing `settings.json` (prefix press-to-capture, theme, `/config` scalars; unknown keys preserved, live in connected TUIs), pinned-mods TUI dock apply a named remainder (stored + validated only); agent available + ask (ours, #789): CLI register/heartbeat presence for non-pane agents + ask the space master agent from its page — [Web dashboard](#web-dashboard-refs-782) — [Headless protocol](#headless-protocol-refs-617); — [Web dashboard](#web-dashboard-refs-782) — [Headless protocol](#headless-protocol-refs-617); markdown pages (ours, #790): every `pages/*.md` renders as a readable page (`?raw=1` exact file, dashboard Static pages lists `.md` too), GitHub-like hand-rolled subset (tables/task lists/anchors/TOC, no new dependency), local-first links/images (external images click-to-open, never auto-loaded), root `README.md` index fallback serving referenced files only (no dotfiles/`.git`), `pages/*.md` raw HTML is explicit publish like `pages/*.html` while root README/reports get a safe subset + strict CSP, card bodies inline markdown only — [Web dashboard](#web-dashboard-refs-782) — [Headless protocol](#headless-protocol-refs-617); Show rtui (ours, #852): dashboard/agent-page button beside focus — focus.request moves the TUI to the pane in COMMAND, then the daemon raises that TUI's exact terminal window and switches workspace via in-process EWMH (DeskDive focus_window_by_id, no wmctrl, no synthetic click); the TUI registers pid + WINDOWID/DISPLAY/Wayland identity, ancestor-process window ownership resolves terminals that set no WINDOWID, and no-TUI/missing/ambiguous/desktop-off/Wayland outcomes are named, never a guessed window; launch-if-closed is a later slice; real MATE/RHEL 8 verdict UNVERIFIED; |
 | Gallery mods | herdr-app mods are the compat target; `convert-mod` audits porting | 41 bundled mods (40 runnable + converter fixture), each snapshotted in CI and labelled in `mods/README.md` for herdr-app support (yes = code-compatible, GUI unverified; no = rtui-only) — [Mods](#mods), [convert-mod](#convert-mod-auditing-a-herdr-app-mod) |
 
 ## Install
@@ -2533,14 +2533,41 @@ with the restart route, never silently served.
   mods, registered frontends). Live over WebSocket from
   the same headless snapshot — no second brain, the web
   never talks to hc directly. Source + stale are labelled.
-- Interaction: read + focus + ack + declared
-  approve/decline/choose, plus ask-the-space-agent
+- Interaction: read + focus + **Show rtui** + ack +
+  declared approve/decline/choose, plus ask-the-space-agent
   from its own page (below). The one form is the
   Config Space tab below (safe keys only); no
   free-text send to an arbitrary pane, no
   terminal-in-browser, no generic exec. A generic
   blocked pane (no card) gets focus/ack only; no keys
   are ever guessed into a terminal.
+
+**Show rtui** (refs #852) sits beside focus on
+dashboard Needs-you/Now rows and the agent page:
+clicking it first sends the existing `focus.request`
+(the TUI moves to the pane in COMMAND, typing never
+stolen), then the daemon raises that TUI's exact
+terminal window and switches to its workspace. The
+raise is direct in-process EWMH activation (DeskDive
+`focus_window_by_id`): no `wmctrl` helper to install
+(zero-install on a plain RHEL 8 desktop) and no
+synthetic taskbar/window click, which could
+toggle-minimize an already-active window. The TUI
+registers its window identity with the daemon (pid,
+`WINDOWID` when the terminal sets one, `DISPLAY`,
+Wayland-session presence); terminals that set no
+`WINDOWID` are resolved by exact ancestor-process
+window ownership (`_NET_WM_PID`), never by title
+guessing. Named outcomes, with the pane focus still
+applied: no TUI registered (launching a terminal is
+a later slice), missing window identity, several
+TUIs/windows with no unique owner (ambiguous),
+desktop switch off / no desktop feature, Wayland
+session, a different display, or the window manager
+not confirming activation. Cards may declare a
+`show-rtui` action with a `pane`, labelled
+**Show rtui** by default. Real MATE/RHEL 8 verdict
+is the owner's; Xvfb evidence is fixture-only.
 
 Publish (agent/tool, same shape later for mods):
 
@@ -2566,7 +2593,7 @@ title <=120, status `needs-you|working|done|info|error`,
 body <=16KiB inline markdown only (bold/italic/code/
 link/line breaks; no headings, tables, images, or raw
 HTML), declared actions
-`focus|ack|approve|decline|choose` (<=8, choose options
+`focus|show-rtui|ack|approve|decline|choose` (<=8, choose options
 <=8), optional `ttl_secs`, <=200 cards/session. The brain
 stamps real source + time; a publisher-supplied source is
 ignored. Markdown reports <=256KiB render with the
