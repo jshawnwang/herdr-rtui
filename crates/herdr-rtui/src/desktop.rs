@@ -547,6 +547,9 @@ type OverlayFactory = Arc<
 
 enum HudCommand {
     Phase(DesktopPhase),
+    /// Explicit back-to-pill (empty Enter / Esc):
+    /// exits editing, clears notice, presents phase.
+    PresentPhase(DesktopPhase),
     Editing,
     Notice(String),
     Shutdown,
@@ -1190,7 +1193,7 @@ impl DesktopRuntime {
                 HudAction::PresentPhase => {
                     let phase =
                         self.inner.lock().unwrap().machine.phase;
-                    self.send_hud(HudCommand::Phase(phase));
+                    self.send_hud(HudCommand::PresentPhase(phase));
                 }
                 HudAction::Notice(text) => self.notice(text),
                 HudAction::Ask(text) => {
@@ -1564,6 +1567,18 @@ fn hud_thread(
                         phase.hud_text(),
                     );
                 }
+            }
+            Ok(HudCommand::PresentPhase(next)) => {
+                phase = next;
+                editing = false;
+                notice = None;
+                present(
+                    &overlay,
+                    &mut revision,
+                    &mut shown,
+                    pill_for(phase),
+                    phase.hud_text(),
+                );
             }
             Ok(HudCommand::Editing) => {
                 editing = true;
