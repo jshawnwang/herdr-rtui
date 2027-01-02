@@ -350,10 +350,9 @@ struct Layout {
     back: Vec<bool>,
     /// Side-return lane per back edge (edge order).
     lane: Vec<usize>,
-    /// Left gutter width reserved for side returns
-    /// (0 when the graph has no back edge).
-    gutter: i32,
-    /// Label zone width inside the gutter, left of lanes.
+    /// Label zone width inside the side-return gutter,
+    /// left of lanes (gutter width is folded into
+    /// `width` and box x offsets).
     label_w: i32,
 }
 
@@ -446,7 +445,6 @@ fn layout(node: &UiNode, area_w: i32) -> Layout {
             height: 0,
             back: Vec::new(),
             lane: Vec::new(),
-            gutter: 0,
             label_w: 0,
         };
     }
@@ -614,7 +612,6 @@ fn layout(node: &UiNode, area_w: i32) -> Layout {
         height,
         back,
         lane,
-        gutter,
         label_w,
     }
 }
@@ -1466,10 +1463,11 @@ mod tests {
         assert_eq!(lay.boxes[1].y, 5, "check directly below start");
         assert_eq!(lay.boxes[2].y, 10, "decision below check");
         assert_eq!(lay.back.iter().filter(|b| **b).count(), 1);
-        assert!(lay.gutter > 0, "side-return gutter reserved");
+        assert!(lay.boxes.iter().map(|b| b.x).min().unwrap() >= 10,
+                "side-return gutter reserved");
         // Acyclic sample keeps the old layout: no gutter.
         let plain = layout(&sample(), 100);
-        assert_eq!(plain.gutter, 0);
+        assert_eq!(plain.label_w, 0, "acyclic: no gutter");
         assert!(plain.back.iter().all(|b| !b));
         for w in [60u16, 80, 100] {
             let (text, hb, _t) = draw(&tree, w, 30, &PaneStyle::default());
