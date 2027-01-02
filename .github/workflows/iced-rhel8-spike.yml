@@ -1,0 +1,131 @@
+name: Iced RHEL 8 spike
+
+on:
+  pull_request:
+    paths:
+      - "spikes/iced-desktop-pill/**"
+      - ".github/workflows/iced-rhel8-spike.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: iced-rhel8-spike-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  spike:
+    name: Iced pill (AlmaLinux 8 container)
+    runs-on: ubuntu-latest
+    container: almalinux:8
+    env:
+      BIN: spikes/iced-desktop-pill/target/release/iced-desktop-pill
+    steps:
+      - name: Install build and smoke-test dependencies
+        run: |
+          dnf install -y \
+            gcc pkgconfig perl make git tar gzip binutils file \
+            procps-ng ca-certificates \
+            xorg-x11-server-Xvfb \
+            libxkbcommon libxkbcommon-x11 \
+            libX11 libXcursor libXrandr libXi \
+            dejavu-sans-fonts
+          # CJK font for the label, best effort: package name varies by repo.
+          dnf install -y google-noto-sans-cjk-ttc-fonts \
+            || dnf install -y wqy-zenhei-fonts \
+            || echo "no CJK font package available; label may render as tofu"
+
+      - uses: actions/checkout@v4
+
+      - name: Install Rust (minimal stable)
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+            | sh -s -- -y --profile minimal --default-toolchain stable
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - name: Build release (locked)
+        working-directory: spikes/iced-desktop-pill
+        run: |
+          rustc --version
+          cargo --version
+          cargo build --release --locked
+
+      - name: Verify glibc ceiling, linkage and dlopen names
+        run: |
+          file "$BIN"
+          ls -lh "$BIN"
+          echo "--- DT_NEEDED ---"
+          readelf -d "$BIN" | grep NEEDED
+          echo "--- ldd ---"
+          ldd "$BIN"
+          if ldd "$BIN" | grep -q "not found"; then
+            echo "FAIL: unresolved shared library"
+            exit 1
+          fi
+          echo "--- GLIBC symbol versions ---"
+          objdump -T "$BIN" | grep -o 'GLIBC_[0-9][0-9.]*' | sort -Vu
+          max_glibc=$(objdump -T "$BIN" | grep -o 'GLIBC_[0-9][0-9.]*' \
+            | sed 's/^GLIBC_//' | sort -V | tail -n 1)
+          echo "max GLIBC: $max_glibc"
+          if [ "$(printf '%s\n2.28\n' "$max_glibc" | sort -V | tail -n 1)" != "2.28" ]; then
+            echo "FAIL: max GLIBC $max_glibc exceeds 2.28"
+            exit 1
+          fi
+          echo "--- runtime dlopen candidate names (all lib*.so strings) ---"
+          strings "$BIN" | grep -Eo 'lib[A-Za-z0-9_+-]+\.so(\.[0-9]+)?' | sort -u | tee /tmp/dlopen.txt
+          for lib in libxkbcommon.so.0 libxkbcommon-x11.so.0; do
+            if ! grep -qx "$lib" /tmp/dlopen.txt; then
+              echo "FAIL: $lib dlopen name not found in binary"
+              exit 1
+            fi
+          done
+
+      - name: Xvfb smoke run
+        run: |
+          Xvfb :99 -screen 0 1024x768x24 > /tmp/xvfb.log 2>&1 &
+          xvfb_pid=$!
+          sleep 2
+          DISPLAY=:99 "$BIN" > /tmp/pill.log 2>&1 &
+          pill_pid=$!
+          sleep 5
+          if ! kill -0 "$pill_pid" 2>/dev/null; then
+            echo "FAIL: pill exited during smoke run"
+            cat /tmp/pill.log || true
+            kill "$xvfb_pid" 2>/dev/null || true
+            exit 1
+          fi
+          echo "pill still running after 5s (pid $pill_pid)"
+          ps -o pid,rss,vsz,etime,cmd -p "$pill_pid"
+          grep -E '^(VmRSS|Threads):' "/proc/$pill_pid/status" || true
+          kill "$pill_pid" 2>/dev/null || true
+          kill "$xvfb_pid" 2>/dev/null || true
+
+      - name: Package zero-install tarball
+        run: |
+          mkdir -p dist
+          cp "$BIN" dist/iced-desktop-pill
+          cp spikes/iced-desktop-pill/README.md dist/README.md
+          tar -czf dist/iced-desktop-pill-rhel8-x86_64.tar.gz \
+            -C dist iced-desktop-pill README.md
+          rm dist/iced-desktop-pill dist/README.md
+          (cd dist && sha256sum iced-desktop-pill-rhel8-x86_64.tar.gz \
+            > iced-desktop-pill-rhel8-x86_64.tar.gz.sha256)
+          ls -lh dist
+          cat dist/iced-desktop-pill-rhel8-x86_64.tar.gz.sha256
+          {
+            echo "## Iced Desktop pill — RHEL 8 spike"
+            echo ""
+            echo "- Binary size: $(stat -c%s "$BIN") bytes"
+            echo "- Max GLIBC: $(objdump -T "$BIN" | grep -o 'GLIBC_[0-9][0-9.]*' | sed 's/^GLIBC_//' | sort -V | tail -n 1)"
+            echo "- DT_NEEDED: $(readelf -d "$BIN" | grep NEEDED | sed 's/.*\[//;s/\]//' | tr '\n' ' ')"
+            echo "- dlopen: $(tr '\n' ' ' < /tmp/dlopen.txt)"
+            echo "- Artifact: iced-desktop-pill-rhel8-x86_64 (tar.gz + sha256, 7-day retention)"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: iced-desktop-pill-rhel8-x86_64
+          path: dist/*
+          retention-days: 7
+          if-no-files-found: error
