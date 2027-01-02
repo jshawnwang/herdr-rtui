@@ -370,3 +370,15 @@
 - `pi-telemetry/dist/noop.js` 1198 B sha256 `9a7880859aacfcbfba3c765bf3b478c8cb0299c7fedb88dc649c64f103a0256a`
 
 </details>
+
+Trim evaluation (refs #846, -R check): stubbing
+pi-telemetry like patch 0005 would save 16,893 B (1.4% of
+the closure) but diverge from upstream telemetry wiring
+in the harness; dropping pi-schema format validators
+would risk runtime format-check divergence for ~100 KB.
+Shawn picked runtime performance over package size
+(2027-01-02), so the full closure is kept and the cost
+is measured instead: `--durable-proof` outcome `perf`
+reports module load ms, storage/harness open ms, and RSS
+before/after; the closure is parsed lazily only on
+explicit proof/agent start, never on TUI-only paths.
