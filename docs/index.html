@@ -131,6 +131,18 @@ footer{color:var(--muted);font-size:.88rem;margin-top:2rem}
     <div class="card"><h3>🧩 UniView</h3><p>Define a mod view once; TUI, web, desktop HUD, Android, VS Code and roam each render it — honest degrade where a face can't show a node (refs #840).</p></div>
     <div class="card"><h3>✨ DeskDive — still a dream</h3><p>Vendored desktop HUD showing COMMAND/HANDOVER/BLOCKED, observe/phase only today. The dream: an agent that sees, points, and acts only after you approve the exact plan (refs #811, #820). Real desktop/Wayland/IME UNVERIFIED.</p></div>
     </div>
+    <figure class="v03-video">
+      <img class="preview" src="assets/dashboard-agent-block.png" alt="Real web dashboard screenshot: Needs you — agent blocked with approve/decline, desktop COMMAND, hc live">
+      <figcaption class="muted">Real screenshot, not a mock: dev daemon <code>0.3.1-pr871</code> + live hc — agent blocked under <strong>Needs you</strong> with approve/decline, desktop phase COMMAND, space live, hc live. Demo agent/card, labelled demo.</figcaption>
+    </figure>
+    <figure class="v03-video">
+      <img class="preview" src="assets/dashboard-markdown.png" alt="Real markdown report rendered in the web dashboard: faces table and checklist">
+      <figcaption class="muted">Same daemon, markdown render: a published report with table + task list, sandboxed in the dashboard.</figcaption>
+    </figure>
+    <figure class="v03-video">
+      <img class="preview" style="max-width:560px" src="assets/deskdive-hud.png" alt="Real DeskDive HUD render: Ready, pencil, Stop pill and rtui COMMAND chip">
+      <figcaption class="muted">DeskDive HUD, real render under an Xvfb virtual display (Ready · pencil · Stop + <code>rtui · COMMAND</code>) — real desktop/Wayland/IME still UNVERIFIED. Still a dream, now with a face.</figcaption>
+    </figure>
     <p><strong>0.3.0 in development.</strong> Latest release is still v0.2.15 — no 0.3.0 tag/npm yet. The terminal stays the first-class face; plain <code>--headless</code> auto-tries the HUD in glibc desktop builds, <code>--no-desktop</code> opts out (refs #839). Roadmap, labelled not shipped: QuickJS mods into the daemon core, thin TUI, Pi built-in.</p>
     <p>Just started dogfooding it myself — and I really like it. Static musl binary, bundled hc, built-in JS mods (and write your own), split panes, keyboard-first + mouse-friendly. Try real hc + a real shell in your browser, no install.</p>
     <div class="buttons">
@@ -240,6 +252,7 @@ mkdir -p herdr-rtui-dev &amp;&amp; tar xzf herdr-rtui-dev.tar.gz -C herdr-rtui-d
       <li>Dev default is now the x86_64 glibc desktop build (AlmaLinux 8-class, GLIBC ≤2.28, desktop feature built in) replacing x86_64 musl as the rolling dev download, and the daemon HUD is auto-on: plain <code>--headless</code> and the TUI-spawned daemon try it, <code>--desktop</code> is explicit-on (named hard error without the feature), <code>--no-desktop</code> opts out, no display logs named and the daemon keeps serving (refs #839). aarch64 musl try-page asset, Windows dev, and the formal release matrix are unchanged; Android stays musl-based with the desktop feature off and no dev APK. UNVERIFIED: real desktop run, Wayland/COSMIC, IME, Windows/macOS/Android faces.</li>
       <li>UniView is the public name for the universal view (refs #840): define once, every face renders, honest degrade; UiNode stays internal protocol type.</li>
       <li>Mainpage v0.3 magic refactor (refs #847): home now leads with the four pillars — QuickJS + terminal, web dashboard (ours, refs #782), UniView (refs #840), DeskDive desktop HUD labelled still a dream (refs #811) — EN/zh-TW parity, features cards + architecture UniView strip updated, and the layout-1 home trial-video figure restored after a later stale-branch merge dropped it (assets/Pages copy were intact). Upstream GUI comparison UNVERIFIED in-repo. UNVERIFIED: live Pages render/autoplay, real desktop HUD.</li>
+      <li>Mainpage real screenshots (refs #847): web dashboard agent-block (Needs you approve/decline, desktop COMMAND, hc live, dev 0.3.1-pr871), markdown report render, and DeskDive HUD render under Xvfb virtual display — EN/zh-TW figures under the magic cards, Pages copy list updated. Demo agent/card labelled demo. UNVERIFIED: real desktop/Wayland/IME HUD, live Pages render until merge+deploy.</li>
     </ul>
     <h3>Fixed</h3>
     <ul>
