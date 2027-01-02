@@ -117,6 +117,11 @@ pub(crate) enum ChromeKind {
     WebCopyLink,
     WebRotate,
     WebStopDaemon,
+    /// Menu-only desktop HUD runtime switch (refs
+    /// #849): same daemon-owned state as HUD Stop and
+    /// the web card; disabled + named on thin/Android
+    /// builds and under --no-desktop.
+    DesktopSwitch,
     /// Menu-only modal TYPE (refs #525).
     ModeType,
     /// Menu-only modal COMMAND (refs #525).
@@ -1188,6 +1193,7 @@ pub(crate) fn chrome_glyph(kind: ChromeKind, cfg: &config::Config, sidebar_visib
         | ChromeKind::WebCopyLink
         | ChromeKind::WebRotate
         | ChromeKind::WebStopDaemon
+        | ChromeKind::DesktopSwitch
         | ChromeKind::Quit => "",
         ChromeKind::SharePane(_) | ChromeKind::ShareTab | ChromeKind::JoinShare | ChromeKind::SharesList => {
             if ascii { "S" } else { "\u{2197}" }
@@ -2299,6 +2305,20 @@ pub(crate) fn menu_items(
             "old links/sessions die".into(),
             ChromeKind::WebRotate,
             app.web_link.is_some(),
+        ),
+        (
+            match app.desktop_on {
+                Some(true) => "desktop HUD on \u{b7} turn off".into(),
+                Some(false) => "desktop HUD off \u{b7} turn on".into(),
+                None => "desktop HUD switch".into(),
+            },
+            match (&app.desktop_switchable, &app.desktop_reason) {
+                (Some(false), Some(reason)) => reason.clone(),
+                (Some(false), None) => "switch disabled".into(),
+                _ => "daemon switch \u{b7} HUD Stop does the same".into(),
+            },
+            ChromeKind::DesktopSwitch,
+            app.desktop_switchable != Some(false),
         ),
         (
             "stop web daemon".into(),

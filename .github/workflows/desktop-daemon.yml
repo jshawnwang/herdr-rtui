@@ -1,11 +1,13 @@
 name: desktop-daemon
 
-# Glibc daemon build (refs #811 slice 2): herdr-rtui with the
-# `desktop` feature (vendored DeskDive HUD) built in an
-# AlmaLinux 8 container so glibc symbols stay <= 2.28 for
-# RHEL 8-class machines. The musl thin build never enables
-# this feature. Xvfb smoke is a fixture, labelled as such;
-# a real desktop run is the owner's verdict.
+# Glibc daemon build (refs #811 slice 2, dev default +
+# HUD auto-on refs #839): herdr-rtui with the `desktop`
+# feature (vendored DeskDive HUD) built in an AlmaLinux 8
+# container so glibc symbols stay <= 2.28 for RHEL 8-class
+# machines. This is the rolling dev x86_64 default build;
+# the musl thin/Android builds never enable this feature.
+# Xvfb smoke is a fixture, labelled as such; a real
+# desktop run is the owner's verdict.
 on:
   push:
     paths:
@@ -34,12 +36,12 @@ jobs:
           dnf install -y --setopt=install_weak_deps=False \
             gcc gcc-c++ make cmake perl pkgconfig \
             binutils file tar gzip procps-ng \
-            xorg-x11-server-Xvfb fontconfig \
+            xorg-x11-server-Xvfb fontconfig python3 \
             dejavu-sans-fonts google-noto-sans-cjk-ttc-fonts || \
           dnf install -y --setopt=install_weak_deps=False \
             gcc gcc-c++ make cmake perl pkgconfig \
             binutils file tar gzip procps-ng \
-            xorg-x11-server-Xvfb fontconfig \
+            xorg-x11-server-Xvfb fontconfig python3 \
             dejavu-sans-fonts
 
       - name: Install Rust (stable, minimal)
@@ -77,15 +79,17 @@ jobs:
             echo "- DT_NEEDED: $(readelf -d "$BIN" | sed -n 's/.*Shared library: \[\(.*\)\]/\1/p' | tr '\n' ' ')"
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Xvfb smoke (fixture) + idle RSS/CPU
+      - name: Xvfb smoke (fixture, HUD auto-on + --no-desktop) + idle RSS/CPU
         run: |
           BIN="$PWD/target/release/herdr-rtui"
           Xvfb :99 -screen 0 1280x800x24 &
           XVFB_PID=$!
           sleep 2
           mkdir -p "$RUNNER_TEMP/daemon-home"
+          # Plain --headless: HUD auto-on (refs #839), no
+          # --desktop flag needed in a desktop build.
           DISPLAY=:99 HOME="$RUNNER_TEMP/daemon-home" \
-            "$BIN" --headless --desktop \
+            "$BIN" --headless \
             --headless-socket "$RUNNER_TEMP/daemon.sock" \
             > "$RUNNER_TEMP/daemon.log" 2>&1 &
           APP_PID=$!
@@ -100,6 +104,102 @@ jobs:
             kill "$XVFB_PID" || true
             exit 1
           fi
+          grep -q 'desktop HUD on' "$RUNNER_TEMP/daemon.log" || {
+            echo "FAIL: plain --headless did not auto-start HUD"
+            kill "$APP_PID" "$XVFB_PID" || true
+            exit 1
+          }
+          # Runtime switch on -> off -> on (refs #849):
+          # measured release, not hide-only. Threads must
+          # drop when off (HUD + event pump + overlay
+          # worker gone) and rise again when on; RSS and
+          # CPU ticks are reported honestly (RSS may stay
+          # near peak, allocator reuse).
+          cat > "$RUNNER_TEMP/switch.py" <<'PY'
+          import json, socket, sys
+          on = sys.argv[1] == "on"
+          sock = socket.socket(socket.AF_UNIX)
+          sock.connect(sys.argv[2])
+          f = sock.makefile("rw")
+          def rpc(req):
+              f.write(json.dumps(req) + "\n"); f.flush()
+              while True:
+                  line = f.readline().strip(); print(line)
+                  msg = json.loads(line)
+                  if msg.get("id") == req["id"]:
+                      return msg
+          rpc({"id": 1, "type": "hello", "version": 1, "frontend": "ci-switch"})
+          reply = rpc({"id": 2, "type": "desktop-switch", "on": on})
+          state = reply.get("desktop", {})
+          assert state.get("on") is on, state
+          PY
+          measure() {
+            awk '/^Threads:/{t=$2} /^VmRSS:/{r=$2} END{print t, r}' "/proc/$APP_PID/status"
+          }
+          set -- $(measure); ON_THREADS=$1; ON_RSS=$2
+          python3 "$RUNNER_TEMP/switch.py" off "$RUNNER_TEMP/daemon.sock"
+          sleep 2
+          set -- $(measure); OFF_THREADS=$1; OFF_RSS=$2
+          cat "$RUNNER_TEMP/daemon.log"
+          grep -q 'desktop HUD switch off (tui-menu).*overlay released: true' "$RUNNER_TEMP/daemon.log" || {
+            echo "FAIL: switch off did not release overlay"
+            kill "$APP_PID" "$XVFB_PID" || true; exit 1; }
+          echo "switch measured: on threads=$ON_THREADS rss_kb=$ON_RSS -> off threads=$OFF_THREADS rss_kb=$OFF_RSS"
+          if [ "$OFF_THREADS" -ge "$ON_THREADS" ]; then
+            echo "FAIL: thread count did not drop on switch off (hide-only?)"
+            kill "$APP_PID" "$XVFB_PID" || true; exit 1
+          fi
+          # Idle CPU while off: utime+stime ticks over 3s.
+          cpu_ticks() { awk '{print $14+$15}' "/proc/$APP_PID/stat"; }
+          CPU0=$(cpu_ticks); sleep 3; CPU1=$(cpu_ticks)
+          echo "idle cpu ticks while off (3s): $((CPU1-CPU0))"
+          python3 "$RUNNER_TEMP/switch.py" on "$RUNNER_TEMP/daemon.sock"
+          sleep 2
+          set -- $(measure); ON2_THREADS=$1; ON2_RSS=$2
+          echo "switch measured: off threads=$OFF_THREADS -> on threads=$ON2_THREADS rss_kb=$ON2_RSS"
+          if [ "$ON2_THREADS" -le "$OFF_THREADS" ]; then
+            echo "FAIL: thread count did not rise on switch on"
+            kill "$APP_PID" "$XVFB_PID" || true; exit 1
+          fi
+          # Remembered off: switch off, restart plain
+          # --headless on the same socket path, HUD stays
+          # off named; explicit --desktop wins over it.
+          python3 "$RUNNER_TEMP/switch.py" off "$RUNNER_TEMP/daemon.sock"
           kill "$APP_PID" || true
+          sleep 1
+          DISPLAY=:99 HOME="$RUNNER_TEMP/daemon-home" \
+            "$BIN" --headless \
+            --headless-socket "$RUNNER_TEMP/daemon.sock" \
+            > "$RUNNER_TEMP/daemon-remembered.log" 2>&1 &
+          APP_PID=$!
+          sleep 4
+          cat "$RUNNER_TEMP/daemon-remembered.log"
+          grep -q 'remembered switch off' "$RUNNER_TEMP/daemon-remembered.log" || {
+            echo "FAIL: remembered switch-off not honored"
+            kill "$APP_PID" "$XVFB_PID" || true; exit 1; }
+          kill "$APP_PID" || true
+          sleep 1
+          # --no-desktop opt-out: daemon serves, HUD off named.
+          DISPLAY=:99 HOME="$RUNNER_TEMP/daemon-home" \
+            "$BIN" --headless --no-desktop \
+            --headless-socket "$RUNNER_TEMP/daemon2.sock" \
+            > "$RUNNER_TEMP/daemon2.log" 2>&1 &
+          APP2_PID=$!
+          sleep 4
+          cat "$RUNNER_TEMP/daemon2.log"
+          if kill -0 "$APP2_PID" 2>/dev/null; then
+            echo "daemon (--no-desktop) still running after 4s"
+          else
+            echo "FAIL: --no-desktop daemon exited"
+            kill "$XVFB_PID" || true
+            exit 1
+          fi
+          grep -q 'desktop HUD off (--no-desktop)' \
+            "$RUNNER_TEMP/daemon2.log" || {
+            echo "FAIL: --no-desktop off not named in log"
+            kill "$APP2_PID" "$XVFB_PID" || true
+            exit 1
+          }
+          kill "$APP2_PID" || true
           sleep 1
           kill "$XVFB_PID" || true

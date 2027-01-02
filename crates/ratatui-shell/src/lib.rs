@@ -44,6 +44,7 @@ pub mod flowchart;
 pub mod llm;
 pub mod worktree;
 pub mod bundle;
+pub mod codemode;
 pub mod loader;
 pub mod render;
 
