@@ -1910,6 +1910,7 @@ pub(crate) fn run_tui(mut args: Args) -> Result<(), String> {
                             app.desktop_on = desktop.get("on").and_then(|v| v.as_bool());
                             app.desktop_switchable = desktop.get("switchable").and_then(|v| v.as_bool());
                             app.desktop_reason = desktop.get("reason").and_then(|v| v.as_str()).map(str::to_string).filter(|r| !r.is_empty());
+                            app.desktop_reason_short = desktop.get("reason_short").and_then(|v| v.as_str()).map(str::to_string).filter(|r| !r.is_empty());
                         }
                         last_action = Some(match &app.web_link {
                             Some(link) => match crate::web::open_dashboard(link) {
@@ -2000,9 +2001,22 @@ pub(crate) fn run_tui(mut args: Args) -> Result<(), String> {
                                         .and_then(|v| v.as_str())
                                         .map(str::to_string)
                                         .filter(|r| !r.is_empty());
+                                    app.desktop_reason_short = desktop
+                                        .get("reason_short")
+                                        .and_then(|v| v.as_str())
+                                        .map(str::to_string)
+                                        .filter(|r| !r.is_empty());
                                     match app.desktop_on {
                                         Some(true) => "desktop HUD on".into(),
-                                        Some(false) => "desktop HUD off \u{b7} menu or web dashboard turns it back on".into(),
+                                        // Named reason, not a
+                                        // generic swallow
+                                        // (refs #849 reopen).
+                                        Some(false) => app
+                                            .desktop_reason
+                                            .clone()
+                                            .unwrap_or_else(|| {
+                                                "desktop HUD off \u{b7} menu or web dashboard turns it back on".into()
+                                            }),
                                         None => "desktop HUD switch sent".into(),
                                     }
                                 }
@@ -3116,6 +3130,7 @@ pub(crate) fn run_tui(mut args: Args) -> Result<(), String> {
                             app.desktop_on = desktop.get("on").and_then(|v| v.as_bool());
                             app.desktop_switchable = desktop.get("switchable").and_then(|v| v.as_bool());
                             app.desktop_reason = desktop.get("reason").and_then(|v| v.as_str()).map(str::to_string).filter(|r| !r.is_empty());
+                            app.desktop_reason_short = desktop.get("reason_short").and_then(|v| v.as_str()).map(str::to_string).filter(|r| !r.is_empty());
                             app.web_url = web
                                 .get("url")
                                 .and_then(|v| v.as_str())
