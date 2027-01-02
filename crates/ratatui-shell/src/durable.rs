@@ -302,7 +302,13 @@ fn set_mode(_path: &Path, _mode: u32) {}
 /// held for the whole run; the OS releases it on kill, so a
 /// killed `start` never wedges `resume`.
 fn prepare(dir: &Path) -> Result<(Layout, std::fs::File), (String, String)> {
-    let lay = layout(dir);
+    // Canonicalize: a relative root makes the JS storage
+    // layer walk parents forever (OOM). Absolute only.
+    std::fs::create_dir_all(dir)
+        .map_err(|e| ("durable_storage".into(), format!("durable_storage: {e}")))?;
+    let root = std::fs::canonicalize(dir)
+        .map_err(|e| ("durable_storage".into(), format!("durable_storage: {e}")))?;
+    let lay = layout(&root);
     std::fs::create_dir_all(&lay.storage)
         .map_err(|e| ("durable_storage".into(), format!("durable_storage: {e}")))?;
     set_mode(&lay.root, 0o700);
