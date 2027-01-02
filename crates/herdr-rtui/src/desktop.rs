@@ -1663,8 +1663,14 @@ mod tests {
         // Stop click -> real release: state off, HUD +
         // pump threads gone, remembered off written.
         fake.emit(OverlayEvent::StopClicked);
-        for _ in 0..100 {
-            if !runtime.state().on {
+        // State flips off before teardown + remembered
+        // write finish; poll for the full release, not
+        // just the state (load made this race real).
+        for _ in 0..500 {
+            if !runtime.state().on
+                && runtime.hud_threads_owned() == 0
+                && remembered.exists()
+            {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(10));
