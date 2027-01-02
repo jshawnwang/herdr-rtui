@@ -205,6 +205,7 @@ mkdir -p herdr-rtui-dev &amp;&amp; tar xzf herdr-rtui-dev.tar.gz -C herdr-rtui-d
       <li>Android Brain tab (refs #817): connect a desktop brain over Tailscale via local hc peer machine (WhoIs allowlist, never plain TCP/Funnel); LAN token later. UNVERIFIED: real tailnet/phone.</li>
       <li>Daemon QuickJS mods get <code>herdr.desktop.*</code> (refs #820): observe/annotate/hud free, plan propose-only with plan id + SHA-256 hash, act only after a human approves the exact id+hash via the daemon <code>desktop-approve</code> verb (v1 steps annotate/hud/observe, other kinds named refusals). Thin/Android builds name desktop unavailable. UNVERIFIED: real desktop annotation rendering, Wayland/IME, Windows/macOS.</li>
       <li>Web dashboard desktop card (refs #823): daemon phase (COMMAND/BLOCKED/STOPPED) + observe pane count live in snapshot, Stop action from dashboard, no helper process. UNVERIFIED: real desktop run.</li>
+      <li>C1 eyes: grant-scoped real <code>herdr.desktop.observe</code> (semantic window list first, bounded crop only when the granted window is foreground and changed) and real overlay <code>annotate</code> with companion ring, TTL, clear-by-id, and human mark-back events; a human grants one window/workspace, the HUD shows the live grant, Stop revokes first, and no/expired grant, switch off, no display, and thin/Android are named refusals (refs #855). UNVERIFIED: real desktop capture/annotate on RHEL 8/MATE, IME, Wayland, Windows/macOS/Android faces.</li>
     </ul>
     <h3>Changed</h3>
     <ul>
