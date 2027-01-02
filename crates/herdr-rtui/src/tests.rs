@@ -13551,3 +13551,52 @@ titles.contains(&"Prefix: Ctrl+A COMMAND, then"),
             }
         }
     }
+
+    #[test]
+    fn desktop_menu_reason_untruncated_849() {
+        // Refs #849 reopen: menu row must show the short
+        // named reason whole at 60/80/100 cols (fixed
+        // 36-wide menu ellipsized it to `daem\u{2026}`).
+        let cfg = config::Config::default();
+        let snap = hc::demo_snapshot("demo");
+        let layout = LayoutState::from_cfg(&cfg);
+        for short in [
+            "off by Stop",
+            "present failed",
+            "switch-on timed out",
+            "no desktop feature",
+            "off by --no-desktop",
+            "remembered off",
+            "no visible surface",
+        ] {
+            let mut app = App::default();
+            app.desktop_on = Some(false);
+            app.desktop_switchable = Some(true);
+            app.desktop_reason =
+                Some(format!("desktop HUD unavailable: {short} (full)"));
+            app.desktop_reason_short = Some(short.into());
+            let items = menu_items(&cfg, &app, &snap, &layout);
+            let (label, hint, _kind, enabled) = items
+                .iter()
+                .find(|(_, _, k, _)| *k == ChromeKind::DesktopSwitch)
+                .expect("desktop switch row");
+            assert!(*enabled);
+            assert_eq!(hint, short, "row hint is the short reason");
+            assert!(!hint.contains('\u{2026}'));
+            for width in [60u16, 80, 100] {
+                let rect = menu_rect(
+                    ratatui::layout::Rect::new(0, 0, width, 24),
+                    items.len(),
+                );
+                let inner = rect.width.saturating_sub(2) as usize;
+                // Draw row: ` {glyph} {label}` + pad +
+                // `{hint} `, glyph empty for this row.
+                let left = format!("  {label}");
+                assert!(
+                    display_width(&left) + 1 + display_width(hint) + 1
+                        <= inner,
+                    "{width} cols: {left:?} + {hint:?} exceeds menu inner {inner}"
+                );
+            }
+        }
+    }
