@@ -44,6 +44,10 @@ Update the pin above and add a sync-log row in the same PR.
 - `0001-workspace-fit.patch` — `publish = false`; drop upstream
   `[profile.release*]` (cargo ignores profiles in non-root
   workspace members and warns). Local-only, not upstreamable.
+- `0002-empty-enter-submits.patch` — editor Enter always emits
+  `SubmitCommand` (empty included) so empty Enter visibly
+  cancels instead of silently doing nothing (refs #849).
+  Upstreamable.
 
 ## Fork patches NOT in this tree (honest list, 2027-01-01)
 
