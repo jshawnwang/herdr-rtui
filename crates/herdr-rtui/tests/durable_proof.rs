@@ -1,3 +1,5 @@
+#![cfg(feature = "quickjs")]
+
 //! Pi durable kill/resume proof across two real processes
 //! (refs #846 slice 2): `start` submits with the fake
 //! provider/tools and blocks mid-tool; the test kills it
