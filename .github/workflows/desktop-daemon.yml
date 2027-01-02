@@ -12,11 +12,13 @@ on:
   push:
     paths:
       - "crates/herdr-rtui/**"
+      - "crates/ratatui-shell/**"
       - "crates/vendor/deskdive/**"
       - ".github/workflows/desktop-daemon.yml"
   pull_request:
     paths:
       - "crates/herdr-rtui/**"
+      - "crates/ratatui-shell/**"
       - "crates/vendor/deskdive/**"
       - ".github/workflows/desktop-daemon.yml"
   workflow_dispatch:
@@ -161,6 +163,97 @@ jobs:
             echo "FAIL: thread count did not rise on switch on"
             kill "$APP_PID" "$XVFB_PID" || true; exit 1
           fi
+          # C1 eyes fixture (refs #855): a real X11 window
+          # on the Xvfb display (no WM, so the fixture sets
+          # the EWMH client list / active window itself),
+          # then grant -> observe -> annotate -> mark ->
+          # clear -> revoke through the daemon verbs mods
+          # use. Fixture only; real desktop is UNVERIFIED.
+          cat > "$RUNNER_TEMP/fixture_window.py" <<'PY'
+          import ctypes, os, sys, time
+          x11 = ctypes.CDLL("libX11.so.6")
+          x11.XOpenDisplay.restype = ctypes.c_void_p
+          x11.XDefaultRootWindow.restype = ctypes.c_ulong
+          x11.XCreateSimpleWindow.restype = ctypes.c_ulong
+          x11.XInternAtom.restype = ctypes.c_ulong
+          dpy = x11.XOpenDisplay(b":99")
+          assert dpy, "no X display"
+          root = x11.XDefaultRootWindow(ctypes.c_void_p(dpy))
+          win = x11.XCreateSimpleWindow(ctypes.c_void_p(dpy), root,
+              100, 80, 480, 320, 0, 0, 0x336699)
+          x11.XStoreName(ctypes.c_void_p(dpy), win, b"rtui-855-fixture")
+          class ClassHint(ctypes.Structure):
+              _fields_ = [("res_name", ctypes.c_char_p),
+                          ("res_class", ctypes.c_char_p)]
+          hint = ClassHint(b"fixture", b"Fixture")
+          x11.XSetClassHint(ctypes.c_void_p(dpy), win, ctypes.byref(hint))
+          def atom(name):
+              return x11.XInternAtom(ctypes.c_void_p(dpy), name, 0)
+          XA_WINDOW = 33
+          for name in (b"_NET_CLIENT_LIST", b"_NET_ACTIVE_WINDOW"):
+              data = (ctypes.c_ulong * 1)(win)
+              x11.XChangeProperty(ctypes.c_void_p(dpy), root, atom(name),
+                  XA_WINDOW, 32, 0, data, 1)
+          x11.XMapWindow(ctypes.c_void_p(dpy), win)
+          x11.XSetInputFocus(ctypes.c_void_p(dpy), win, 0, 0)
+          x11.XFlush(ctypes.c_void_p(dpy))
+          with open(sys.argv[1], "w") as f:
+              f.write(str(win))
+          time.sleep(120)
+          PY
+          python3 "$RUNNER_TEMP/fixture_window.py" "$RUNNER_TEMP/fixture.win" &
+          FIXTURE_PID=$!
+          sleep 2
+          cat > "$RUNNER_TEMP/eyes.py" <<'PY'
+          import json, socket, sys
+          sock = socket.socket(socket.AF_UNIX)
+          sock.connect(sys.argv[1])
+          f = sock.makefile("rw")
+          seq = [0]
+          def rpc(req):
+              seq[0] += 1; req["id"] = seq[0]
+              f.write(json.dumps(req) + "\n"); f.flush()
+              while True:
+                  line = f.readline().strip(); print(line[:400])
+                  msg = json.loads(line)
+                  if msg.get("id") == req["id"]:
+                      return msg
+          rpc({"type": "hello", "version": 1, "frontend": "ci-eyes"})
+          win = open(sys.argv[2]).read().strip()
+          # No grant yet: named refusal, never a fake observe.
+          reply = rpc({"type": "desktop-observe"})
+          assert "no grant" in reply.get("error", ""), reply
+          reply = rpc({"type": "desktop-grant", "windowId": win, "ttlSecs": 120})
+          assert reply.get("grant", {}).get("windowId") == win, reply
+          reply = rpc({"type": "desktop-observe"})
+          result = reply.get("result", {})
+          titles = [w.get("title") for w in result.get("windows", [])]
+          assert "rtui-855-fixture" in titles, result
+          crop = result.get("crop", {})
+          assert crop.get("changed") or crop.get("withheld"), crop
+          print("eyes observe ok:", titles, "crop changed:", crop.get("changed"))
+          reply = rpc({"type": "desktop-annotate", "label": "ci-855",
+                       "x": 0.3, "y": 0.4, "ttlSecs": 60})
+          ann = reply.get("result", {}).get("annotationId")
+          assert ann, reply
+          reply = rpc({"type": "desktop-state"})
+          anns = reply.get("eyes", {}).get("annotations", [])
+          assert any(a.get("annotationId") == ann for a in anns), reply
+          reply = rpc({"type": "desktop-mark", "annotationId": ann,
+                       "x": 0.3, "y": 0.4, "note": "ci mark"})
+          assert reply.get("result", {}).get("type") == "desktop.mark", reply
+          reply = rpc({"type": "desktop-clear-annotate", "annotationId": ann})
+          assert reply.get("result", {}).get("cleared") == ann, reply
+          reply = rpc({"type": "desktop-state"})
+          assert reply.get("eyes", {}).get("annotations") == [], reply
+          reply = rpc({"type": "desktop-revoke"})
+          assert reply.get("result", {}).get("revoked"), reply
+          reply = rpc({"type": "desktop-observe"})
+          assert "no grant" in reply.get("error", ""), reply
+          print("eyes fixture PASS")
+          PY
+          python3 "$RUNNER_TEMP/eyes.py" "$RUNNER_TEMP/daemon.sock" "$RUNNER_TEMP/fixture.win"
+          kill "$FIXTURE_PID" || true
           # Remembered off: switch off, restart plain
           # --headless on the same socket path, HUD stays
           # off named; explicit --desktop wins over it.

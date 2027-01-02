@@ -4978,7 +4978,85 @@ mod unix {
                             "id": req_id, "type": "ok",
                             "verb": "desktop-state",
                             "desktop": desktop.state().to_value(),
+                            "eyes": ratatui_shell::desktop::state_value(),
                         })),
+                        // C1 eyes face verbs (refs #855):
+                        // a human face grants/revokes one
+                        // window/workspace; observe/annotate
+                        // go through the same core mods use.
+                        "desktop-grant" => {
+                            let window_id = req.get("windowId")
+                                .and_then(Value::as_str)
+                                .unwrap_or("");
+                            let ttl = req.get("ttlSecs")
+                                .and_then(Value::as_u64)
+                                .unwrap_or(300);
+                            Some(match desktop.grant_window(window_id, ttl) {
+                                Ok(grant) => json!({
+                                    "id": req_id, "type": "ok",
+                                    "verb": "desktop-grant",
+                                    "grant": grant,
+                                }),
+                                Err(e) => error_reply(&req_id, e),
+                            })
+                        }
+                        "desktop-revoke" => Some(json!({
+                            "id": req_id, "type": "ok",
+                            "verb": "desktop-revoke",
+                            "result": desktop.revoke_grant("face"),
+                        })),
+                        "desktop-observe" => Some(
+                            match desktop.observe() {
+                                Ok(result) => json!({
+                                    "id": req_id, "type": "ok",
+                                    "verb": "desktop-observe",
+                                    "result": result,
+                                }),
+                                Err(e) => error_reply(&req_id, e),
+                            },
+                        ),
+                        "desktop-annotate" => Some(
+                            match desktop.annotate(&req) {
+                                Ok(result) => json!({
+                                    "id": req_id, "type": "ok",
+                                    "verb": "desktop-annotate",
+                                    "result": result,
+                                }),
+                                Err(e) => error_reply(&req_id, e),
+                            },
+                        ),
+                        "desktop-clear-annotate" => {
+                            let ann_id = req.get("annotationId")
+                                .and_then(Value::as_str)
+                                .unwrap_or("");
+                            Some(match desktop.clear_annotate(ann_id) {
+                                Ok(result) => json!({
+                                    "id": req_id, "type": "ok",
+                                    "verb": "desktop-clear-annotate",
+                                    "result": result,
+                                }),
+                                Err(e) => error_reply(&req_id, e),
+                            })
+                        }
+                        "desktop-mark" => {
+                            let ann_id = req.get("annotationId")
+                                .and_then(Value::as_str)
+                                .unwrap_or("");
+                            let x = req.get("x")
+                                .and_then(Value::as_f64).unwrap_or(0.5);
+                            let y = req.get("y")
+                                .and_then(Value::as_f64).unwrap_or(0.5);
+                            let note = req.get("note")
+                                .and_then(Value::as_str).unwrap_or("");
+                            Some(match desktop.mark(ann_id, x, y, note) {
+                                Ok(result) => json!({
+                                    "id": req_id, "type": "ok",
+                                    "verb": "desktop-mark",
+                                    "result": result,
+                                }),
+                                Err(e) => error_reply(&req_id, e),
+                            })
+                        }
                         "desktop-switch" => {
                             // TUI menu way back (refs #849):
                             // same daemon-owned switch as the
@@ -5175,6 +5253,10 @@ mod unix {
             }
         };
         brain.set_desktop_runtime(&desktop);
+        // C1 eyes (refs #855): real capture/annotate
+        // provider behind herdr.desktop.*; thin builds
+        // name the no-feature reason on every call.
+        desktop.install_eyes();
         {
             let brain = brain.clone();
             desktop.set_listener(Arc::new(move |state| {

@@ -834,6 +834,26 @@ impl Brain {
         Ok(json!({"ok": true, "desktop": state.to_value()}))
     }
 
+    /// Web card grant revoke (refs #855): the human can
+    /// end the live observe grant from the same card
+    /// that shows it; Stop also revokes.
+    pub fn desktop_revoke(&self) -> Result<Value, String> {
+        let runtime = self
+            .inner
+            .lock()
+            .unwrap()
+            .desktop_runtime
+            .upgrade()
+            .ok_or(
+                "desktop revoke unavailable: daemon desktop \
+                 runtime not wired",
+            )?;
+        Ok(json!({
+            "ok": true,
+            "result": runtime.revoke_grant("web"),
+        }))
+    }
+
     /// Focused pane of a registered TUI frontend, for
     /// the HUD pencil ask (refs #849): the focused
     /// space master is resolved by the daemon ask verb
@@ -3335,6 +3355,9 @@ fn enrich_locked(inner: &mut Inner) -> Value {
         "live": live,
         "panes": out.get("panes").and_then(Value::as_array).map(|a| a.len()).unwrap_or(0),
     });
+    // C1 eyes state (refs #855): live grant +
+    // annotations, read fresh so expiry shows honestly.
+    desktop["eyes"] = ratatui_shell::desktop::state_value();
     out["desktop"] = desktop;
     let now = now_unix_secs();
     let mut cards: Vec<&Card> = inner.cards.iter().collect();
@@ -3761,6 +3784,7 @@ fn handle_connection(brain: &Brain, mut stream: TcpStream, port: u16) {
                 Some("desktop-start") => {
                     brain.desktop_switch(true, "web")
                 }
+                Some("desktop-revoke") => brain.desktop_revoke(),
                 Some("ack") => match body.get("pane").and_then(Value::as_str) {
                     Some(pane) => brain.ack_pane(pane, &actor),
                     None => Err("ack: pane required".into()),
@@ -5457,9 +5481,13 @@ function render() {{
     r.appendChild(el('span','grow','handover: ' + snap.handover.pane +
       ' held by ' + snap.handover.owner)); box.appendChild(r); }}
   if (snap.desktop) {{ any = true; const r = row('working');
+    const grant = snap.desktop.eyes && snap.desktop.eyes.grant;
     r.appendChild(el('span','grow','desktop · ' + snap.desktop.phase +
       ' · panes ' + ((snap.desktop.observe||{{}}).panes ?? 0) +
+      (grant ? ' · watching ' + (grant.title || grant.windowId) : '') +
       (snap.desktop.on ? '' : ' · ' + (snap.desktop.reason || 'off'))));
+    if (grant)
+      r.appendChild(actionButton('Revoke', {{action:'desktop-revoke'}}));
     if (snap.desktop.on)
       r.appendChild(actionButton('Stop', {{action:'desktop-stop'}}));
     else if (snap.desktop.switchable)
