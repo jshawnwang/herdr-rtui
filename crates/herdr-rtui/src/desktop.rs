@@ -261,7 +261,46 @@ pub struct DesktopState {
     /// with `reason` named.
     pub switchable: bool,
     pub reason: String,
+    /// Short named reason for narrow faces (TUI menu
+    /// row): front-loaded, fits untruncated at 60 cols
+    /// beside the row label; `reason` keeps the full
+    /// text for the toast / web card (refs #849 reopen:
+    /// the menu row truncated the reason to `daem\u{2026}`).
+    pub reason_short: String,
     pub phase: DesktopPhase,
+}
+
+/// Short form of a switch reason for the TUI menu row.
+/// Known states map to a fixed short name; an unknown
+/// failure keeps its front-loaded head, capped so the
+/// row never ellipsizes the name itself.
+pub fn short_reason(reason: &str) -> String {
+    let short = if reason.is_empty() {
+        ""
+    } else if reason.contains("no `desktop` feature") {
+        "no desktop feature"
+    } else if reason.contains("--no-desktop") {
+        "off by --no-desktop"
+    } else if reason.contains("remembered switch off") {
+        "remembered off"
+    } else if reason.contains("switched off") {
+        "off by Stop"
+    } else if reason.contains("present failed") {
+        "present failed"
+    } else if reason.contains("timed out") {
+        "switch-on timed out"
+    } else if reason.contains("no visible overlay") {
+        "no visible surface"
+    } else if let Some(rest) =
+        reason.strip_prefix("desktop HUD unavailable: ")
+    {
+        return rest.chars().take(24).collect::<String>()
+            .trim_end().to_string();
+    } else {
+        return reason.chars().take(24).collect::<String>()
+            .trim_end().to_string();
+    };
+    short.to_string()
 }
 
 impl DesktopState {
@@ -271,6 +310,7 @@ impl DesktopState {
             "stopped": !self.on,
             "switchable": self.switchable,
             "reason": self.reason,
+            "reason_short": self.reason_short,
             "phase": if self.on { self.phase.label() } else { "STOPPED" },
         })
     }
@@ -379,6 +419,7 @@ impl DesktopRuntime {
                     on: false,
                     switchable: false,
                     reason: NO_DESKTOP_REASON.into(),
+                    reason_short: short_reason(NO_DESKTOP_REASON),
                     phase: DesktopPhase::Stopped,
                 },
                 false,
@@ -388,6 +429,7 @@ impl DesktopRuntime {
                     on: false,
                     switchable: true,
                     reason: REMEMBERED_OFF_REASON.into(),
+                    reason_short: short_reason(REMEMBERED_OFF_REASON),
                     phase: DesktopPhase::Stopped,
                 },
                 false,
@@ -396,6 +438,7 @@ impl DesktopRuntime {
                 DesktopState {
                     on: false,
                     switchable: false,
+                    reason_short: short_reason(&reason),
                     reason,
                     phase: DesktopPhase::Stopped,
                 },
@@ -406,6 +449,7 @@ impl DesktopRuntime {
                     on: false,
                     switchable: true,
                     reason: String::new(),
+                    reason_short: String::new(),
                     phase: DesktopPhase::Blocked,
                 },
                 true,
@@ -554,35 +598,123 @@ impl DesktopRuntime {
         #[cfg(feature = "desktop")]
         {
             let before = proc_metrics();
-            let overlay = (self.factory)().map_err(|e| {
-                let reason = format!("desktop HUD unavailable: {e}");
+            // Every switch-on failure lands in state +
+            // notify + the returned error, so TUI toast,
+            // menu row, and web card all name it — never
+            // a silent no-op (refs #849 reopen).
+            let fail = |reason: String| -> String {
                 let mut inner = self.inner.lock().unwrap();
                 inner.state.on = false;
+                inner.state.phase = DesktopPhase::Stopped;
+                inner.state.reason_short = short_reason(&reason);
                 inner.state.reason = reason.clone();
                 drop(inner);
                 self.notify();
+                eprintln!("desktop HUD switch on ({source}) failed: {reason}");
                 reason
-            })?;
+            };
+            // Bounded recreate: a hung overlay factory or
+            // present must name itself within the TUI
+            // daemon-request budget, not hang the menu
+            // action silent. A late factory result drops
+            // its overlay in the factory thread (receiver
+            // gone), so no orphan HUD survives a timeout.
+            let (factory_tx, factory_rx) =
+                std::sync::mpsc::channel();
+            let factory = self.factory.clone();
+            std::thread::Builder::new()
+                .name("rtui-desktop-factory".into())
+                .spawn(move || {
+                    let _ = factory_tx.send(factory());
+                })
+                .map_err(|e| {
+                    fail(format!("desktop HUD unavailable: factory thread: {e}"))
+                })?;
+            let overlay = match factory_rx
+                .recv_timeout(std::time::Duration::from_secs(5))
+            {
+                Ok(Ok(overlay)) => overlay,
+                Ok(Err(e)) => {
+                    return Err(fail(format!(
+                        "desktop HUD unavailable: {e}"
+                    )));
+                }
+                Err(_) => {
+                    return Err(fail(
+                        concat!("desktop HUD unavailable: overlay create ",
+                                "timed out after 5s (display not answering)")
+                            .into(),
+                    ));
+                }
+            };
             if !overlay.is_visible_surface() {
-                let reason = "desktop HUD unavailable: no visible overlay \
+                return Err(fail(
+                    "desktop HUD unavailable: no visible overlay \
                      surface on this session (Wayland portal / \
                      display not reachable)"
-                    .to_string();
-                let mut inner = self.inner.lock().unwrap();
-                inner.state.on = false;
-                inner.state.reason = reason.clone();
-                drop(inner);
-                self.notify();
-                return Err(reason);
+                        .into(),
+                ));
+            }
+            // Present-ack before claiming on (refs #849
+            // reopen): state `on` must mean a scene was
+            // accepted by the overlay, not merely that a
+            // thread spawned. The old path presented
+            // fire-and-forget in the HUD thread and only
+            // logged a present failure in the daemon, so
+            // a failed recreate looked like a silent
+            // no-op on the desktop.
+            let phase = self.inner.lock().unwrap().machine.phase;
+            let (present_tx, present_rx) =
+                std::sync::mpsc::channel();
+            let present_overlay = overlay.clone();
+            std::thread::Builder::new()
+                .name("rtui-desktop-present".into())
+                .spawn(move || {
+                    let result = futures::executor::block_on(
+                        present_overlay.present_hud(
+                            hud_scene(phase, 1),
+                            deskdive::overlay::HudContext::default(),
+                        ),
+                    )
+                    .map_err(|e| e.to_string());
+                    let _ = present_tx.send(result);
+                })
+                .map_err(|e| {
+                    fail(format!("desktop HUD unavailable: present thread: {e}"))
+                })?;
+            match present_rx
+                .recv_timeout(std::time::Duration::from_secs(3))
+            {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => {
+                    return Err(fail(format!(
+                        "desktop HUD unavailable: present failed: {e}"
+                    )));
+                }
+                Err(_) => {
+                    return Err(fail(
+                        concat!("desktop HUD unavailable: present timed out ",
+                                "after 3s (overlay not answering)")
+                            .into(),
+                    ));
+                }
+            }
+            if !overlay.is_visible_surface() {
+                return Err(fail(
+                    "desktop HUD unavailable: no visible overlay \
+                     surface after present (display not reachable)"
+                        .into(),
+                ));
             }
             let overlay_weak = Arc::downgrade(&overlay);
             let events = overlay.events();
             let (tx, rx) = std::sync::mpsc::channel::<HudCommand>();
-            let phase = self.inner.lock().unwrap().machine.phase;
             let hud_thread = std::thread::Builder::new()
                 .name("rtui-desktop-hud".into())
                 .spawn(move || hud_thread(overlay, rx, phase))
-                .map_err(|e| format!("desktop HUD thread: {e}"))?;
+                .map_err(|e| {
+                    fail(format!("desktop HUD unavailable: hud thread: {e}"))
+                })?;
             let generation = {
                 let mut inner = self.inner.lock().unwrap();
                 inner.generation += 1;
@@ -596,7 +728,11 @@ impl DesktopRuntime {
                 .spawn(move || {
                     event_pump(events, weak, generation, pump_stop)
                 })
-                .map_err(|e| format!("desktop HUD event thread: {e}"))?;
+                .map_err(|e| {
+                    fail(format!(
+                        "desktop HUD unavailable: event thread: {e}"
+                    ))
+                })?;
             let pump_id = pump_thread.thread().id();
             let state = {
                 let mut inner = self.inner.lock().unwrap();
@@ -616,6 +752,7 @@ impl DesktopRuntime {
                 });
                 inner.state.on = true;
                 inner.state.reason = String::new();
+                inner.state.reason_short = String::new();
                 inner.state.phase = inner.machine.phase;
                 inner.state.clone()
             };
@@ -648,6 +785,8 @@ impl DesktopRuntime {
                 "desktop HUD switched off ({source}); turn it on \
                  from the TUI menu or the web dashboard"
             );
+            inner.state.reason_short =
+                short_reason(&inner.state.reason.clone());
             inner.machine.editing = false;
             inner.hud.take()
         };
@@ -988,20 +1127,72 @@ fn event_pump(
 }
 
 #[cfg(feature = "desktop")]
+fn pill_for(phase: DesktopPhase) -> deskdive::overlay::PillState {
+    use deskdive::overlay::PillState;
+    match phase {
+        DesktopPhase::Command => PillState::Ready,
+        DesktopPhase::Type => PillState::Listening,
+        DesktopPhase::Handover => PillState::Running,
+        DesktopPhase::Blocked => PillState::Paused,
+        DesktopPhase::Stopped => PillState::Terminated,
+    }
+}
+
+/// One HUD scene: pill + phase label. Shared by the
+/// switch-on present-ack and the HUD thread so the
+/// acknowledged first scene is the scene that stays.
+#[cfg(feature = "desktop")]
+fn hud_scene(
+    phase: DesktopPhase,
+    revision: u64,
+) -> deskdive::overlay::Scene {
+    hud_label_scene(pill_for(phase), phase.hud_text(), revision)
+}
+
+#[cfg(feature = "desktop")]
+fn hud_label_scene(
+    pill: deskdive::overlay::PillState,
+    label: String,
+    revision: u64,
+) -> deskdive::overlay::Scene {
+    use deskdive::desktop::{NormPoint, Rect};
+    use deskdive::overlay::{OverlayShape, Scene};
+    Scene {
+        revision,
+        // Phase label only; no capture is taken, so
+        // bounds are the normalized label canvas, not
+        // a measured display (real-display placement
+        // is UNVERIFIED until an owner desktop run).
+        bounds: Rect {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1080,
+        },
+        shapes: vec![OverlayShape::Label {
+            at: NormPoint { x: 0.5, y: 0.06 },
+            text: label,
+        }],
+        pill,
+    }
+}
+
+#[cfg(feature = "desktop")]
 fn hud_thread(
     overlay: Arc<dyn deskdive::overlay::Overlay>,
     rx: std::sync::mpsc::Receiver<HudCommand>,
     initial_phase: DesktopPhase,
 ) {
-    use deskdive::desktop::{NormPoint, Rect};
-    use deskdive::overlay::{
-        HudContext, OverlayShape, PillState, Scene,
-    };
-    let mut revision: u64 = 0;
+    use deskdive::overlay::{HudContext, PillState};
+    // Revision 1 was the switch-on present-ack; seed
+    // `shown` with it so the thread does not re-present
+    // the same scene (refs #849 reopen).
+    let mut revision: u64 = 1;
     let mut phase = initial_phase;
     let mut editing = false;
     let mut notice: Option<(String, std::time::Instant)> = None;
-    let mut shown: Option<(PillState, String)> = None;
+    let mut shown: Option<(PillState, String)> =
+        Some((pill_for(phase), phase.hud_text()));
     let present = |overlay: &Arc<dyn deskdive::overlay::Overlay>,
                    revision: &mut u64,
                    shown: &mut Option<(PillState, String)>,
@@ -1012,44 +1203,13 @@ fn hud_thread(
         }
         *shown = Some((pill.clone(), label.clone()));
         *revision += 1;
-        let scene = Scene {
-            revision: *revision,
-            // Phase label only; no capture is taken, so
-            // bounds are the normalized label canvas, not
-            // a measured display (real-display placement
-            // is UNVERIFIED until an owner desktop run).
-            bounds: Rect {
-                x: 0,
-                y: 0,
-                width: 1920,
-                height: 1080,
-            },
-            shapes: vec![OverlayShape::Label {
-                at: NormPoint { x: 0.5, y: 0.06 },
-                text: label,
-            }],
-            pill,
-        };
+        let scene = hud_label_scene(pill, label, *revision);
         if let Err(e) = futures::executor::block_on(
             overlay.present_hud(scene, HudContext::default()),
         ) {
             eprintln!("desktop HUD: present failed: {e}");
         }
     };
-    let pill_for = |phase: DesktopPhase| match phase {
-        DesktopPhase::Command => PillState::Ready,
-        DesktopPhase::Type => PillState::Listening,
-        DesktopPhase::Handover => PillState::Running,
-        DesktopPhase::Blocked => PillState::Paused,
-        DesktopPhase::Stopped => PillState::Terminated,
-    };
-    present(
-        &overlay,
-        &mut revision,
-        &mut shown,
-        pill_for(phase),
-        phase.hud_text(),
-    );
     loop {
         let timeout = notice.as_ref().map(|(_, at)| {
             std::time::Duration::from_secs(5)
@@ -1290,8 +1450,17 @@ mod tests {
     #[test]
     fn fake_overlay_stop_releases_and_switch_restores_849() {
         use deskdive::overlay::{FakeOverlay, OverlayEvent, PillState};
-        let fake = FakeOverlay::new();
-        let factory_fake = fake.clone();
+        // Fresh fake per factory call (refs #849
+        // reopen): switch-on must recreate the overlay,
+        // not revive the released one. The old test
+        // reused one fake clone, so recreate was
+        // untested while the real desktop failed it.
+        let latest: Arc<Mutex<Option<FakeOverlay>>> =
+            Arc::new(Mutex::new(None));
+        let factory_latest = latest.clone();
+        let fake = || {
+            latest.lock().unwrap().clone().expect("factory ran")
+        };
         let dir = std::env::temp_dir().join(format!(
             "herdr-rtui-849-{}",
             std::process::id()
@@ -1303,7 +1472,10 @@ mod tests {
             DesktopMode::Auto,
             Some(remembered.clone()),
             Arc::new(move || {
-                Ok(Arc::new(factory_fake.clone())
+                let fresh = FakeOverlay::new();
+                *factory_latest.lock().unwrap() =
+                    Some(fresh.clone());
+                Ok(Arc::new(fresh)
                     as Arc<dyn deskdive::overlay::Overlay>)
             }),
         )
@@ -1330,19 +1502,19 @@ mod tests {
 
         let wait_scene = |pill: PillState| {
             for _ in 0..100 {
-                if fake.scene().is_some_and(|s| s.pill == pill) {
+                if fake().scene().is_some_and(|s| s.pill == pill) {
                     return;
                 }
                 std::thread::sleep(std::time::Duration::from_millis(10));
             }
-            panic!("scene pill never became {pill:?}: {:?}", fake.scene());
+            panic!("scene pill never became {pill:?}: {:?}", fake().scene());
         };
         wait_scene(PillState::Ready);
 
         // Pencil -> Editing scene; Enter -> ask handler.
-        fake.emit(OverlayEvent::BeginEdit);
+        fake().emit(OverlayEvent::BeginEdit);
         wait_scene(PillState::Editing);
-        fake.emit(OverlayEvent::SubmitCommand("hello master".into()));
+        fake().emit(OverlayEvent::SubmitCommand("hello master".into()));
         for _ in 0..100 {
             if !asked.lock().unwrap().is_empty() {
                 break;
@@ -1356,7 +1528,7 @@ mod tests {
 
         // Stop click -> real release: state off, HUD +
         // pump threads gone, remembered off written.
-        fake.emit(OverlayEvent::StopClicked);
+        fake().emit(OverlayEvent::StopClicked);
         for _ in 0..100 {
             if !runtime.state().on {
                 break;
@@ -1368,10 +1540,15 @@ mod tests {
         assert!(remembered.exists(), "switch-off remembered");
 
         // Way back on from a face; remembered cleared.
+        assert_eq!(runtime.state().reason_short, "off by Stop");
         let state = runtime.switch(true, "test").unwrap();
         assert!(state.on);
+        assert!(state.reason.is_empty() && state.reason_short.is_empty());
         assert!(!remembered.exists());
         assert_eq!(runtime.hud_threads_owned(), 2);
+        // Recreated overlay already presented Ready
+        // (present-ack), not a fire-and-forget thread.
+        wait_scene(PillState::Ready);
 
         // Daemon shutdown releases without remembering.
         runtime.shutdown();
@@ -1379,5 +1556,129 @@ mod tests {
         assert_eq!(runtime.hud_threads_owned(), 0);
         assert!(!remembered.exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn short_reason_names_failure_untruncated_849() {
+        assert_eq!(short_reason(""), "");
+        assert_eq!(short_reason(NO_FEATURE_REASON), "no desktop feature");
+        assert_eq!(short_reason(NO_DESKTOP_REASON), "off by --no-desktop");
+        assert_eq!(short_reason(REMEMBERED_OFF_REASON), "remembered off");
+        assert_eq!(
+            short_reason("desktop HUD switched off (hud-stop); turn it on"),
+            "off by Stop"
+        );
+        assert_eq!(
+            short_reason("desktop HUD unavailable: present failed: x"),
+            "present failed"
+        );
+        assert_eq!(
+            short_reason("desktop HUD unavailable: overlay create timed out after 5s"),
+            "switch-on timed out"
+        );
+        for reason in [
+            NO_FEATURE_REASON,
+            NO_DESKTOP_REASON,
+            REMEMBERED_OFF_REASON,
+        ] {
+            assert!(short_reason(reason).chars().count() <= 24);
+        }
+    }
+
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn switch_on_present_failure_named_not_silent_849() {
+        use deskdive::overlay::{
+            FakeOverlay, Overlay, OverlayError, Scene,
+        };
+        // Overlay that is a visible surface but refuses
+        // every present: switch-on must fail named and
+        // stay off, never claim on (refs #849 reopen).
+        struct PresentFail(FakeOverlay);
+        impl Overlay for PresentFail {
+            fn presentation_slot(
+                &self,
+            ) -> &deskdive::overlay::PresentationSlot {
+                self.0.presentation_slot()
+            }
+            fn is_visible_surface(&self) -> bool {
+                true
+            }
+            fn present(
+                &self,
+                _scene: Scene,
+            ) -> futures::future::BoxFuture<
+                '_,
+                Result<(), OverlayError>,
+            > {
+                Box::pin(async {
+                    Err(OverlayError::Unavailable(
+                        "fake present refused".into(),
+                    ))
+                })
+            }
+            fn events(
+                &self,
+            ) -> futures::stream::BoxStream<
+                'static,
+                Result<
+                    deskdive::overlay::OverlayEvent,
+                    OverlayError,
+                >,
+            > {
+                self.0.events()
+            }
+            fn hide_for_capture(
+                &self,
+            ) -> futures::future::BoxFuture<
+                '_,
+                Result<(), OverlayError>,
+            > {
+                Box::pin(async { Ok(()) })
+            }
+            fn restore_after_capture(
+                &self,
+            ) -> futures::future::BoxFuture<
+                '_,
+                Result<(), OverlayError>,
+            > {
+                Box::pin(async { Ok(()) })
+            }
+        }
+        let runtime = DesktopRuntime::start_with_factory(
+            DesktopMode::Auto,
+            None,
+            Arc::new(|| {
+                Ok(Arc::new(PresentFail(FakeOverlay::new()))
+                    as Arc<dyn Overlay>)
+            }),
+        )
+        .unwrap();
+        assert!(!runtime.state().on, "{:?}", runtime.state());
+        assert!(
+            runtime.state().reason.contains("present failed"),
+            "{:?}",
+            runtime.state()
+        );
+        assert_eq!(runtime.state().reason_short, "present failed");
+        assert_eq!(runtime.hud_threads_owned(), 0);
+        let err = runtime.switch(true, "test").unwrap_err();
+        assert!(err.contains("present failed"), "{err}");
+        assert!(err.contains("fake present refused"), "{err}");
+        assert!(!runtime.state().on);
+        // Factory failure likewise named in state.
+        let runtime = DesktopRuntime::start_with_factory(
+            DesktopMode::Auto,
+            None,
+            Arc::new(|| Err("no display fake".to_string())),
+        )
+        .unwrap();
+        assert!(!runtime.state().on);
+        assert!(
+            runtime.state().reason.contains("no display fake"),
+            "{:?}",
+            runtime.state()
+        );
+        assert_eq!(runtime.state().reason_short, "no display fake");
     }
 }

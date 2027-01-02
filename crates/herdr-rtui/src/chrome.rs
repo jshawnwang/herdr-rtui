@@ -2312,10 +2312,16 @@ pub(crate) fn menu_items(
                 Some(false) => "desktop HUD off \u{b7} turn on".into(),
                 None => "desktop HUD switch".into(),
             },
-            match (&app.desktop_switchable, &app.desktop_reason) {
-                (Some(false), Some(reason)) => reason.clone(),
-                (Some(false), None) => "switch disabled".into(),
-                _ => "daemon switch \u{b7} HUD Stop does the same".into(),
+            // Short named reason, untruncated in the
+            // row (refs #849 reopen: full reason in a
+            // 36-wide menu ellipsized to `daem\u{2026}`).
+            // Full text rides the toast / web card.
+            match (&app.desktop_on, &app.desktop_reason_short) {
+                (Some(false), Some(short)) => short.clone(),
+                (Some(false), None) => "daemon switch".into(),
+                (Some(true), _) => "daemon switch".into(),
+                (None, Some(short)) => short.clone(),
+                (None, None) => "daemon switch".into(),
             },
             ChromeKind::DesktopSwitch,
             app.desktop_switchable != Some(false),
@@ -2554,7 +2560,15 @@ pub(crate) fn menu_items(
 }
 
 pub(crate) fn menu_rect(frame: ratatui::layout::Rect, row_count: usize) -> ratatui::layout::Rect {
-    let width = 36.min(frame.width.saturating_sub(2)).max(16);
+    // Responsive width (refs #849 reopen): the fixed
+    // 36 ellipsized row hints/reasons at every frame
+    // width. Modal overlay, so it may use the frame:
+    // 52 at 60 cols, capped 64 at 80/100.
+    let width = frame
+        .width
+        .saturating_sub(8)
+        .clamp(16, 64)
+        .min(frame.width.saturating_sub(2).max(16));
     let height = ((row_count + 2) as u16).min(frame.height.saturating_sub(1)).max(3);
     ratatui::layout::Rect {
         x: frame.x + frame.width.saturating_sub(width + 1),

@@ -473,6 +473,7 @@ pub(crate) struct App {
     pub(crate) desktop_on: Option<bool>,
     pub(crate) desktop_switchable: Option<bool>,
     pub(crate) desktop_reason: Option<String>,
+    pub(crate) desktop_reason_short: Option<String>,
     /// #163 flags: prefix one-shot pending, and locked
     /// (only Ctrl+g intercepted; every other key incl. the
     /// prefix is reserved for the program until raw attach).
@@ -725,6 +726,7 @@ impl Default for App {
             desktop_on: None,
             desktop_switchable: None,
             desktop_reason: None,
+            desktop_reason_short: None,
             prefix_pending: false,
             prefix_since: None,
             zoom: None,
