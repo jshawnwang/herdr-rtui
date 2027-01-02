@@ -39,6 +39,8 @@ struct Provider {
     kind: String, // openai | anthropic | mock
     base_url: Option<String>,
     api_key_env: Option<String>,
+    token_file: Option<String>,
+    max_classification: Option<String>,
     input_cost_per_mtok: Option<f64>,
     output_cost_per_mtok: Option<f64>,
 }
@@ -48,6 +50,9 @@ struct Config {
     providers: BTreeMap<String, Provider>,
     fast: Option<String>,
     orchestrator: Option<String>,
+    brain: Option<String>,
+    expert: Option<String>,
+    vision: Option<String>,
     allow: Vec<String>,
     max_calls: u64,
     max_tokens: u64,
@@ -62,6 +67,9 @@ impl Default for Config {
             providers: BTreeMap::new(),
             fast: None,
             orchestrator: None,
+            brain: None,
+            expert: None,
+            vision: None,
             allow: Vec::new(),
             max_calls: 200,
             max_tokens: 2_000_000,
@@ -120,6 +128,8 @@ fn parse_config(text: &str) -> Result<Config, String> {
                     "kind" => p.kind = s.unwrap_or_default(),
                     "base_url" => p.base_url = s,
                     "api_key_env" => p.api_key_env = s,
+                    "token_file" => p.token_file = s,
+                    "max_classification" => p.max_classification = s,
                     "input_cost_per_mtok" => p.input_cost_per_mtok = n,
                     "output_cost_per_mtok" => p.output_cost_per_mtok = n,
                     _ => {}
@@ -132,6 +142,9 @@ fn parse_config(text: &str) -> Result<Config, String> {
             "models.orchestrator" => {
                 cfg.orchestrator = s.filter(|v| !v.is_empty())
             }
+            "models.brain" => cfg.brain = s.filter(|v| !v.is_empty()),
+            "models.expert" => cfg.expert = s.filter(|v| !v.is_empty()),
+            "models.vision" => cfg.vision = s.filter(|v| !v.is_empty()),
             "models.allow" => cfg.allow = parse_string_array(value),
             "budgets.max_llm_calls_per_job" => {
                 // Per-job in core; host ceiling is 10x so one
@@ -220,6 +233,9 @@ struct Request {
     max_tokens: u64,
     temperature: Option<f64>,
     timeout: Duration,
+    role: Option<String>,
+    classification: Option<String>,
+    fallbacks: Vec<String>,
 }
 
 fn parse_request(params_json: &str, cfg: &Config) -> Result<Request, String> {
@@ -231,7 +247,7 @@ fn parse_request(params_json: &str, cfg: &Config) -> Result<Request, String> {
         .ok_or("herdr.llmComplete: params must be an object")?;
     let allowed = [
         "model", "provider", "system", "prompt", "input", "messages",
-        "schema", "maxTokens", "temperature",
+        "schema", "maxTokens", "temperature", "role", "classification",
     ];
     for key in obj.keys() {
         if !allowed.contains(&key.as_str()) {
@@ -248,16 +264,47 @@ fn parse_request(params_json: &str, cfg: &Config) -> Result<Request, String> {
         .unwrap_or(120_000);
     // Model resolution: explicit provider/model, else
     // provider + model, else models.fast / orchestrator.
-    let model_raw = obj
+    // Router-first (refs #846 slice 3): caller asks by
+    // role; host routing config maps role -> provider/model
+    // list (comma = fallback order). No hardcoded route.
+    let role = obj.get("role").and_then(|r| r.as_str()).map(str::to_string);
+    if let Some(r) = &role {
+        if !["fast", "brain", "expert", "vision"].contains(&r.as_str()) {
+            return Err(format!(
+                "herdr.llmComplete: unknown role {r:?} (fast|brain|expert|vision)"
+            ));
+        }
+    }
+    let classification = obj
+        .get("classification")
+        .and_then(|c| c.as_str())
+        .map(str::to_string);
+    let routed = match role.as_deref() {
+        Some("brain") => cfg.brain.clone().or_else(|| cfg.orchestrator.clone()),
+        Some("expert") => cfg.expert.clone(),
+        Some("vision") => cfg.vision.clone(),
+        Some(_) => cfg.fast.clone(),
+        None => None,
+    };
+    let model_list = obj
         .get("model")
         .and_then(|m| m.as_str())
         .map(str::to_string)
+        .or(routed)
         .or_else(|| cfg.fast.clone())
         .or_else(|| cfg.orchestrator.clone())
-        .ok_or(
-            "herdr.llmComplete: no model — set models.fast in \
-             ~/.config/herdr-cm/config.toml or pass params.model",
-        )?;
+        .ok_or_else(|| match &role {
+            Some(r) => format!(
+                "herdr.llmComplete: no route for role {r:?} — set models.{r} \
+                 in the local private routing config (named no-route)"
+            ),
+            None => "herdr.llmComplete: no model — set models.fast in \
+             ~/.config/herdr-cm/config.toml or pass params.model"
+                .to_string(),
+        })?;
+    let mut route_parts = model_list.split(',').map(|p| p.trim().to_string());
+    let model_raw = route_parts.next().unwrap_or_default();
+    let fallbacks: Vec<String> = route_parts.filter(|p| !p.is_empty()).collect();
     let (provider, model) =
         match (obj.get("provider").and_then(|p| p.as_str()), model_raw.split_once('/')) {
             (Some(p), _) => (p.to_string(), model_raw.clone()),
@@ -289,6 +336,24 @@ fn parse_request(params_json: &str, cfg: &Config) -> Result<Request, String> {
             "herdr.llmComplete: provider {provider:?} kind {:?} not supported (openai|anthropic|mock)",
             prov.kind
         ));
+    }
+    // Classification ceiling: provider may declare the
+    // highest classification it may receive; above it is a
+    // named refusal, never a silent downgrade.
+    if let (Some(want), Some(ceiling)) = (&classification, &prov.max_classification) {
+        let rank = |c: &str| match c {
+            "public" => 0,
+            "internal" => 1,
+            "confidential" => 2,
+            "secret" => 3,
+            _ => 99,
+        };
+        if rank(want) > rank(ceiling) {
+            return Err(format!(
+                "herdr.llmComplete: classification {want:?} exceeds provider {:?} ceiling {ceiling:?} (named refusal)",
+                provider
+            ));
+        }
     }
     // Allowlist: models.allow patterns provider/* or
     // provider/model; empty = any configured provider.
@@ -392,6 +457,9 @@ fn parse_request(params_json: &str, cfg: &Config) -> Result<Request, String> {
         max_tokens,
         temperature,
         timeout: Duration::from_millis(timeout_ms),
+        role,
+        classification,
+        fallbacks,
     })
 }
 
@@ -618,7 +686,22 @@ fn call_provider(
     if prov.kind == "mock" {
         return Ok(mock_completion(req));
     }
-    let key = match &prov.api_key_env {
+    let key = match (&prov.api_key_env, &prov.token_file) {
+        (None, Some(path)) => {
+            let text = std::fs::read_to_string(path).map_err(|_| {
+                format!(
+                    "herdr.llmComplete: no API key — token_file for provider {:?} is unreadable (named no-key)",
+                    req.provider
+                )
+            })?;
+            Some(text.trim().to_string()).filter(|v| !v.is_empty()).ok_or_else(|| {
+                format!(
+                    "herdr.llmComplete: no API key — token_file for provider {:?} is empty (named no-key)",
+                    req.provider
+                )
+            }).map(Some)?
+        }
+        (api_key_env, _) => match api_key_env {
         Some(name) => {
             if name.is_empty()
                 || !name
@@ -639,6 +722,7 @@ fn call_provider(
             })?)
         }
         None => None,
+        },
     };
     match prov.kind.as_str() {
         "anthropic" => {
@@ -746,7 +830,36 @@ fn execute_with_env(
     }
     IN_FLIGHT.fetch_add(1, Ordering::SeqCst);
     let _guard = InFlight;
-    let mut completion = call_provider(&cfg, &req, get_env)?;
+    // Fallback order from routing config; audit names it.
+    let mut req = req;
+    let mut fallback_from: Vec<String> = Vec::new();
+    let mut completion = match call_provider(&cfg, &req, get_env) {
+        Ok(c) => c,
+        Err(first_err) => {
+            let mut last_err = first_err;
+            let mut done = None;
+            for fb in req.fallbacks.clone() {
+                fallback_from.push(format!("{}/{}", req.provider, req.model));
+                if let Some((p, m)) = fb.split_once('/') {
+                    if cfg.providers.contains_key(p) {
+                        req.provider = p.to_string();
+                        req.model = m.to_string();
+                        match call_provider(&cfg, &req, get_env) {
+                            Ok(c) => { done = Some(c); break; }
+                            Err(e) => last_err = e,
+                        }
+                    }
+                }
+            }
+            match done {
+                Some(c) => c,
+                None => return Err(format!(
+                    "{last_err} (fallback exhausted: {})",
+                    fallback_from.join(", ")
+                )),
+            }
+        }
+    };
     CALLS.fetch_add(1, Ordering::SeqCst);
     // Structured output: parse, retry once with a repair
     // instruction on invalid JSON (counts as a second call).
@@ -793,6 +906,12 @@ fn execute_with_env(
         out.insert("value".into(), v);
     }
     out.insert("provider".into(), json!(req.provider));
+    if let Some(r) = &req.role {
+        out.insert("role".into(), json!(r));
+    }
+    if !fallback_from.is_empty() {
+        out.insert("fallbackFrom".into(), json!(fallback_from));
+    }
     out.insert("model".into(), json!(req.model));
     out.insert(
         "usage".into(),

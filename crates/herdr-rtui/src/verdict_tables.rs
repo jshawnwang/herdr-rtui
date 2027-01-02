@@ -55,6 +55,7 @@ pub(crate) const API_CLASSES: &[(&str, &str)] = &[
     ("herdrCmConfig", "rtui-only"),
     ("home", "same"),
     ("hotkey", "rtui-only"),
+    ("httpGet", "rtui-only"),
     ("inviteCancel", "rtui-only"),
     ("inviteCreate", "rtui-only"),
     ("inviteList", "rtui-only"),

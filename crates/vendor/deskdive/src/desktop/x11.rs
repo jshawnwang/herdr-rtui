@@ -810,6 +810,251 @@ fn decode_text_property(reply: &xproto::GetPropertyReply) -> Option<String> {
     (!text.is_empty()).then_some(text)
 }
 
+/// Parse an X11 window id as registered by a terminal
+/// frontend: decimal (`WINDOWID`) or `0x` hex. `0`/`1`
+/// (None / PointerRoot) are never a terminal window.
+pub fn parse_window_id(id: &str) -> Option<Window> {
+    let id = id.trim();
+    let value = match id.strip_prefix("0x").or_else(|| id.strip_prefix("0X")) {
+        Some(hex) => u32::from_str_radix(hex, 16).ok()?,
+        None => id.parse::<u32>().ok()?,
+    };
+    (value > 1).then_some(value)
+}
+
+fn property32(
+    conn: &RustConnection,
+    window: Window,
+    name: &[u8],
+    kind: AtomEnum,
+) -> Result<Vec<u32>, DesktopError> {
+    let atom = conn
+        .intern_atom(true, name)
+        .map_err(backend)?
+        .reply()
+        .map_err(backend)?
+        .atom;
+    if atom == x11rb::NONE {
+        return Ok(Vec::new());
+    }
+    let reply = match skip_missing_window(
+        conn.get_property(false, window, atom, kind, 0, 64)
+            .map_err(backend)?
+            .reply(),
+    )? {
+        Some(reply) => reply,
+        None => return Ok(Vec::new()),
+    };
+    if reply.type_ != u32::from(kind) || reply.format != 32 || reply.bytes_after != 0 {
+        return Ok(Vec::new());
+    }
+    Ok(reply.value32().into_iter().flatten().collect())
+}
+
+fn send_ewmh_message(
+    conn: &RustConnection,
+    root: Window,
+    window: Window,
+    name: &[u8],
+    data: [u32; 5],
+) -> Result<bool, DesktopError> {
+    let atom = conn
+        .intern_atom(true, name)
+        .map_err(backend)?
+        .reply()
+        .map_err(backend)?
+        .atom;
+    if atom == x11rb::NONE {
+        return Ok(false);
+    }
+    let event = xproto::ClientMessageEvent {
+        response_type: xproto::CLIENT_MESSAGE_EVENT,
+        format: 32,
+        sequence: 0,
+        window,
+        type_: atom,
+        data: xproto::ClientMessageData::from(data),
+    };
+    conn.send_event(
+        false,
+        root,
+        xproto::EventMask::SUBSTRUCTURE_REDIRECT
+            | xproto::EventMask::SUBSTRUCTURE_NOTIFY,
+        event,
+    )
+    .map_err(backend)?;
+    conn.flush().map_err(backend)?;
+    Ok(true)
+}
+
+fn activation_confirmed(
+    conn: &RustConnection,
+    root: Window,
+    target: Window,
+) -> Result<bool, DesktopError> {
+    if property32(conn, root, b"_NET_ACTIVE_WINDOW", AtomEnum::WINDOW)?
+        .first()
+        .is_some_and(|active| *active == target)
+    {
+        return Ok(true);
+    }
+    let windows = WindowQuery { conn, root };
+    windows.focus_within(target).map_err(backend)
+}
+
+/// Activate one exact X11 window in-process (refs #852):
+/// EWMH `_NET_CURRENT_DESKTOP` + `_NET_ACTIVE_WINDOW`
+/// client messages to the root window, so the window
+/// manager switches workspace and unminimizes. No
+/// external helper (`wmctrl`) is spawned — zero-install
+/// desktops may not have one. Confirmation is measured
+/// (`_NET_ACTIVE_WINDOW` or keyboard focus inside the
+/// target), never assumed from sending the message.
+/// Only when the window is already on the current
+/// desktop (or the WM reports no desktops) and EWMH did
+/// not confirm do we fall back to map + raise +
+/// `set_input_focus`; a window on another desktop whose
+/// WM refused the switch is left alone and reported
+/// `Ok(false)`, never focused while invisible, and an
+/// already-active window is never toggled/minimized.
+fn activate_window(
+    conn: &RustConnection,
+    root: Window,
+    target: Window,
+) -> Result<bool, DesktopError> {
+    if target <= 1 || target == root {
+        return Ok(false);
+    }
+    // Gone window: named unavailable, not an error storm.
+    let attrs = match skip_missing_window(
+        conn.get_window_attributes(target).map_err(backend)?.reply(),
+    )? {
+        Some(attrs) => attrs,
+        None => return Ok(false),
+    };
+    if activation_confirmed(conn, root, target)? {
+        return Ok(true);
+    }
+    let window_desktop = property32(conn, target, b"_NET_WM_DESKTOP", AtomEnum::CARDINAL)?
+        .first()
+        .copied()
+        .filter(|desktop| *desktop != u32::MAX);
+    let current_desktop =
+        property32(conn, root, b"_NET_CURRENT_DESKTOP", AtomEnum::CARDINAL)?
+            .first()
+            .copied();
+    if let (Some(desktop), Some(current)) = (window_desktop, current_desktop) {
+        if desktop != current {
+            send_ewmh_message(
+                conn,
+                root,
+                root,
+                b"_NET_CURRENT_DESKTOP",
+                [desktop, x11rb::CURRENT_TIME, 0, 0, 0],
+            )?;
+        }
+    }
+    let active_before = property32(conn, root, b"_NET_ACTIVE_WINDOW", AtomEnum::WINDOW)?
+        .first()
+        .copied()
+        .unwrap_or(0);
+    // Source indication 1 = application; timestamp 0 =
+    // CurrentTime, the click that asked for this is now.
+    send_ewmh_message(
+        conn,
+        root,
+        target,
+        b"_NET_ACTIVE_WINDOW",
+        [1, x11rb::CURRENT_TIME, active_before, 0, 0],
+    )?;
+    for _ in 0..24 {
+        if activation_confirmed(conn, root, target)? {
+            return Ok(true);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    // Fallback only where it cannot strand focus on an
+    // invisible other-workspace window.
+    let on_current = match (window_desktop, current_desktop) {
+        (Some(desktop), Some(current)) => desktop == current,
+        _ => true,
+    };
+    if !on_current {
+        return Ok(false);
+    }
+    if attrs.map_state != xproto::MapState::VIEWABLE {
+        let _ = conn.map_window(target).map_err(backend)?;
+    }
+    let _ = conn
+        .configure_window(
+            target,
+            &xproto::ConfigureWindowAux::new().stack_mode(xproto::StackMode::ABOVE),
+        )
+        .map_err(backend)?;
+    conn.set_input_focus(
+        xproto::InputFocus::PARENT,
+        target,
+        x11rb::CURRENT_TIME,
+    )
+    .map_err(backend)?;
+    conn.flush().map_err(backend)?;
+    for _ in 0..12 {
+        if activation_confirmed(conn, root, target)? {
+            return Ok(true);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    Ok(false)
+}
+
+/// Direct focus by exact window id, lightweight: one
+/// fresh X11 connection, no capture/input backend, no
+/// external helper. Blocking (polls for WM
+/// confirmation); call off an async executor.
+/// `Ok(false)` = window gone or the WM did not confirm
+/// activation — the caller names it unavailable.
+pub fn focus_window_by_id(id: &str) -> Result<bool, DesktopError> {
+    let Some(target) = parse_window_id(id) else {
+        return Ok(false);
+    };
+    let (conn, screen) =
+        session::connect_x11().map_err(|e| DesktopError::Unavailable(e.to_string()))?;
+    let root = conn.setup().roots[screen].root;
+    activate_window(&conn, root, target)
+}
+
+/// Managed (`_NET_CLIENT_LIST`) window ids whose
+/// `_NET_WM_PID` is one of `pids`, in client-list
+/// order. This is how a daemon finds the terminal
+/// window that owns a frontend process: the caller
+/// passes the frontend's ancestor pids, so a match is
+/// the exact window of an ancestor process, never a
+/// title/app guess. Zero or several matches are the
+/// caller's named missing/ambiguous outcome.
+pub fn window_ids_owned_by_processes(pids: &[u32]) -> Result<Vec<String>, DesktopError> {
+    if pids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let (conn, screen) =
+        session::connect_x11().map_err(|e| DesktopError::Unavailable(e.to_string()))?;
+    let root = conn.setup().roots[screen].root;
+    let windows = WindowQuery { conn: &conn, root };
+    let Some(clients) = windows.client_list()? else {
+        return Err(DesktopError::Unavailable(
+            "X11 window list (_NET_CLIENT_LIST) is unavailable".into(),
+        ));
+    };
+    let mut owned = Vec::new();
+    for client in clients {
+        if let Some(pid) = windows.client_identity(client, None).process_id {
+            if pids.contains(&pid) {
+                owned.push(client.to_string());
+            }
+        }
+    }
+    Ok(owned)
+}
+
 fn skip_missing_window<T>(
     result: Result<T, x11rb::errors::ReplyError>,
 ) -> Result<Option<T>, DesktopError> {
@@ -1026,23 +1271,17 @@ impl Driver for X11Desktop {
             .map(Some)
     }
     async fn focus_window_by_id(&self, id: &str) -> Result<bool, DesktopError> {
-        let target = crate::desktop::focus::format_wmctrl_window_id(id);
-        let status = tokio::process::Command::new("wmctrl")
-            .env("DISPLAY", session::x11_display().unwrap_or_default())
-            .args(["-i", "-a", &target])
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .kill_on_drop(true)
-            .status()
+        // In-process EWMH activation (refs #852): no
+        // `wmctrl` helper, which a zero-install desktop
+        // may not have. Blocking poll runs off-executor.
+        let Some(target) = parse_window_id(id) else {
+            return Ok(false);
+        };
+        let conn = self.conn.clone();
+        let root = self.root;
+        tokio::task::spawn_blocking(move || activate_window(&conn, root, target))
             .await
-            .map_err(|err| DesktopError::Unavailable(err.to_string()))?;
-        if !status.success() {
-            return Err(DesktopError::Backend(format!(
-                "focus_window failed: {status}"
-            )));
-        }
-        Ok(true)
+            .map_err(|err| DesktopError::Backend(err.to_string()))?
     }
 }
 

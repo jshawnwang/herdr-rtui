@@ -80,6 +80,15 @@ USAGE:
                                     in a fresh daemon QuickJS
                                     context, fake tools/provider,
                                     watchdog + caps; exit
+  herdr-rtui --durable-proof <dir> <start|resume|open|export-package>
+                                    [--brain-package <dir>]
+                                    Pi durable slice 2 proof
+                                    (refs #846, rtui extension):
+                                    vendored pi-durable subset in
+                                    daemon QuickJS over host JSONL
+                                    storage, fake provider/tools;
+                                    start blocks until killed,
+                                    resume proves kill/resume; exit
   herdr-rtui --run-mod <path> -- <args>
                                     headless QuickJS CLI entry, exit
   herdr-rtui reach read <pane>      read another pane (◎), exit
@@ -129,6 +138,23 @@ USAGE:
                                     links/sessions die at once)
   herdr-rtui daemon-stop            stop the headless daemon
                                     brain (panes keep running)
+  herdr-rtui uniview [--json] [--live] [--ascii]
+                    [--width <cols>]
+                                    review the locked UniView v1
+                                    component support matrix
+                                    (components x TUI/Web/HUD/
+                                    Android/VS Code/Guest;
+                                    native/reduced/named-
+                                    unavailable + detail link;
+                                    Android target unverified,
+                                    refs #840/#853); --json for
+                                    agents/scripts (schema
+                                    herdr-rtui/uniview-matrix v1);
+                                    --live asks the daemon
+                                    (never spawns one; no daemon
+                                    or no face declarations yet
+                                    named, static table shown,
+                                    exit 0)
 
 RUN:
   --mod <path|name> mod.js to render, or a bundled/installed mod
@@ -530,6 +556,9 @@ EXAMPLES:
   herdr-rtui --mod mods/files-diff/mod.js       # files + git diff of workdir
   herdr-rtui --install-mod ./my-mod            # install, then --mod my-mod
   herdr-rtui --list-mods                       # what is installed
+  herdr-rtui uniview                           # UniView v1 matrix
+  herdr-rtui uniview --json                    # matrix for agents
+  herdr-rtui uniview --live                    # + daemon declarations
   herdr-rtui --run-mod ./cli.js -- doctor      # headless CLI mod
   herdr-rtui --theme ink --session work
   convert-mod herdr-app-mod.js -o converted.js  # audit + convert
@@ -584,6 +613,16 @@ pub(crate) struct Args {
     /// #821), explicit run only, exit. Demo/snapshot/check
     /// never run codemode scripts.
     pub(crate) codemode_proof: bool,
+    /// --durable-proof `<dir> <phase>`: Pi durable slice 2
+    /// proof (refs #846), explicit run only, exit.
+    /// Demo/snapshot/check never run the durable agent.
+    pub(crate) durable_proof: Option<(PathBuf, String)>,
+    /// --brain-package `<dir>`: load the Pi brain package
+    /// from an installed directory instead of embedded
+    /// (refs #846 plugin-able boundary).
+    pub(crate) brain_package: Option<PathBuf>,
+    pub(crate) durable_ask: Option<(PathBuf, String, String)>,
+    pub(crate) setup_pi: Option<String>,
     /// --run-mod `<path>` -- `<args>`: headless QuickJS CLI entry
     /// (refs #537), no TTY/hc/demo.
     pub(crate) run_mod: Option<PathBuf>,
@@ -958,6 +997,10 @@ pub(crate) fn parse_args() -> Result<Option<Args>, String> {
         install_mod: None,
         list_mods: false,
         codemode_proof: false,
+        durable_proof: None,
+        durable_ask: None,
+        setup_pi: None,
+        brain_package: None,
         run_mod: None,
         run_args: Vec::new(),
         x_window: None,
@@ -972,6 +1015,15 @@ pub(crate) fn parse_args() -> Result<Option<Args>, String> {
         .is_some_and(|v| crate::web::CLI_VERBS.contains(&v.as_str()))
     {
         match crate::web::cli_command(&raw, VERSION) {
+            Ok(text) => {
+                print_text(&text);
+                return Ok(None);
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    if raw.first().map(String::as_str) == Some("uniview") {
+        match crate::uniview::cli_command(&raw) {
             Ok(text) => {
                 print_text(&text);
                 return Ok(None);
@@ -1030,6 +1082,30 @@ pub(crate) fn parse_args() -> Result<Option<Args>, String> {
             }
             "--list-mods" => a.list_mods = true,
             "--codemode-proof" => a.codemode_proof = true,
+            "--durable-proof" => {
+                let dir = PathBuf::from(
+                    it.next().ok_or("--durable-proof needs a directory")?,
+                );
+                let phase = it
+                    .next()
+                    .ok_or("--durable-proof needs a phase: start|resume|open")?
+                    .to_string();
+                a.durable_proof = Some((dir, phase));
+            }
+            "--durable-ask" => {
+                let dir = PathBuf::from(it.next().ok_or("--durable-ask needs a directory")?);
+                let role = it.next().ok_or("--durable-ask needs a role")?.to_string();
+                let prompt = it.next().ok_or("--durable-ask needs a prompt")?.to_string();
+                a.durable_ask = Some((dir, role, prompt));
+            }
+            "--setup-pi" => {
+                a.setup_pi = Some(it.next().ok_or("--setup-pi needs a mode: check|init|plan|apply|token|verify")?.to_string());
+            }
+            "--brain-package" => {
+                a.brain_package = Some(PathBuf::from(
+                    it.next().ok_or("--brain-package needs a directory")?,
+                ));
+            }
             "--run-mod" => {
                 a.run_mod = Some(PathBuf::from(
                     it.next().ok_or("--run-mod needs a mod path")?,
@@ -1196,6 +1272,62 @@ pub(crate) fn codemode_proof_cmd() -> Result<(), String> {
         Ok(())
     } else {
         Err("codemode-proof: FAIL (see outcomes above)".to_string())
+    }
+}
+
+/// `--durable-proof <dir> <start|resume|open>` (refs #846
+/// slice 2): explicit proof surface only. `start` submits
+/// with the fake provider/tools and blocks until killed;
+/// `resume` reopens the same storage and must show the
+/// finished call not rerun, the replay-safe call rerun, the
+/// unsafe call interrupted (never replayed), and the parked
+/// approve/ask signal delivered after the restart. No Node,
+/// no provider key, no spawn. Demo/snapshot/check never
+/// call this.
+pub(crate) fn durable_proof_cmd(
+    dir: &std::path::Path,
+    phase: &str,
+    brain_package: Option<&std::path::Path>,
+) -> Result<(), String> {
+    let out =
+        ratatui_shell::durable::run_durable_proof_with_package(dir, phase, brain_package);
+    let json = serde_json::to_string(&out).map_err(|e| format!("durable-proof: {e}"))?;
+    print_text(&format!("durable-proof {phase}: {json}"));
+    if phase == "resume" {
+        let c = &out.counters;
+        let before = &out.counters_before_signal;
+        let pass = out.ok
+            && c.get("finished_read") == Some(&1)
+            && c.get("safe_read") == Some(&2)
+            && c.get("unsafe_act") == Some(&1)
+            && c.get("ask_approve") == Some(&2)
+            && before.get("ask_approve") == Some(&1)
+            && out.signal.as_deref() == Some("delivered")
+            && out
+                .answer
+                .as_deref()
+                .map(|a| {
+                    a.contains("finished-ok")
+                        && a.contains("safe-ok")
+                        && a.contains("interrupted")
+                        && a.contains("approved:yes")
+                })
+                .unwrap_or(false);
+        if pass {
+            print_text(
+                "durable-proof: PASS (kill/resume: finished not rerun, replay-safe rerun, unsafe interrupted never replayed, parked ask signalled after restart; fake provider/tools)",
+            );
+            return Ok(());
+        }
+        return Err("durable-proof: FAIL (see outcome above)".to_string());
+    }
+    if out.ok {
+        Ok(())
+    } else {
+        Err(format!(
+            "durable-proof: FAIL ({})",
+            out.error.as_deref().unwrap_or("unknown")
+        ))
     }
 }
 
@@ -2223,4 +2355,144 @@ pub(crate) fn snapshot(args: &Args) -> Result<(), String> {
     }
     print_text(&out);
     Ok(())
+}
+
+/// `setup pi` for other agents (refs #846 slice 3):
+/// check/init/plan/apply/token/verify against the local
+/// private routing config. Secrets never in argv/logs:
+/// token mode reads a masked prompt (stdin line when not a
+/// TTY is refused by caller guidance) into a 0600 file.
+pub(crate) fn setup_pi_cmd(mode: &str) -> Result<(), String> {
+    let cfg_path = llm_config_path();
+    let template = "# Local private routing config (generic placeholders).\n\
+[models]\nfast = \"custom/fast-model\"\nbrain = \"custom/brain-model\"\n\
+expert = \"custom/expert-model\"\nvision = \"custom/vision-model\"\n\n\
+[providers.custom]\nkind = \"openai\"\nbase_url = \"https://example.invalid/v1\"\n\
+# Choose ONE: api_key_env = \"CUSTOM_API_KEY\"  OR  token_file = \"~/.config/herdr-cm/token\"\n\
+token_file = \"~/.config/herdr-cm/token\"\nmax_classification = \"internal\"\n\n\
+[budgets]\nmax_llm_calls_per_job = 50\n";
+    match mode {
+        "check" => {
+            let exists = cfg_path.exists();
+            let text = std::fs::read_to_string(&cfg_path).unwrap_or_default();
+            let missing: Vec<&str> = ["models", "brain", "providers"]
+                .into_iter()
+                .filter(|k| !text.contains(k))
+                .collect();
+            let token_present = cfg_path.parent().map(|d| d.join("token").exists()).unwrap_or(false);
+            let token_present = cfg_path.parent().map(|d| d.join("token").exists()).unwrap_or(false);
+            print_text(&serde_json::json!({
+                "config": cfg_path.display().to_string(),
+                "exists": exists,
+                "missing": missing,
+                "token": if token_present { "present" } else { "absent" },
+                "next": if exists && missing.is_empty() { "verify" } else { "init" },
+            }).to_string());
+            Ok(())
+        }
+        "init" | "plan" => {
+            print_text(&format!("--- {} (plan, no write) ---\n{template}", cfg_path.display()));
+            Ok(())
+        }
+        "apply" => {
+            if cfg_path.exists() {
+                let existing = std::fs::read_to_string(&cfg_path).unwrap_or_default();
+                if !existing.contains("example.invalid") {
+                    return Err("setup pi apply: existing config with real values refused (idempotent no-op; edit manually or remove first)".into());
+                }
+                print_text("setup pi: template already applied (no-op)");
+                return Ok(());
+            }
+            if let Some(parent) = cfg_path.parent() {
+                std::fs::create_dir_all(parent).map_err(|e| format!("setup pi apply: {e}"))?;
+            }
+            if cfg_path.exists() {
+                let backup = cfg_path.with_extension("toml.bak");
+                std::fs::copy(&cfg_path, &backup).map_err(|e| format!("setup pi apply backup: {e}"))?;
+                print_text(&format!("setup pi: backup {}", backup.display()));
+            }
+            std::fs::write(&cfg_path, template).map_err(|e| format!("setup pi apply: {e}"))?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(&cfg_path, std::fs::Permissions::from_mode(0o600));
+            }
+            print_text("setup pi: applied template (placeholders; HANDOVER: human fills endpoint/token, then verify)");
+            Ok(())
+        }
+        "token" => {
+            // Real echo-off on Unix via termios; restore on
+            // every path. Non-Unix: refuse rather than echo.
+            #[cfg(not(unix))]
+            {
+                return Err("setup pi token: masked prompt UNVERIFIED on this platform; refusing to echo secret — use api_key_env instead".into());
+            }
+            #[cfg(unix)]
+            let mut line = {
+                use std::os::unix::io::AsRawFd;
+                let fd = std::io::stdin().as_raw_fd();
+                unsafe {
+                    let mut orig: libc::termios = std::mem::zeroed();
+                    if libc::tcgetattr(fd, &mut orig) != 0 {
+                        return Err("setup pi token: stdin is not a TTY; refusing piped secret".into());
+                    }
+                    let mut noecho = orig;
+                    noecho.c_lflag &= !libc::ECHO;
+                    libc::tcsetattr(fd, libc::TCSANOW, &noecho);
+                    eprint!("Paste token (echo off): ");
+                    let mut buf = String::new();
+                    let r = std::io::stdin().read_line(&mut buf);
+                    libc::tcsetattr(fd, libc::TCSANOW, &orig);
+                    eprintln!();
+                    r.map_err(|e| format!("setup pi token: {e}"))?;
+                    buf
+                }
+            };
+            let token = line.trim();
+            if token.is_empty() {
+                return Err("setup pi token: empty token refused".into());
+            }
+            let dir = cfg_path.parent().map(|p| p.to_path_buf()).unwrap_or_default();
+            std::fs::create_dir_all(&dir).map_err(|e| format!("setup pi token: {e}"))?;
+            let path = dir.join("token");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+                let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+                let mut f = std::fs::OpenOptions::new()
+                    .write(true).create(true).truncate(true).mode(0o600)
+                    .open(&path).map_err(|e| format!("setup pi token: {e}"))?;
+                use std::io::Write as _;
+                f.write_all(token.as_bytes()).map_err(|e| format!("setup pi token: {e}"))?;
+            }
+            #[cfg(not(unix))]
+            std::fs::write(&path, token).map_err(|e| format!("setup pi token: {e}"))?;
+            print_text("setup pi: token present (0600 file, value not shown)");
+            Ok(())
+        }
+        "verify" => {
+            let started = std::time::Instant::now();
+            let params = serde_json::json!({"params": {
+                "role": "brain", "prompt": "Reply with: ok",
+            }}).to_string();
+            match ratatui_shell::llm::execute(&params, &ratatui_shell::llm::LlmContext {
+                config_path: cfg_path, live: true,
+            }) {
+                Ok(v) => {
+                    print_text(&serde_json::json!({
+                        "ok": true,
+                        "role": v.get("role"),
+                        "provider": v.get("provider"),
+                        "model": v.get("model"),
+                        "fallbackFrom": v.get("fallbackFrom"),
+                        "latencyMs": started.elapsed().as_millis() as u64,
+                        "endpoint": "redacted",
+                    }).to_string());
+                    Ok(())
+                }
+                Err(e) => Err(format!("setup pi verify: {e}")),
+            }
+        }
+        other => Err(format!("setup pi: unknown mode {other:?} (check|init|plan|apply|token|verify)")),
+    }
 }

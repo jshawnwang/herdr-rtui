@@ -869,4 +869,95 @@ const sseResponse = (lines) => ({
   ok("handover strict config + preflight + host path");
 }
 
+
+// --- vendored pi-durable closure (patch 0008, refs #846) ---
+{
+  const { readdirSync } = await import("node:fs");
+  const walk = (dir) => readdirSync(dir, { withFileTypes: true })
+    .flatMap((e) => e.isDirectory() ? walk(dir + "/" + e.name)
+      : e.name.endsWith(".js") ? [dir + "/" + e.name] : []);
+  const here = new URL(".", import.meta.url).pathname;
+  let files = 0;
+  for (const pkg of ["pi-durable", "chord", "pi-schema", "pi-telemetry"]) {
+    for (const file of walk(here + pkg)) {
+      files++;
+      const src = readFileSync(file, "utf8");
+      assert.ok(!/from\s+"[^.]/.test(src), file + ": bare import");
+      assert.ok(!src.includes('"node:'), file + ": node specifier");
+    }
+  }
+  assert.ok(files >= 100, "durable closure files: " + files);
+  ok("pi-durable vendor tree: relative imports only, no node: (" + files + " files)");
+
+  const { BACKGROUND_CONTEXT } = await import("./chord/dist/context/index.js");
+  const durable = await import("./pi-durable/dist/index.js");
+  const { obj } = await import("./pi-schema/dist/index.js");
+  let toolRuns = 0;
+  const echo = durable.defineTool({
+    name: "echo", description: "echo", parameters: obj({}), replay: "safe",
+    execute: async () => {
+      toolRuns++;
+      return { output: [{ type: "text", text: "echo-ok" }] };
+    },
+  });
+  const model = {
+    id: "fake-1", name: "Fake", api: "fake", provider: "fake", baseUrl: "",
+    input: ["text"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    reasoning: false, contextWindow: 100000, maxTokens: 1000,
+  };
+  const usage = { input: 1, output: 1, cacheRead: 0, cacheWrite: 0,
+    totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
+  const models = {
+    getProviders: () => [], getProvider: () => undefined,
+    getModels: () => [model],
+    getModel: (p, id) => p === "fake" && id === "fake-1" ? model : undefined,
+    getModelsOfType: () => [model], getModelOfType: () => model,
+    getAllModels: () => [model], refresh: async () => ({}),
+    checkAuth: async () => undefined, getAvailable: async () => [model],
+    getAvailableOfType: async () => [model],
+    getAllAvailable: async () => [model], getAuth: async () => undefined,
+    login: async () => { throw new Error("fake"); }, logout: async () => {},
+    complete: async () => { throw new Error("fake"); },
+    completeSimple: async () => { throw new Error("fake"); },
+    streamDeferred: () => { throw new Error("fake"); },
+    fetchDeferred: () => { throw new Error("fake"); },
+    cancelDeferred: async () => {},
+    generateImages: async () => { throw new Error("fake"); },
+    classify: async () => { throw new Error("fake"); },
+    streamSimple: (_m, context) => {
+      const results = context.messages.filter((m) => m.role === "toolResult");
+      const message = {
+        role: "assistant", api: "fake", provider: "fake", model: "fake-1",
+        usage, timestamp: Date.now(),
+        content: results.length === 0
+          ? [{ type: "toolCall", id: "c1", name: "echo", arguments: {} }]
+          : [{ type: "text", text: "done:" + results[0].content[0].text }],
+        stopReason: results.length === 0 ? "toolUse" : "stop",
+      };
+      return {
+        async *[Symbol.asyncIterator]() {
+          yield { type: "start", partial: message };
+          yield { type: "done", reason: message.stopReason, message };
+        },
+        result: async () => message,
+      };
+    },
+  };
+  models.stream = models.streamSimple;
+  const registry = durable.createRegistry();
+  registry.install(durable.defineExtension({ name: "conf", tools: [echo] }));
+  const harness = await durable.Harness.open(
+    new durable.MemoryStorage(), { models, registry }, BACKGROUND_CONTEXT);
+  const root = await harness.root(BACKGROUND_CONTEXT, {
+    agent: { model: { provider: "fake", modelId: "fake-1" } },
+  });
+  const sub = await root.submit(
+    { type: "input", content: "hi", requestId: "conf-1" }, BACKGROUND_CONTEXT);
+  const settled = await sub.wait(BACKGROUND_CONTEXT);
+  assert.equal(settled.status, "done");
+  assert.equal(toolRuns, 1);
+  await harness.close(BACKGROUND_CONTEXT);
+  ok("pi-durable harness submit/tool/answer over MemoryStorage (fake provider)");
+}
+
 console.log("conformance: " + n + " checks passed");

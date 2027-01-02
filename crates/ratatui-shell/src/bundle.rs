@@ -515,7 +515,7 @@ fn resolve_redirect(action: &str, current: &str, location: &str) -> Result<Strin
 /// ALL_PROXY (either case), NO_PROXY suffix list, and never
 /// proxy loopback. An unparsable proxy env is a named error,
 /// not a silent direct fallback.
-fn proxy_for(
+pub(crate) fn proxy_for(
     action: &str,
     url: &str,
     env: &dyn Fn(&str) -> Option<String>,

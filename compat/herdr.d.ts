@@ -577,6 +577,8 @@ declare module "herdr" {
   export function herdrCmConfig(...args: any[]): any;
   /** @compat same just-us (rtui-only) — register a mod hotkey; no upstream equivalent */
   export function hotkey(...args: any[]): any;
+  /** @compat same just-us (rtui-only) — GET-only JSON fetch, token by env-var name host-side (refs #795); no upstream equivalent */
+  export function httpGet(...args: any[]): any;
   /** @compat same just-us (rtui-only) — sharing invite cancel; no upstream equivalent */
   export function inviteCancel(...args: any[]): any;
   /** @compat same just-us (rtui-only) — sharing invite create; no upstream equivalent */
