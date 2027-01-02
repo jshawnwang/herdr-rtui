@@ -17,3 +17,4 @@ one Cargo feature — so re-vendoring stays cheap.
 | Patch | Why | Upstreamable? |
 | --- | --- | --- |
 | `0001-workspace-fit.patch` | `publish = false` so the vendored crate can never be published by accident; drop `[profile.release*]`, which cargo ignores (with a warning) in non-root workspace members. Daemon release profile tuning belongs in the root `Cargo.toml` when that slice lands. | Local-only |
+| `0002-empty-enter-submits.patch` | Enter in the HUD editor always emits `SubmitCommand`, even empty, so the host can visibly cancel back to the pill; upstream swallowed empty Enter with no event, which reads as a silent dead key (refs #849). | Upstreamable |
