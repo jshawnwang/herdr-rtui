@@ -5186,6 +5186,111 @@ mod unix {
             }));
         }
         {
+            // Pencil ask (refs #849 slice 2): Enter in
+            // the HUD editor goes through the existing
+            // daemon ask verb as frontend `hud`, focused
+            // pane/space from the registered TUI, framed
+            // [ask \u{b7} hud \u{b7} space \u{b7} human] by the verb
+            // itself. No focused pane / no agent / hc
+            // down are the verb's named errors, shown on
+            // the HUD label — never silent loss.
+            let shared = shared.clone();
+            let handover = handover.clone();
+            let panel = panel.clone();
+            let brain = brain.clone();
+            desktop.set_ask_handler(Arc::new(move |text| {
+                let (snapshot, hc_socket_live, catalog) = {
+                    let guard = shared.lock().unwrap();
+                    (
+                        guard.snapshot.clone(),
+                        guard.hc_socket_live.clone(),
+                        guard.catalog.clone(),
+                    )
+                };
+                let mut frontend = FrontendState {
+                    name: "hud".into(),
+                    focus: brain.focused_pane(),
+                    space: None,
+                };
+                let line = json!({
+                    "id": 1, "type": "ask", "text": text,
+                })
+                .to_string();
+                let deliver = |address: &str, text: &str| {
+                    match &hc_socket_live {
+                        Some(socket) => {
+                            hc::send_line(socket, address, text)
+                        }
+                        None => Err(
+                            "hc not connected: no hc socket known"
+                                .into(),
+                        ),
+                    }
+                };
+                let spawn = |_: Option<&str>| {
+                    Err("ask: spawn not available from HUD".into())
+                };
+                let open_mod = |_: &str| {
+                    Err("ask: mod open not available from HUD".into())
+                };
+                let (reply, _, _) = handle_request(
+                    &line,
+                    &snapshot,
+                    &mut frontend,
+                    0,
+                    &handover,
+                    &deliver,
+                    &spawn,
+                    &catalog,
+                    &open_mod,
+                    &panel,
+                );
+                if reply.get("type").and_then(Value::as_str)
+                    == Some("ok")
+                {
+                    let label = reply
+                        .get("label")
+                        .and_then(Value::as_str)
+                        .unwrap_or("agent");
+                    Ok(format!("ask sent to {label}"))
+                } else {
+                    Err(reply
+                        .get("error")
+                        .and_then(Value::as_str)
+                        .unwrap_or("ask failed")
+                        .to_string())
+                }
+            }));
+        }
+        {
+            // Resume on BLOCKED (refs #849 slice 2):
+            // re-snapshot hc for real; still down stays
+            // BLOCKED, named — never a fake resume.
+            let handover = handover.clone();
+            let hc_socket = opts.hc_socket.clone();
+            let session = opts.session.clone();
+            desktop.set_recheck_handler(Arc::new(move || {
+                let snap = hc::snapshot_with(
+                    false,
+                    hc_socket.as_deref(),
+                    session.as_deref(),
+                );
+                let phase = crate::desktop::phase_for(
+                    snap.live,
+                    handover.lock().unwrap().is_some(),
+                );
+                let note = if snap.live {
+                    format!(
+                        "hc live again \u{b7} {}",
+                        phase.label()
+                    )
+                } else {
+                    "BLOCKED \u{b7} hc still not connected".into()
+                };
+                (phase, note)
+            }));
+        }
+        {
             let state = desktop.state();
             if state.on {
                 println!(
