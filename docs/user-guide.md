@@ -2760,63 +2760,12 @@ state `pending -> delivered -> acked/done`, or
 never fake success. One click wins; a second sees
 already-answered.
 
-Agent available + ask (refs #789): a non-pane agent
-(a sidechat or tool agent with no terminal) registers
-its presence with `agent-register --id <stable-id>
---name <name> --topic <topic> --status
-working|needs-you|done [--space <slug>] [--ttl <s>]`
-(default TTL 900s) and heartbeats with
-`agent-heartbeat --id <id> [--status <s>] [--topic
-<t>]` (unknown id is a named error: register first).
-The brain stamps last-seen; past TTL the dashboard
-Now/Needs-you row and the agent detail page show
-**stale · last seen Xm** — status is never rewritten
-to a guessed done. Cards/reports/pages attach to a
-registered agent with `"agent": "<id>"` (and/or
-`"space": "<slug>"`) in the card JSON, or
-`--agent <id> --space <slug>` on publish-report/html.
-
-The space page is the front door: entering
-`/localhost/<space>/` shows whether the space agent
-is available and lets you ask it a question there.
-Space `pages/` HTML gets the brain-served widget
-injected (`<script src="/agent.js" defer></script>`);
-a local space without `pages/index.html` gets a
-generated front-door page at the root. Custom pages
-can drop in the same script tag (add
-`data-space="<slug>"` when the URL is not
-`/localhost/<slug>/`) or call the API directly:
-`GET /api/space/<slug>/thread` (availability,
-registered agents for the space, Q&A thread,
-declared-action cards) and `POST
-/api/space/<slug>/ask` with `{"text": "..."}` — both
-token-required, same origin. Handling is the space
-master agent (first pane in the space with a known
-agent kind) through the existing headless ask
-routing, framed `[ask · web · <space> · human]` with
-the answer route; the agent replies with
-`herdr-rtui agent-answer <question-id> --text
-"<answer>"` and the same answer lands in the page
-Q&A thread and a dashboard card. One answer wins;
-unknown/expired/already-answered are named errors.
-No agent yet, a busy (working/blocked) master, or hc
-disconnected queues the question with the honest
-reason and a named 10-minute expiry on the page —
-never fake delivered; it delivers when the agent
-frees, or expires named. Declared approve/decline/
-choose cards attached to the space render in the
-widget with the same wait/ack, one-click-wins rules.
-Sandboxed published HTML stays read-only: no widget
-is injected there and it has no token access.
-
-Headless verbs (same owner-only socket): `daemon-info`,
-`register-frontend`, `publish-card`, `publish-report`,
-`publish-html`, `wait-action`, `ack-action`,
-`agent-register`, `agent-heartbeat`, `agent-answer`,
-`web-rotate`, `daemon-stop`. Snapshot gains `web`,
-`cards`, `reports`, `html_pages`, `static_pages`,
-`agents`, `questions`, `space_configs`, `frontends`,
-`core_acks`; local space rows gain `slug` + `href`.
+`register-frontend`, `publish-card`, `publish-plan`,
+`publish-report`, `publish-html`, `wait-action`, `ack-action`,
+`web-rotate`, `daemon-stop`. Snapshot gains `web`, `cards`,
+`plan_items`, `plan_sources`, `reports`, `html_pages`,
+`static_pages`, `agents`, `space_configs`, `frontends`,
+`core_acks`.
 
 UNVERIFIED: Windows/macOS/Android/GUI/LAN/phone for the
 web dashboard; Windows daemon transport is named

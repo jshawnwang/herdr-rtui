@@ -93,6 +93,11 @@ USAGE:
                                     blocks for a declared
                                     approve/decline/choose
                                     action, then acks it
+  herdr-rtui publish-plan [file|-] [--ttl <s>]
+                                    publish plan items (JSON
+                                    {items:[...]} or bare
+                                    array) to the web Plan
+                                    page /plan (refs #794)
   herdr-rtui publish-report <file|-> [--id <id>] [--title <t>] [--pane <pane>]
                                     publish a markdown report
                                     (<=256KiB, sandboxed)
@@ -1259,6 +1264,7 @@ pub(crate) fn run_mod_cmd(args: &Args, path: &std::path::Path) -> Result<(), Str
                     llm_config_path: llm_config_path(),
                     hc_binary: None,
                     checking: false,
+                    web: None,
                 })
             } else {
                 Err(format!(
@@ -1609,6 +1615,7 @@ pub(crate) fn drain_check_hc(
                     llm_config_path: llm_config_path(),
                     hc_binary: hc_binary.clone(),
                     checking: true,
+                    web: None,
                 })
             } else {
                 Err(format!(

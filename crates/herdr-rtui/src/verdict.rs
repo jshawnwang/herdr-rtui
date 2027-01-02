@@ -880,7 +880,7 @@ mod tests {
         )
         .unwrap();
         let mods = baseline["mods"].as_object().unwrap();
-        assert_eq!(mods.len(), 40, "shipped corpus size");
+        assert_eq!(mods.len(), 41, "shipped corpus size");
         for (name, trace) in mods {
             let dir = root.join("mods").join(name);
             // Scan parity with the recorded static_scan.
