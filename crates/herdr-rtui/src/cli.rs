@@ -1228,7 +1228,7 @@ pub(crate) fn codemode_proof_cmd() -> Result<(), String> {
     }
 }
 
-/// --durable-proof <dir> <start|resume|open> (refs #846
+/// `--durable-proof <dir> <start|resume|open>` (refs #846
 /// slice 2): explicit proof surface only. `start` submits
 /// with the fake provider/tools and blocks until killed;
 /// `resume` reopens the same storage and must show the
