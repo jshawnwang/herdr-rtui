@@ -160,15 +160,19 @@ Mods (host) (guide: Mod discovery; Mods)
   names the conflict; refused/denied primary keeps the
   badge, no fall-through) (#598).
 - Typed host APIs: `herdr.hc`, `herdr.worktree`, `herdr.exec`,
+  `herdr.child` (long-lived argv-only child session, LF-framed
+  stdin/stdout, `onLine`/`onStderr`/`onExit`, 4/mod, unload kills
+  the process group, demo/snapshot/check never spawn, refs #812),
   `herdr.llmComplete`, `herdr.bundle`, overlay windows, canvas(),
   Input/Textarea, files/git read-only, changelog(), notify().
-- Gallery mods (40; `mods/README.md` is the index): `herdr`,
+- Gallery mods (41; `mods/README.md` is the index): `herdr`,
   `example`, `braille-clock`, `paint-clock`, `gameboy`,
   `example-canvas`, `example-paint`, `herdr-cm`, `example-agents`,
   `example-monitor`, `example-help`, `example-theme`,
   `example-layout`, `example-flowchart`, `example-counter`,
   `example-button`, `example-input`, `example-toggle`,
   `example-badge`, `example-panel`, `example-progress`, `example-async`,
+  `example-child`,
   `example-imports`, `example-compat`, `example-stdlib`,
   `example-json`, `example-convert`, `legacy-hotkeys`,
   `layout-herdr`, `layout-terminals`, `layout-code`,
@@ -480,7 +484,7 @@ export default v_flex([text(source()), table([["terminal","detail"],
   64 KiB read/diff caps. Compat `readTextFile(path)` resolves
   through the same guard; `watchFolder` unsupported. Viewer:
   `mods/files-diff/mod.js` (click select, `prefix+d` toggle).
-- Examples: `mods/README.md` indexes 40 mods (39 runnable + converter
+- Examples: `mods/README.md` indexes 41 mods (40 runnable + converter
   fixture), each labelled herdr-app yes* (gpui style,
   code-compatible, GUI unverified), partial (herdr-cm
   only: live/source imports + relative ./lib unverified

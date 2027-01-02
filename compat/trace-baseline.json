@@ -4,16 +4,16 @@
  "counts": {
   "rtui": {
    "Compatible": 30,
-   "Full": 6,
+   "Full": 7,
    "Partial": 3
   },
   "universal": {
    "Compatible": 12,
-   "Partial": 27
+   "Partial": 28
   },
   "webview": {
    "Compatible": 12,
-   "Partial": 27
+   "Partial": 28
   }
  },
  "mods": {
@@ -363,6 +363,42 @@
    "wire_rows": [
     "button",
     "canvas",
+    "group",
+    "text"
+   ]
+  },
+  "example-child": {
+   "api_classes": {
+    "action": "rtui-only",
+    "child": "rtui-only",
+    "live": "rtui-only"
+   },
+   "apis": [
+    "action",
+    "child",
+    "live"
+   ],
+   "entry": "mod.js",
+   "error": null,
+   "ignored_effects": [],
+   "node_kinds_static": [
+    "button",
+    "h_flex",
+    "list",
+    "paragraph",
+    "text",
+    "v_flex"
+   ],
+   "source_sha256": "4477d0f81c3281aeb97f7b4bdaf00d9478708510fc57df70279a60937123bd81",
+   "truncated": false,
+   "unsupported_nodes": [],
+   "verdict": {
+    "rtui": "Full",
+    "universal": "Partial",
+    "webview": "Partial"
+   },
+   "wire_rows": [
+    "button",
     "group",
     "text"
    ]

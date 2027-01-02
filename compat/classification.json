@@ -4705,6 +4705,11 @@
    "scope": "just-us",
    "note": "typed bundle self-upgrade primitives (refs #537); no upstream equivalent"
   },
+  "child": {
+   "class": "same",
+   "scope": "just-us",
+   "note": "long-lived argv-only child session, LF-framed stdin/stdout for background agents/adapters (refs #812); no upstream equivalent"
+  },
   "capabilities": {
    "class": "same",
    "scope": "just-us",

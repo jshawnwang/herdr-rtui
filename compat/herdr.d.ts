@@ -557,6 +557,8 @@ declare module "herdr" {
   export function bundle(...args: any[]): any;
   /** @compat same just-us (rtui-only) — embedded changelog entries; no upstream equivalent */
   export function changelog(...args: any[]): any;
+  /** @compat same just-us (rtui-only) — long-lived argv-only child session, LF-framed stdin/stdout for background agents/adapters (refs #812 */
+  export function child(...args: any[]): any;
   /** @compat same just-us (rtui-only) — gesture-bound clipboard copy; no upstream equivalent */
   export function copyText(...args: any[]): any;
   /** @compat same just-us (rtui-only) — directory of the running herdr-rtui binary, so mods find bundled siblings/companion binaries beside  */

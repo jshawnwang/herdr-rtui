@@ -39,6 +39,7 @@ pub mod adapter;
 pub mod changelog;
 pub mod desktop;
 pub mod workspace;
+pub mod child;
 pub mod exec;
 pub mod flowchart;
 pub mod llm;
