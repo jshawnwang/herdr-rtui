@@ -257,6 +257,24 @@ roam — face 無法顯示的 node 誠實 degrade。`UiNode` 保留為
 internal protocol type 名稱（ours；不破壞 upstream compat）。
 從 TUI/desktop 到 universal mod：一棵 declarative tree，多個 faces。
 
+Android needs-you face（ours，refs #854）：底部導覽 **Needs you /
+Spaces / Pane / Shell**——Needs you 首頁渲染 desktop brain 的
+declared approve/decline/choose 卡片（大觸控目標、穩定順序）、
+手機 IME ask、current phase 明確的 status/step strip、在 brain
+機器上作用的 desktop switch、detail 在 web 頁；Pane 是同一個
+herdr-rtui binary 對 local hc，Shell 是 BusyBox ash，沒有第二個
+Kotlin hc client。Brain endpoint 為 opt-in
+`"web": {"tailnet": {"bind": "100.x.y.z", "allow": ["login-or-node"]}}`：
+daemon 只額外 bind 該 Tailscale CGNAT 位址，以 Tailscale WhoIs
+allowlist + persisted web token 檢查每個 peer，只提供 face
+routes（snapshot/action/ask/detail；config/static/report 留在
+loopback）——永不 LAN/public/Funnel。QuickJS 與 `desktop.*` 在
+brain 端執行；手機上的 `desktop.*` 具名 unavailable。Brain
+offline 會清除可操作卡片：approve/ask/switch 具名 unavailable、
+永不假裝，重新連線以新 snapshot 恢復。Flowchart/canvas 縮減為
+step strip + detail link。UNVERIFIED：真手機/tailnet approve
+round-trip、ask IME、desktop switch、detail link。
+
 Universal mods（refs #673）：snapshot
 `mods[]` 列出每個 bundled/installed mod，含
 `label`/`icon`/`ascii`、`badge`（只有壞掉/缺失時是 `"!"`，
