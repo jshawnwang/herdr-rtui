@@ -80,6 +80,15 @@ USAGE:
                                     in a fresh daemon QuickJS
                                     context, fake tools/provider,
                                     watchdog + caps; exit
+  herdr-rtui --durable-proof <dir> <start|resume|open|export-package>
+                                    [--brain-package <dir>]
+                                    Pi durable slice 2 proof
+                                    (refs #846, rtui extension):
+                                    vendored pi-durable subset in
+                                    daemon QuickJS over host JSONL
+                                    storage, fake provider/tools;
+                                    start blocks until killed,
+                                    resume proves kill/resume; exit
   herdr-rtui --run-mod <path> -- <args>
                                     headless QuickJS CLI entry, exit
   herdr-rtui reach read <pane>      read another pane (◎), exit
@@ -579,6 +588,14 @@ pub(crate) struct Args {
     /// #821), explicit run only, exit. Demo/snapshot/check
     /// never run codemode scripts.
     pub(crate) codemode_proof: bool,
+    /// --durable-proof `<dir> <phase>`: Pi durable slice 2
+    /// proof (refs #846), explicit run only, exit.
+    /// Demo/snapshot/check never run the durable agent.
+    pub(crate) durable_proof: Option<(PathBuf, String)>,
+    /// --brain-package `<dir>`: load the Pi brain package
+    /// from an installed directory instead of embedded
+    /// (refs #846 plugin-able boundary).
+    pub(crate) brain_package: Option<PathBuf>,
     /// --run-mod `<path>` -- `<args>`: headless QuickJS CLI entry
     /// (refs #537), no TTY/hc/demo.
     pub(crate) run_mod: Option<PathBuf>,
@@ -953,6 +970,8 @@ pub(crate) fn parse_args() -> Result<Option<Args>, String> {
         install_mod: None,
         list_mods: false,
         codemode_proof: false,
+        durable_proof: None,
+        brain_package: None,
         run_mod: None,
         run_args: Vec::new(),
         x_window: None,
@@ -1025,6 +1044,21 @@ pub(crate) fn parse_args() -> Result<Option<Args>, String> {
             }
             "--list-mods" => a.list_mods = true,
             "--codemode-proof" => a.codemode_proof = true,
+            "--durable-proof" => {
+                let dir = PathBuf::from(
+                    it.next().ok_or("--durable-proof needs a directory")?,
+                );
+                let phase = it
+                    .next()
+                    .ok_or("--durable-proof needs a phase: start|resume|open")?
+                    .to_string();
+                a.durable_proof = Some((dir, phase));
+            }
+            "--brain-package" => {
+                a.brain_package = Some(PathBuf::from(
+                    it.next().ok_or("--brain-package needs a directory")?,
+                ));
+            }
             "--run-mod" => {
                 a.run_mod = Some(PathBuf::from(
                     it.next().ok_or("--run-mod needs a mod path")?,
@@ -1191,6 +1225,62 @@ pub(crate) fn codemode_proof_cmd() -> Result<(), String> {
         Ok(())
     } else {
         Err("codemode-proof: FAIL (see outcomes above)".to_string())
+    }
+}
+
+/// --durable-proof <dir> <start|resume|open> (refs #846
+/// slice 2): explicit proof surface only. `start` submits
+/// with the fake provider/tools and blocks until killed;
+/// `resume` reopens the same storage and must show the
+/// finished call not rerun, the replay-safe call rerun, the
+/// unsafe call interrupted (never replayed), and the parked
+/// approve/ask signal delivered after the restart. No Node,
+/// no provider key, no spawn. Demo/snapshot/check never
+/// call this.
+pub(crate) fn durable_proof_cmd(
+    dir: &std::path::Path,
+    phase: &str,
+    brain_package: Option<&std::path::Path>,
+) -> Result<(), String> {
+    let out =
+        ratatui_shell::durable::run_durable_proof_with_package(dir, phase, brain_package);
+    let json = serde_json::to_string(&out).map_err(|e| format!("durable-proof: {e}"))?;
+    print_text(&format!("durable-proof {phase}: {json}"));
+    if phase == "resume" {
+        let c = &out.counters;
+        let before = &out.counters_before_signal;
+        let pass = out.ok
+            && c.get("finished_read") == Some(&1)
+            && c.get("safe_read") == Some(&2)
+            && c.get("unsafe_act") == Some(&1)
+            && c.get("ask_approve") == Some(&2)
+            && before.get("ask_approve") == Some(&1)
+            && out.signal.as_deref() == Some("delivered")
+            && out
+                .answer
+                .as_deref()
+                .map(|a| {
+                    a.contains("finished-ok")
+                        && a.contains("safe-ok")
+                        && a.contains("interrupted")
+                        && a.contains("approved:yes")
+                })
+                .unwrap_or(false);
+        if pass {
+            print_text(
+                "durable-proof: PASS (kill/resume: finished not rerun, replay-safe rerun, unsafe interrupted never replayed, parked ask signalled after restart; fake provider/tools)",
+            );
+            return Ok(());
+        }
+        return Err("durable-proof: FAIL (see outcome above)".to_string());
+    }
+    if out.ok {
+        Ok(())
+    } else {
+        Err(format!(
+            "durable-proof: FAIL ({})",
+            out.error.as_deref().unwrap_or("unknown")
+        ))
     }
 }
 
