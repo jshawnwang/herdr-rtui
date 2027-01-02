@@ -166,6 +166,54 @@ export function flowchartData(g) {
   return { nodes: [...byId.values()], edges, fallback };
 }
 
+// Loop/back edges (refs #848): DFS from indegree-zero
+// roots first (then remaining nodes in order); an edge
+// into a node still on the DFS stack is a back edge.
+// Back edges never count for layer depth in either
+// painter (cells host mirrors this rule), so a retry
+// loop cannot strand the first node above empty layers;
+// they draw as a labelled side return instead. Returns
+// a Set of edge indexes. Acyclic graphs: empty set,
+// layout exactly as before.
+export function backEdges(nodes, edges) {
+  const ids = new Set(nodes.map((n) => n.id));
+  const adj = new Map(nodes.map((n) => [n.id, []]));
+  const indegree = new Map(nodes.map((n) => [n.id, 0]));
+  edges.forEach((e, i) => {
+    if (!ids.has(e.from) || !ids.has(e.to)) return;
+    adj.get(e.from).push(i);
+    if (e.from !== e.to) indegree.set(e.to, indegree.get(e.to) + 1);
+  });
+  const state = new Map(); // 1 = on stack, 2 = done
+  const back = new Set();
+  const roots = [
+    ...nodes.filter((n) => indegree.get(n.id) === 0),
+    ...nodes.filter((n) => indegree.get(n.id) > 0),
+  ];
+  for (const root of roots) {
+    if (state.has(root.id)) continue;
+    state.set(root.id, 1);
+    const stack = [[root.id, 0]];
+    while (stack.length) {
+      const top = stack[stack.length - 1];
+      const out = adj.get(top[0]);
+      if (top[1] >= out.length) {
+        state.set(top[0], 2);
+        stack.pop();
+        continue;
+      }
+      const ei = out[top[1]++];
+      const to = edges[ei].to;
+      if (to === top[0] || state.get(to) === 1) back.add(ei);
+      else if (!state.has(to)) {
+        state.set(to, 1);
+        stack.push([to, 0]);
+      }
+    }
+  }
+  return back;
+}
+
 // selectedRef = looking (ring), currentRef = doing
 // (refs #778: ▶ label prefix + vivid status stroke;
 // bad stroke still wins, ring stays selection-only).
@@ -186,18 +234,34 @@ export function flowchartSvg(g, selectedRef, sourceLabel, currentRef) {
   }
   const byId = new Map(nodes.map((n) => [n.id, n]));
 
-  // Layered layout: longest-path depth, cycles capped.
+  // Layered layout: longest-path depth over forward
+  // edges only (refs #848); loop/back edges draw as a
+  // side return and never inflate layers.
+  const back = backEdges(nodes, edges);
   const depth = new Map(nodes.map((n) => [n.id, 0]));
   for (let pass = 0; pass < nodes.length; pass++) {
     let moved = false;
-    for (const e of edges) {
+    edges.forEach((e, i) => {
+      if (back.has(i) || !depth.has(e.from) || !depth.has(e.to)) return;
       const d = depth.get(e.from) + 1;
       if (d > depth.get(e.to) && d <= nodes.length) {
         depth.set(e.to, d); moved = true;
       }
-    }
+    });
     if (!moved) break;
   }
+  // Any edge still not pointing down a layer also draws
+  // as a side return instead of pointing up.
+  edges.forEach((e, i) => {
+    if (depth.has(e.from) && depth.has(e.to) &&
+        depth.get(e.to) <= depth.get(e.from)) back.add(i);
+  });
+  const backList = [...back].sort((a, b) => a - b);
+  const laneOf = new Map(backList.map((ei, lane) => [ei, lane]));
+  const backLabel = (e) => {
+    const label = clean(e.label || "");
+    return label ? label + " \u21a9" : "\u21a9";
+  };
   const layers = [];
   for (const n of nodes) {
     const d = depth.get(n.id);
@@ -215,10 +279,20 @@ export function flowchartSvg(g, selectedRef, sourceLabel, currentRef) {
   const GAP_X = 44, GAP_Y = 52, PAD = 24, TITLE_H = 64;
   const layerW = layers.map((row) =>
     row.reduce((a, n) => a + boxW(n), 0) + GAP_X * (row.length - 1));
+  // Left gutter for side returns (refs #848): label zone
+  // + one lane per back edge; 0 when acyclic, so the
+  // forward layout is byte-identical without a loop.
+  const labelZone = backList.length
+    ? Math.ceil(Math.max(...backList.map((ei) =>
+        Math.min(150, textWidth(backLabel(edges[ei]), SUB))))) + 12
+    : 0;
+  const gutter = backList.length
+    ? labelZone + 16 * backList.length + 10 : 0;
   const title = clean((g.meta && g.meta.title) || "causal graph") +
     (fallback ? " (step chain)" : "");
   const subtitle = clean(sourceLabel || title) + " - ok / unknown / bad";
-  const width = Math.ceil(Math.max(320, Math.max(...layerW) + PAD * 2,
+  const width = Math.ceil(Math.max(320,
+    Math.max(...layerW) + gutter + PAD * 2,
     Math.min(760, textWidth(subtitle, 15) + PAD * 2),
     textWidth("causal-graph - flowchart", 20) + PAD * 2));
   const layerH = layers.map((row) => Math.max(...row.map(boxH)));
@@ -226,7 +300,7 @@ export function flowchartSvg(g, selectedRef, sourceLabel, currentRef) {
     GAP_Y * (layers.length - 1) + PAD * 2;
   const pos = new Map();
   layers.forEach((row, d) => {
-    let x = (width - layerW[d]) / 2;
+    let x = gutter + (width - gutter - layerW[d]) / 2;
     const y = TITLE_H + PAD +
       layerH.slice(0, d).reduce((a, b) => a + b + GAP_Y, 0);
     for (const n of row) {
@@ -262,6 +336,31 @@ export function flowchartSvg(g, selectedRef, sourceLabel, currentRef) {
     const a = pos.get(e.from), b = pos.get(e.to);
     if (!a || !b) return;
     const st = STATUS[byId.get(e.to)?.status] || STATUS.unknown;
+    if (back.has(edgeIdx)) {
+      // Side return (refs #848): out the source's left
+      // side, up its gutter lane, into the target's left
+      // side; label left of the lane, both font layers.
+      const laneX = PAD + labelZone + 8 + 16 * laneOf.get(edgeIdx);
+      const sy = a.y + a.h / 2, ty = b.y + b.h / 2;
+      out.push(`<path d="M${a.x} ${sy} L${laneX} ${sy} ` +
+        `L${laneX} ${ty} L${b.x - 8} ${ty}" fill="none" ` +
+        `stroke="${MUTED}" stroke-width="2"/>`);
+      out.push(`<polygon points="${b.x - 10},${ty - 6} ` +
+        `${b.x - 10},${ty + 6} ${b.x},${ty}" fill="${MUTED}"/>`);
+      const label = backLabel(e);
+      const maxW = Math.max(30, labelZone - 6);
+      const ft = fitText(label, SUB, maxW, 11, textWidth);
+      const fs = fitText(label, SUB, maxW, 11, strokeWidth);
+      const fw = Math.max(ft.width, fs.width);
+      const lx = PAD + labelZone - fw / 2 - 4;
+      const ly = (sy + ty) / 2 + 4;
+      out.push(`<rect x="${(lx - fw / 2 - 4).toFixed(1)}" ` +
+        `y="${ly - 13}" width="${(fw + 8).toFixed(1)}" ` +
+        `height="18" fill="${BG}"/>`);
+      textLayer.push(textEl(ft.text, lx, ly, ft.size, st.stroke, "middle"));
+      strokeLayer.push(textPath(fs.text, lx, ly, fs.size, st.stroke, "middle"));
+      return;
+    }
     const srcNode = byId.get(e.from);
     const diamondSrc = srcNode && isDiamond(srcNode);
     const x1 = diamondSrc ? a.cx + Math.sign(b.cx - a.cx) * a.w * 0.33 : a.cx;

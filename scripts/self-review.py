@@ -337,6 +337,32 @@ def check_demo_labelled(binary, outdir):
         report("FAIL", "dev/no-dev-android",
                "android.yml triggers regressed to dev/PR builds")
 
+    # Dev glibc desktop default (refs #839): rolling dev
+    # x86_64 is the AlmaLinux 8 glibc desktop build (HUD
+    # auto-on), aarch64 musl + windows ride along, Android
+    # stays musl/no dev APK, publish script stub-verified
+    # (gnu default uploaded, stale x86 musl deleted).
+    publish_rc, publish_out, publish_err = run(
+        ["sh", "scripts/test-publish-dev-release.sh"])
+    desktop_yml = read(".github/workflows/desktop-daemon.yml")
+    dev_glibc_ok = (
+        '"target":"x86_64-unknown-linux-gnu","archive":"tar.gz","desktop":true,"container":"almalinux:8"'
+        in release_yml
+        and '"target":"aarch64-unknown-linux-musl"' in release_yml
+        and "herdr-rtui-dev-x86_64-unknown-linux-gnu.tar.gz" in release_yml
+        and "herdr-rtui-dev-x86_64-unknown-linux-musl" not in release_yml
+        and "--features herdr-rtui/desktop" in release_yml
+        and "GLIBC_2.28" in release_yml
+        and "--no-desktop" in desktop_yml
+        and publish_rc == 0)
+    report("PASS" if dev_glibc_ok else "FAIL",
+           "dev/glibc-desktop-default",
+           "dev x86_64 = AlmaLinux 8 glibc desktop (HUD auto-on), "
+           "aarch64 musl + windows kept, publish stub PASS"
+           if dev_glibc_ok else
+           f"dev glibc desktop wiring regressed (publish rc={publish_rc} "
+           f"{publish_err.strip()})")
+
     # Sidebar hide/show (Ctrl+B b / show_sidebar): the
     # --no-sidebar frame must have no spaces/machines column
     # and still show the terminal pane full width. (A human

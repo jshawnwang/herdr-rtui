@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """PTY evidence for the cell flowchart (refs #690,
-steps preview refs #778).
+steps preview refs #778, loop layering refs #848).
 
 Usage:
   python3 scripts/test-flowchart-cells-pty.py <rtui-bin> [hc-bin]
@@ -27,6 +27,10 @@ monitor + end terminal node in cells (j/k to it), empty-
 nodes flow manifest imports (title/guide/inputs, honest
 no-nodes note, no graph), 40-node graph renders as cells (no
 64 KiB inline-SVG fallback) and scrolls by selection.
+Loop layering (refs #848): synthetic start -> check ->
+decision -retry-> check + staggered rows; start, check
+and the labelled retry side return share one frame (the
+old layout stranded start a screen above check).
 Mouse pan (refs #774, real-hc 30-node run): wheel +
 Shift+wheel over the graph, drag-pan both axes, click
 node still selects, double-click empty resets, j/k
@@ -408,6 +412,44 @@ check("empty manifest inputs panel",
       "inputs" in redraw
       and "Version" in redraw and "required" in redraw)
 check("empty manifest no JS error", "mod error" not in text(run.all))
+run.quit()
+
+# --- loop run (refs #848): retry back edge, no stranding ---
+loop_nodes = [
+    ("start", "Collect inputs"), ("check", "Preflight check"),
+    ("decision", "Fix or stop?"), ("left", "Branch left"),
+    ("right", "Branch right"), ("leafL", "Leaf left"),
+    ("leafR", "Leaf right"),
+]
+loop_graph = {
+    "schema": "causal-graph/v1",
+    "meta": {"title": "loop synthetic"},
+    "nodes": [{"id": i, "label": label, "status": "ok"}
+              for i, label in loop_nodes],
+    "edges": [
+        {"from": "start", "to": "check"},
+        {"from": "check", "to": "decision"},
+        {"from": "decision", "to": "check", "label": "retry"},
+        {"from": "decision", "to": "left", "label": "yes"},
+        {"from": "decision", "to": "right", "label": "no"},
+        {"from": "left", "to": "leafL"},
+        {"from": "right", "to": "leafR"},
+    ],
+    "steps": [{"n": n + 1, "ref": i, "confidence": "verified",
+               "evidence_ids": [], "claim": label}
+              for n, (i, label) in enumerate(loop_nodes)],
+    "evidence": [], "unknowns": [],
+}
+run = Run("loop", {"causal-graph.json": json.dumps(loop_graph)},
+          real_hc=bool(HC))
+run.wait_for("causal-graph", 20)
+graph = text(run.click(20, 26 if HC else 25, 2.5))
+graph += text(run.resize(99))
+run.resize(100)
+check("loop start+check+retry side return one frame",
+      "Collect inputs" in graph and "Preflight check" in graph
+      and "retry \u21a9" in graph, graph[-400:])
+check("loop no JS error", "mod error" not in text(run.all))
 run.quit()
 
 # --- 40-node run: cells, no SVG cap fallback ---

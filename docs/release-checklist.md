@@ -2,8 +2,12 @@
 
 ## Dev vs full (issue #94)
 
-- Dev: push/PR CI is Linux musl only. Every push to `main`
-  (merged PR) auto-builds a musl-only dev build stamped
+- Dev: every push to `main` (merged PR) auto-builds the
+  x86_64 glibc desktop dev default (AlmaLinux 8 container,
+  GLIBC ≤2.28 verified in the build leg, desktop feature
+  built in, HUD auto-on / `--no-desktop` opt-out; refs
+  #839) + aarch64 musl (try page; Android stays musl-based,
+  desktop feature off, no dev APK) + Windows, stamped
   `<next-patch>-pr<PR>-<MMDDHHMM>` (e.g. last release
   `0.2.9` in `Cargo.toml` -> `0.2.10-pr111-12122229`; semver
   prerelease of the next patch, so it sorts after `0.2.9`
@@ -20,11 +24,11 @@
   (Actions artifacts need one and 404 for `wget`):
 
   ```sh
-  wget https://github.com/jshawnwang/herdr-rtui/releases/download/dev/herdr-rtui-dev-x86_64-unknown-linux-musl.tar.gz
+  wget https://github.com/jshawnwang/herdr-rtui/releases/download/dev/herdr-rtui-dev-x86_64-unknown-linux-gnu.tar.gz
   wget https://github.com/jshawnwang/herdr-rtui/releases/download/dev/herdr-rtui-0.2.16.vsix
   wget https://github.com/jshawnwang/herdr-rtui/releases/download/dev/SHA256SUMS.txt
   sha256sum -c SHA256SUMS.txt
-  tar xzf herdr-rtui-dev-x86_64-unknown-linux-musl.tar.gz
+  tar xzf herdr-rtui-dev-x86_64-unknown-linux-gnu.tar.gz
   ./herdr-rtui-v*/herdr-rtui --version
   ```
 

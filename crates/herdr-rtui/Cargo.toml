@@ -18,7 +18,7 @@ desktop = ["dep:deskdive", "dep:futures"]
 
 [dependencies]
 deskdive = { path = "../vendor/deskdive", optional = true }
-futures = { version = "0.3", default-features = false, features = ["executor"], optional = true }
+futures = { version = "0.3", default-features = false, features = ["executor", "std", "async-await"], optional = true }
 ratatui-shell = { path = "../ratatui-shell", default-features = false }
 ratatui.workspace = true
 crossterm.workspace = true

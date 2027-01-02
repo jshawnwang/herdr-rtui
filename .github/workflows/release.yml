@@ -2,8 +2,11 @@ name: release
 
 # Dev vs full release (issue #94):
 # - Auto DEV build: every push to main (i.e. every merged PR)
-#   builds Linux musl only (x86_64 + aarch64 for the unkernel
-#   try page), version stamped <next-patch>-pr<PR>-<MMDDHHMM>
+#   builds the x86_64 glibc desktop default (AlmaLinux 8
+#   container, GLIBC <= 2.28, desktop feature built in, HUD
+#   auto-on; refs #839) + aarch64 musl for the unkernel try
+#   page (Android stays musl-based, desktop feature off) +
+#   Windows, version stamped <next-patch>-pr<PR>-<MMDDHHMM>
 #   (Asia/Taipei, e.g. last release 0.2.9 in Cargo.toml +
 #   PR #111 merged -> 0.2.10-pr111-12122229; semver: a
 #   prerelease of the NEXT patch sorts after 0.2.9 and
@@ -21,7 +24,7 @@ name: release
 #   the same on demand. It is a prerelease, never "Latest",
 #   and npm is untouched: "latest" stays the last
 #   human-approved full release.
-#     wget https://github.com/jshawnwang/herdr-rtui/releases/download/dev/herdr-rtui-dev-x86_64-unknown-linux-musl.tar.gz
+#     wget https://github.com/jshawnwang/herdr-rtui/releases/download/dev/herdr-rtui-dev-x86_64-unknown-linux-gnu.tar.gz
 # - Full (manual run with full=true dispatched from the vX.Y.Z tag ref
 #   with a matching tag input, or pushing a vX.Y.Z tag):
 #   all platforms (Linux gnu+musl, macOS arm64+x86_64, Windows,
@@ -40,7 +43,7 @@ on:
   workflow_dispatch:
     inputs:
       full:
-        description: "Full multi-platform GitHub Release (human-ready only); default = dev musl prerelease"
+        description: "Full multi-platform GitHub Release (human-ready only); default = dev glibc-desktop prerelease"
         required: false
         type: boolean
         default: false
@@ -170,7 +173,7 @@ jobs:
           if [ "$full" = "true" ]; then
             matrix='{"include":[{"os":"ubuntu-latest","target":"x86_64-unknown-linux-gnu","archive":"tar.gz"},{"os":"ubuntu-latest","target":"x86_64-unknown-linux-musl","archive":"tar.gz","musl":true},{"os":"macos-latest","target":"aarch64-apple-darwin","archive":"tar.gz"},{"os":"macos-latest","target":"x86_64-apple-darwin","archive":"tar.gz","cross":true},{"os":"windows-latest","target":"x86_64-pc-windows-msvc","archive":"zip"},{"os":"ubuntu-latest","target":"aarch64-unknown-linux-musl","archive":"tar.gz","musl":true,"cross":true,"zigbuild":true},{"os":"ubuntu-latest","target":"aarch64-linux-android","archive":"tar.gz","android":true}]}'
           else
-            matrix='{"include":[{"os":"ubuntu-latest","target":"x86_64-unknown-linux-musl","archive":"tar.gz","musl":true},{"os":"ubuntu-latest","target":"aarch64-unknown-linux-musl","archive":"tar.gz","musl":true,"cross":true,"zigbuild":true},{"os":"windows-latest","target":"x86_64-pc-windows-msvc","archive":"zip"}]}'
+            matrix='{"include":[{"os":"ubuntu-latest","target":"x86_64-unknown-linux-gnu","archive":"tar.gz","desktop":true,"container":"almalinux:8"},{"os":"ubuntu-latest","target":"aarch64-unknown-linux-musl","archive":"tar.gz","musl":true,"cross":true,"zigbuild":true},{"os":"windows-latest","target":"x86_64-pc-windows-msvc","archive":"zip"}]}'
           fi
           echo "full=$full version=$version base=$base tag=$tag"
           {
@@ -186,6 +189,10 @@ jobs:
     name: build ${{ matrix.target }}
     needs: setup
     runs-on: ${{ matrix.os }}
+    # Dev x86_64 leg only (refs #839): AlmaLinux 8 container
+    # so the glibc desktop default stays GLIBC <= 2.28.
+    # Other legs name no container and run on the host.
+    container: ${{ matrix.container }}
     env:
       CC_x86_64_unknown_linux_musl: musl-gcc
     strategy:
@@ -195,6 +202,19 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+
+      # No coreutils/curl here: container ships coreutils-single
+      # (sha256sum included) + curl; coreutils pkg conflicts.
+      # python3: hc auto-launch tests spawn python fake hc.
+      # Audit: tests also spawn sh/git/kill/ps/tar/script —
+      # base image + list below cover them.
+      - name: Install build deps (AlmaLinux 8 desktop leg)
+        if: matrix.desktop
+        run: |
+          dnf install -y --setopt=install_weak_deps=False \
+            gcc gcc-c++ make cmake perl pkgconfig python3 \
+            binutils file tar gzip procps-ng git \
+            fontconfig dejavu-sans-fonts
 
       - name: Install stable Rust
         uses: dtolnay/rust-toolchain@stable
@@ -219,9 +239,17 @@ jobs:
 
       - name: Test
         # Full: gnu leg covers the suite, musl build-only.
-        # Dev (musl only): the musl leg runs the suite.
+        # Dev: the x86_64 glibc desktop leg runs the suite
+        # with the desktop feature (HUD auto-on tests,
+        # refs #839); aarch64 musl is cross, build-only.
         if: ${{ !matrix.android && !matrix.cross && (!matrix.musl || needs.setup.outputs.full == 'false') }}
-        run: cargo test --locked --workspace --exclude deskdive --target ${{ matrix.target }}
+        shell: bash
+        run: |
+          if [ "${{ matrix.desktop }}" = "true" ]; then
+            cargo test --locked --workspace --exclude deskdive --features herdr-rtui/desktop --target ${{ matrix.target }}
+          else
+            cargo test --locked --workspace --exclude deskdive --target ${{ matrix.target }}
+          fi
 
       - name: Set up NDK clang (Android/Termux)
         if: matrix.android
@@ -263,7 +291,9 @@ jobs:
           # step so the Test step above runs unstamped.
           HERDR_RTUI_BUILD_VERSION: ${{ needs.setup.outputs.version }}
         run: |
-          if [ "${{ matrix.zigbuild }}" = "true" ]; then
+          if [ "${{ matrix.desktop }}" = "true" ]; then
+            cargo build --locked --release --workspace --exclude deskdive --features herdr-rtui/desktop --target ${{ matrix.target }}
+          elif [ "${{ matrix.zigbuild }}" = "true" ]; then
             cargo zigbuild --locked --release --workspace --exclude deskdive --target ${{ matrix.target }}
           elif [ "${{ matrix.android }}" = "true" ]; then
             cargo build --locked --release --workspace --exclude deskdive --no-default-features --target ${{ matrix.target }} # prebuilt Termux = JSON mods; full JS via install-termux.sh
@@ -281,7 +311,24 @@ jobs:
           bin="target/${{ matrix.target }}/release/herdr-rtui${ext}"
           "$bin" --version
           "$bin" --check --demo
+          "$bin" --help | grep -q -- --no-desktop
           "target/${{ matrix.target }}/release/convert-mod${ext}" --help
+
+      - name: Verify glibc ceiling (dev desktop leg)
+        if: matrix.desktop
+        shell: bash
+        run: |
+          set -euo pipefail
+          BIN="target/${{ matrix.target }}/release/herdr-rtui"
+          file "$BIN"
+          echo "--- DT_NEEDED ---"
+          readelf -d "$BIN" | grep NEEDED || true
+          MAX=$(objdump -T "$BIN" | grep -o 'GLIBC_[0-9.]*' | sort -Vu | tail -1)
+          echo "max $MAX (ceiling GLIBC_2.28)"
+          case "$MAX" in
+            GLIBC_2.28|GLIBC_2.2[0-7]|GLIBC_2.[0-9]|GLIBC_2.1[0-9]) ;;
+            *) echo "FAIL: glibc symbol above 2.28: $MAX"; exit 1 ;;
+          esac
 
       - name: Package (tar.gz)
         if: matrix.archive == 'tar.gz'
@@ -365,14 +412,14 @@ jobs:
           ls -lh dist
           sh scripts/publish-dev-release.sh dist
           {
-            echo "### dev build ${VERSION} (musl x86_64+aarch64 + windows, rolling prerelease)"
+            echo "### dev build ${VERSION} (glibc desktop x86_64 + aarch64 musl + windows, rolling prerelease)"
             echo '```sh'
-            echo "wget https://github.com/${GITHUB_REPOSITORY}/releases/download/dev/herdr-rtui-dev-x86_64-unknown-linux-musl.tar.gz"
+            echo "wget https://github.com/${GITHUB_REPOSITORY}/releases/download/dev/herdr-rtui-dev-x86_64-unknown-linux-gnu.tar.gz"
             echo "wget https://github.com/${GITHUB_REPOSITORY}/releases/download/dev/herdr-rtui-${{ needs.setup.outputs.base_version }}.vsix"
             echo "wget https://github.com/${GITHUB_REPOSITORY}/releases/download/dev/herdr-rtui-dev-x86_64-pc-windows-msvc.zip"
             echo "wget https://github.com/${GITHUB_REPOSITORY}/releases/download/dev/SHA256SUMS.txt"
             echo "sha256sum -c SHA256SUMS.txt"
-            echo "tar xzf herdr-rtui-dev-x86_64-unknown-linux-musl.tar.gz"
+            echo "tar xzf herdr-rtui-dev-x86_64-unknown-linux-gnu.tar.gz"
             echo "./herdr-rtui-v*/herdr-rtui --version"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
@@ -382,7 +429,7 @@ jobs:
       - name: Upload dev artifact (fallback)
         uses: actions/upload-artifact@v4
         with:
-          name: herdr-rtui-${{ needs.setup.outputs.version }}-musl-dev
+          name: herdr-rtui-${{ needs.setup.outputs.version }}-dev
           path: |
             dist/*.tar.gz
             dist/*.zip

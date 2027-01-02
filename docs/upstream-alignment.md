@@ -98,7 +98,8 @@ templates, `deny.toml`, `justfile` still missing).
 8. **`justfile`** mirroring upstream task names (`check`, `test`,
    `api-update`) wrapping existing scripts, if contributors ask.
 
-Each step: issue first, small PR, CI green, squash merge, how/why
+Each step: issue first, small PR, CI green (or Signoff v1/v2
+local evidence per AGENTS.md), squash merge, how/why
 comment before closing — same workflow as the rest of the repo.
 
 ## Mod trust model
