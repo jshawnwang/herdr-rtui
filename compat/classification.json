@@ -4845,6 +4845,21 @@
    "scope": "just-us",
    "note": "bare OS account name from the OS account database, never env (refs #766); no upstream equivalent"
   },
+  "webAckAction": {
+   "class": "same",
+   "scope": "just-us",
+   "note": "ack delivered plan action (refs #794); no upstream equivalent"
+  },
+  "webPublish": {
+   "class": "same",
+   "scope": "just-us",
+   "note": "publish plan items to daemon brain / web Plan page (refs #794); no upstream equivalent"
+  },
+  "webWaitAction": {
+   "class": "same",
+   "scope": "just-us",
+   "note": "wait for declared plan action click from web (refs #794); no upstream equivalent"
+  },
   "workdir": {
    "class": "same",
    "scope": "just-us",

@@ -9,6 +9,10 @@
 //! and the web layer never talks to hc directly.
 //! Std-only HTTP/WebSocket: no new dependency, idle is a
 //! blocking accept + condvar waits, never a poll loop.
+//! Plan page (refs #794): mods publish plan items
+//! (kind "plan-item" cards with a column) through the
+//! generic mod -> web bridge; the brain renders them
+//! grouped by column at `/plan`, tracker-agnostic.
 //! Space pages (refs #784): a local space's working-dir
 //! `pages/` serves at `/localhost/<slug>/`, read-only
 //! discovery, never auto-created. Per-space config
@@ -258,6 +262,11 @@ struct Inner {
     /// same terminal.send path as headless ask (#789).
     hc_socket: Option<PathBuf>,
     cards: Vec<Card>,
+    /// Plan publish sources (refs #794): source ->
+    /// {published_at, count, note}. Brain-stamped on
+    /// every batch publish; stale is derived from the
+    /// items' expiry, never guessed.
+    plan_sources: HashMap<String, Value>,
     reports: Vec<Report>,
     html_pages: Vec<HtmlPage>,
     next_seq: u64,
@@ -288,7 +297,14 @@ struct Card {
     /// Optional declared registered-agent id / space
     /// slug this card belongs to (refs #789).
     agent: Option<String>,
+    /// "card" or "plan-item" (refs #794).
+    kind: String,
+    /// Plan column: needs-you|doing|next|blocked|unsorted.
+    column: Option<String>,
     space: Option<String>,
+    provider: Option<String>,
+    url: Option<String>,
+    labels: Vec<String>,
     seq: u64,
     /// none|pending|delivered|acked|failed
     action_state: String,
@@ -474,9 +490,9 @@ fn validate_actions(raw: Option<&Value>) -> Result<Vec<Value>, String> {
     }
     let mut out = Vec::new();
     for row in rows {
-        // Accept "approve" shorthand or {kind,label,pane,options}.
-        let (kind, label, pane, options) = match row {
-            Value::String(kind) => (kind.clone(), None, None, None),
+        // Accept "approve" shorthand or {kind,label,pane,options,url}.
+        let (kind, label, pane, options, url) = match row {
+            Value::String(kind) => (kind.clone(), None, None, None, None),
             Value::Object(_) => (
                 row.get("kind")
                     .and_then(Value::as_str)
@@ -485,20 +501,30 @@ fn validate_actions(raw: Option<&Value>) -> Result<Vec<Value>, String> {
                 row.get("label").and_then(Value::as_str).map(str::to_string),
                 row.get("pane").and_then(Value::as_str).map(str::to_string),
                 row.get("options").cloned(),
+                row.get("url").and_then(Value::as_str).map(str::to_string),
             ),
             _ => return Err("card: action must be a string or object".into()),
         };
         if !matches!(
             kind.as_str(),
-            "focus" | "ack" | "approve" | "decline" | "choose"
+            "focus" | "ack" | "approve" | "decline" | "choose" | "open" | "refresh"
         ) {
             return Err(format!(
-                "card: action {kind} invalid (focus|ack|approve|decline|choose)"
+                "card: action {kind} invalid (focus|ack|approve|decline|choose|open|refresh)"
             ));
         }
         if kind == "focus" && pane.as_deref().unwrap_or("").is_empty() {
             return Err("card: focus action needs a pane".into());
         }
+        // open is a plain link the brain renders, never a
+        // callback: http/https only, no userinfo, capped.
+        let url = if kind == "open" {
+            let url = url.ok_or("card: open action needs a url")?;
+            valid_plan_url(&url)?;
+            Some(url)
+        } else {
+            None
+        };
         let options = if kind == "choose" {
             let opts = options
                 .as_ref()
@@ -526,9 +552,46 @@ fn validate_actions(raw: Option<&Value>) -> Result<Vec<Value>, String> {
                 .unwrap_or_else(|| kind.clone()),
             "pane": pane,
             "options": options,
+            "url": url,
         }));
     }
     Ok(out)
+}
+
+/// Plan item / open-action URL (refs #794): http or
+/// https, a real host, no userinfo, no whitespace or
+/// control chars, capped. Self-hosted trackers may be
+/// plain http on a private network; the link is only
+/// ever rendered for the token-holding local user.
+fn valid_plan_url(url: &str) -> Result<(), String> {
+    let rest = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))
+        .ok_or("plan: url must start http:// or https://")?;
+    if url.len() > 2048
+        || url.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return Err("plan: url over 2048 chars or has whitespace/control".into());
+    }
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty() || authority.contains('@') {
+        return Err("plan: url needs a host and no userinfo".into());
+    }
+    Ok(())
+}
+
+fn valid_short(raw: Option<&Value>, what: &str, cap: usize) -> Result<Option<String>, String> {
+    match raw {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => {
+            let text = v
+                .as_str()
+                .map(str::trim)
+                .filter(|t| !t.is_empty() && t.chars().count() <= cap)
+                .ok_or_else(|| format!("plan: {what} must be 1..{cap} chars"))?;
+            Ok(Some(text.to_string()))
+        }
+    }
 }
 
 fn card_value(card: &Card, now: u64) -> Value {
@@ -556,7 +619,12 @@ fn card_value(card: &Card, now: u64) -> Value {
         "acked_by": card.acked_by,
         "pane": card.pane,
         "agent": card.agent,
+        "kind": card.kind,
+        "column": card.column,
         "space": card.space,
+        "provider": card.provider,
+        "url": card.url,
+        "labels": card.labels,
     })
 }
 
@@ -704,7 +772,12 @@ fn upsert_qa_card_locked(inner: &mut Inner, q: &Question) {
             expires_at: None,
             pane: q.pane.clone(),
             agent: None,
+            kind: "card".into(),
+            column: None,
             space: Some(q.space_slug.clone()),
+            provider: None,
+            url: None,
+            labels: Vec::new(),
             seq,
             action_state: "none".into(),
             action: None,
@@ -762,6 +835,7 @@ impl Brain {
                 questions: Vec::new(),
                 hc_socket: None,
                 cards: Vec::new(),
+                plan_sources: HashMap::new(),
                 reports: Vec::new(),
                 html_pages: Vec::new(),
                 next_seq: 0,
@@ -1905,7 +1979,7 @@ impl Brain {
         let has_callback = actions.iter().any(|a| {
             matches!(
                 a.get("kind").and_then(Value::as_str),
-                Some("approve" | "decline" | "choose")
+                Some("approve" | "decline" | "choose" | "refresh")
             )
         });
         let value = {
@@ -1949,7 +2023,12 @@ impl Brain {
                     expires_at,
                     pane,
                     agent,
+                    kind: "card".into(),
+                    column: None,
                     space,
+                    provider: None,
+                    url: None,
+                    labels: Vec::new(),
                     seq,
                     action_state: if has_callback {
                         "pending"
@@ -1965,6 +2044,256 @@ impl Brain {
         };
         self.bump();
         Ok(json!({"ok": true, "card": value}))
+    }
+
+    /// Publish a batch of plan items (refs #794): the
+    /// generic mod -> web bridge. Replace-by-source:
+    /// items from this source that are absent from the
+    /// batch are removed (a closed issue leaves the
+    /// board), present ids update in place keeping
+    /// their stable order, new ids append. Validation
+    /// is all-or-nothing. Source/time brain-stamped;
+    /// column meaning is the publisher's, core stays
+    /// tracker-agnostic. A delivered-but-unacked action
+    /// survives republish (a polling mod must not erase
+    /// a click); an acked action resets for the next
+    /// cycle (e.g. refresh).
+    pub fn publish_plan_items(
+        &self,
+        req: &Value,
+        source: &str,
+    ) -> Result<Value, String> {
+        let items = req
+            .get("items")
+            .and_then(Value::as_array)
+            .ok_or("plan: items array required")?;
+        if items.len() > 200 {
+            return Err(format!(
+                "plan: {} items over 200/source cap",
+                items.len()
+            ));
+        }
+        let expires_at = ttl_expiry(req.get("ttl_secs"))?;
+        let note = valid_short(req.get("note"), "note", 200)?;
+        struct Parsed {
+            id: String,
+            title: String,
+            column: String,
+            space: Option<String>,
+            provider: Option<String>,
+            url: Option<String>,
+            labels: Vec<String>,
+            body: String,
+            actions: Vec<Value>,
+            pane: Option<String>,
+        }
+        let mut parsed: Vec<Parsed> = Vec::new();
+        for item in items {
+            let id = valid_id(item.get("id").and_then(Value::as_str), "plan")?;
+            if parsed.iter().any(|x: &Parsed| x.id == id) {
+                return Err(format!("plan: duplicate id {id} in batch"));
+            }
+            let title = item
+                .get("title")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|t| !t.is_empty() && t.chars().count() <= 240)
+                .ok_or("plan: title required, up to 240 chars")?
+                .to_string();
+            let column = item
+                .get("column")
+                .and_then(Value::as_str)
+                .unwrap_or("unsorted");
+            if !matches!(
+                column,
+                "needs-you" | "doing" | "next" | "blocked" | "unsorted"
+            ) {
+                return Err(format!(
+                    "plan: column {column} invalid (needs-you|doing|next|blocked|unsorted)"
+                ));
+            }
+            let url = valid_short(item.get("url"), "url", 2048)?;
+            if let Some(url) = &url {
+                valid_plan_url(url)?;
+            }
+            let labels = match item.get("labels") {
+                None | Some(Value::Null) => Vec::new(),
+                Some(v) => {
+                    let rows = v.as_array().ok_or("plan: labels must be an array")?;
+                    if rows.len() > 16 {
+                        return Err("plan: at most 16 labels".into());
+                    }
+                    let mut out = Vec::new();
+                    for row in rows {
+                        let label = row
+                            .as_str()
+                            .map(str::trim)
+                            .filter(|t| !t.is_empty() && t.chars().count() <= 64)
+                            .ok_or("plan: label must be 1..64 chars")?;
+                        out.push(label.to_string());
+                    }
+                    out
+                }
+            };
+            let body = item.get("body").and_then(Value::as_str).unwrap_or("");
+            if body.len() > 4 * 1024 {
+                return Err("plan: body over 4KiB cap".into());
+            }
+            parsed.push(Parsed {
+                id,
+                title,
+                column: column.to_string(),
+                space: valid_short(item.get("space"), "space", 128)?,
+                provider: valid_short(item.get("provider"), "provider", 64)?,
+                url,
+                labels,
+                body: body.to_string(),
+                actions: validate_actions(item.get("actions"))?,
+                pane: valid_pane_ref(item.get("pane"))?,
+            });
+        }
+        let now = now_unix_secs();
+        let (count, needs_you) = {
+            let mut inner = self.inner.lock().unwrap();
+            // Id collisions with other sources / plain
+            // cards are named, never silently taken over.
+            for item in &parsed {
+                if let Some(existing) =
+                    inner.cards.iter().find(|c| c.id == item.id)
+                {
+                    if existing.kind != "plan-item" || existing.source != source {
+                        return Err(format!(
+                            "plan: id {} already owned by {} ({})",
+                            item.id, existing.source, existing.kind
+                        ));
+                    }
+                }
+            }
+            let plan_total = inner
+                .cards
+                .iter()
+                .filter(|c| c.kind == "plan-item" && c.source != source)
+                .count()
+                + parsed.len();
+            if plan_total > 500 {
+                return Err("plan: 500 plan items/session cap reached".into());
+            }
+            // Remove this source's items absent from batch.
+            let keep: std::collections::HashSet<&str> =
+                parsed.iter().map(|x| x.id.as_str()).collect();
+            inner.cards.retain(|c| {
+                !(c.kind == "plan-item"
+                    && c.source == source
+                    && !keep.contains(c.id.as_str()))
+            });
+            for item in parsed {
+                let has_callback = item.actions.iter().any(|a| {
+                    matches!(
+                        a.get("kind").and_then(Value::as_str),
+                        Some("approve" | "decline" | "choose" | "refresh")
+                    )
+                });
+                if let Some(existing) =
+                    inner.cards.iter_mut().find(|c| c.id == item.id)
+                {
+                    existing.title = item.title;
+                    existing.status = if item.column == "needs-you" {
+                        "needs-you".into()
+                    } else if item.column == "doing" {
+                        "working".into()
+                    } else {
+                        "info".into()
+                    };
+                    existing.body = item.body;
+                    existing.actions = item.actions;
+                    existing.updated_at = now;
+                    existing.expires_at = expires_at;
+                    existing.pane = item.pane;
+                    existing.column = Some(item.column);
+                    existing.space = item.space;
+                    existing.provider = item.provider;
+                    existing.url = item.url;
+                    existing.labels = item.labels;
+                    if existing.action_state != "delivered" {
+                        existing.action_state =
+                            if has_callback { "pending" } else { "none" }.into();
+                        existing.action = None;
+                        existing.acked_by = None;
+                    }
+                } else {
+                    inner.next_seq += 1;
+                    let seq = inner.next_seq;
+                    inner.cards.push(Card {
+                        id: item.id,
+                        title: item.title,
+                        status: if item.column == "needs-you" {
+                            "needs-you".into()
+                        } else if item.column == "doing" {
+                            "working".into()
+                        } else {
+                            "info".into()
+                        },
+                        body: item.body,
+                        actions: item.actions,
+                        source: source.to_string(),
+                        published_at: now,
+                        updated_at: now,
+                        expires_at,
+                        pane: item.pane,
+                        agent: None,
+                        kind: "plan-item".into(),
+                        column: Some(item.column),
+                        space: item.space,
+                        provider: item.provider,
+                        url: item.url,
+                        labels: item.labels,
+                        seq,
+                        action_state: if has_callback {
+                            "pending"
+                        } else {
+                            "none"
+                        }
+                        .into(),
+                        action: None,
+                        acked_by: None,
+                    });
+                }
+            }
+            let count = inner
+                .cards
+                .iter()
+                .filter(|c| c.kind == "plan-item" && c.source == source)
+                .count();
+            inner.plan_sources.insert(
+                source.to_string(),
+                json!({
+                    "source": source,
+                    "published_at": now,
+                    "expires_at": expires_at,
+                    "count": count,
+                    "note": note,
+                }),
+            );
+            let needs_you = inner
+                .cards
+                .iter()
+                .filter(|c| {
+                    c.kind == "plan-item"
+                        && c.column.as_deref() == Some("needs-you")
+                        && !c.expires_at.is_some_and(|e| now >= e)
+                })
+                .count();
+            (count, needs_you)
+        };
+        self.bump();
+        self.broadcast(json!({
+            "type": "event", "event": "plan.needs-you",
+            "count": needs_you, "source": source,
+        }));
+        Ok(json!({
+            "ok": true, "source": source, "count": count,
+            "needs_you": needs_you, "url": "/plan",
+        }))
     }
 
     pub fn publish_report(
@@ -2167,7 +2496,12 @@ impl Brain {
                     card.acked_by = Some(actor.to_string());
                     json!({"ok": true, "card": card_id, "acked": true})
                 }
-                "approve" | "decline" | "choose" => {
+                "open" => {
+                    return Err(format!(
+                        "card {card_id}: open is a link, not a callback"
+                    ))
+                }
+                "approve" | "decline" | "choose" | "refresh" => {
                     if kind == "choose" {
                         let option = option.ok_or("choose: option required")?;
                         let ok = declared
@@ -2245,7 +2579,7 @@ impl Brain {
             }
             if card.action_state == "none" {
                 return Err(format!(
-                    "card {card_id} declares no approve/decline/choose action"
+                    "card {card_id} declares no approve/decline/choose/refresh action"
                 ));
             }
             if card.expires_at.is_some_and(|e| now >= e) {
@@ -3342,6 +3676,29 @@ fn enrich_locked(inner: &mut Inner) -> Value {
     out["cards"] = Value::Array(
         cards.iter().map(|c| card_value(c, now)).collect(),
     );
+    // Plan items (refs #794): same cards, plan view.
+    // Stale = batch ttl passed (publishing mod stopped
+    // or provider unreachable); named, never dropped.
+    out["plan_items"] = Value::Array(
+        cards
+            .iter()
+            .filter(|c| c.kind == "plan-item")
+            .map(|c| card_value(c, now))
+            .collect(),
+    );
+    let mut plan_sources: Vec<Value> =
+        inner.plan_sources.values().cloned().collect();
+    for src in plan_sources.iter_mut() {
+        let stale = src
+            .get("expires_at")
+            .and_then(Value::as_u64)
+            .is_some_and(|e| now >= e);
+        src["stale"] = json!(stale);
+    }
+    plan_sources.sort_by(|a, b| {
+        a.get("source").and_then(Value::as_str).cmp(&b.get("source").and_then(Value::as_str))
+    });
+    out["plan_sources"] = Value::Array(plan_sources);
     let mut reports: Vec<&Report> = inner.reports.iter().collect();
     reports.sort_by_key(|r| r.seq);
     out["reports"] = Value::Array(
@@ -3690,6 +4047,32 @@ fn handle_connection(brain: &Brain, mut stream: TcpStream, port: u16) {
                     "200 OK",
                     "text/html; charset=utf-8",
                     dashboard_html(&session).as_bytes(),
+                    &[
+                        ("Content-Security-Policy", DASHBOARD_CSP.into()),
+                        ("Cache-Control", "no-store".into()),
+                    ],
+                );
+            } else {
+                respond(
+                    &mut stream,
+                    "200 OK",
+                    "text/html; charset=utf-8",
+                    login_html(&session).as_bytes(),
+                    &[
+                        ("Content-Security-Policy", DASHBOARD_CSP.into()),
+                        ("Cache-Control", "no-store".into()),
+                    ],
+                );
+            }
+        }
+        ("GET", "/plan") => {
+            let session = brain.session();
+            if authed(brain, &req, port) {
+                respond(
+                    &mut stream,
+                    "200 OK",
+                    "text/html; charset=utf-8",
+                    plan_html(&session).as_bytes(),
                     &[
                         ("Content-Security-Policy", DASHBOARD_CSP.into()),
                         ("Cache-Control", "no-store".into()),
@@ -5340,6 +5723,155 @@ fn agent_widget_js() -> &'static str {
 "##
 }
 
+/// Plan page (refs #794): plan items published by mods,
+/// grouped by column in fixed order, filters by space
+/// and provider, stable seq order inside a column.
+/// Brain renders; mods declare actions only. Stale
+/// sources are named with age and a next action.
+fn plan_html(session: &str) -> String {
+    format!(
+        r#"<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>plan · {session}</title>
+<style>
+body{{font-family:ui-monospace,SFMono-Regular,monospace;background:#101216;color:#d8dee9;margin:0;padding:1rem}}
+h1{{font-size:1rem;margin:0 0 .25rem}} h2{{font-size:.85rem;text-transform:uppercase;letter-spacing:.08em;color:#8fa3bf;margin:1.2rem 0 .4rem}}
+.row{{display:flex;gap:.6rem;align-items:baseline;padding:.35rem .5rem;border:1px solid #262b36;border-radius:.4rem;margin:.25rem 0;background:#161a21;flex-wrap:wrap}}
+.dot{{width:.6rem;height:.6rem;border-radius:50%;background:#5b6577;flex:none;align-self:center}}
+.needs-you .dot{{background:#e8b13c}} .working .dot{{background:#57c785}}
+.error .dot{{background:#e05d5d}}
+.dim{{color:#8fa3bf}} .grow{{flex:1}} a{{color:#7aa2f7}} a:focus-visible,button:focus-visible,select:focus-visible{{outline:2px solid #7aa2f7;outline-offset:1px}}
+button,select{{background:#232936;color:#d8dee9;border:1px solid #39415a;border-radius:.35rem;padding:.2rem .6rem;cursor:pointer;font:inherit}}
+button:disabled{{opacity:.45;cursor:default}} .body{{white-space:pre-wrap;flex-basis:100%}}
+#stale{{color:#e8b13c}} .filters{{display:flex;gap:.6rem;flex-wrap:wrap;margin:.6rem 0}}
+</style></head><body>
+<p><a href="/">&larr; dashboard</a></p>
+<h1>plan · {session}</h1>
+<div class="dim" id="meta">connecting…</div><div id="stale"></div>
+<div class="filters">
+<label>space <select id="f-space"><option value="">all</option></select></label>
+<label>provider <select id="f-provider"><option value="">all</option></select></label>
+</div>
+<main id="app"></main>
+<script>
+"use strict";
+function el(tag, cls, text) {{ const e = document.createElement(tag);
+  if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }}
+function age(ts) {{ if (!ts) return '';
+  const s = Math.max(0, Math.floor(Date.now()/1000) - ts);
+  return s < 60 ? s + 's' : s < 3600 ? Math.floor(s/60) + 'm' : Math.floor(s/3600) + 'h'; }}
+let snap = null;
+async function postAction(body, btn) {{
+  if (btn) btn.disabled = true;
+  try {{
+    const r = await fetch('/api/action', {{method:'POST',
+      headers:{{'Content-Type':'application/json'}}, body: JSON.stringify(body)}});
+    const v = await r.json().catch(() => ({{}}));
+    if (!r.ok) alert(v.error || ('action failed: ' + r.status));
+    else if (v.note) document.getElementById('stale').textContent = v.note;
+  }} catch (e) {{ alert('action failed: ' + e); }}
+  if (btn) btn.disabled = false;
+}}
+function fillFilter(id, values) {{
+  const sel = document.getElementById(id);
+  const current = sel.value;
+  const want = ['', ...values];
+  const have = [...sel.options].map(o => o.value);
+  if (JSON.stringify(want) !== JSON.stringify(have)) {{
+    sel.textContent = '';
+    for (const v of want) {{ const o = el('option', null, v || 'all');
+      o.value = v; sel.appendChild(o); }}
+    sel.value = want.includes(current) ? current : '';
+  }}
+}}
+function planRow(c) {{
+  const r = el('div', 'row ' + (c.column === 'needs-you' ? 'needs-you' :
+    c.column === 'doing' ? 'working' : c.column === 'blocked' ? 'error' : ''));
+  r.appendChild(el('span','dot'));
+  if (c.url) {{ const a = el('a','grow', c.title); a.href = c.url;
+    a.target = '_blank'; a.rel = 'noopener noreferrer'; r.appendChild(a); }}
+  else r.appendChild(el('span','grow', c.title));
+  r.appendChild(el('span','dim',
+    [c.provider, c.space, (c.labels || []).join(' ')].filter(Boolean).join(' · ') +
+    ' · ' + c.source + ' · ' + age(c.updated_at) +
+    (c.stale ? ' · stale — publisher not running? open its mod dock' : '') +
+    (c.action_state && c.action_state !== 'none' ? ' · ' + c.action_state : '')));
+  if (c.body) r.appendChild(el('div','body', c.body));
+  for (const a of c.actions || []) {{
+    if (a.kind === 'open') {{ const link = el('a', null, a.label || 'open');
+      link.href = a.url; link.target = '_blank'; link.rel = 'noopener noreferrer';
+      r.appendChild(link); }}
+    else if (a.kind === 'choose') {{
+      for (const opt of a.options || []) {{
+        const b = el('button', null, opt);
+        b.onclick = () => postAction({{action:'card', card:c.id, kind:'choose', option:opt}}, b);
+        b.disabled = c.stale || !!c.action; r.appendChild(b);
+      }}
+    }} else {{
+      const b = el('button', null, a.label || a.kind);
+      b.onclick = () => postAction({{action:'card', card:c.id, kind:a.kind}}, b);
+      b.disabled = c.stale || (!!c.action && ['approve','decline','refresh'].includes(a.kind));
+      r.appendChild(b);
+    }}
+  }}
+  if (c.action) r.appendChild(el('span','dim',
+    'answered: ' + c.action.action + (c.action.option ? ' ' + c.action.option : '') +
+    ' by ' + c.action.actor));
+  return r;
+}}
+function render() {{
+  if (!snap) return;
+  const items = snap.plan_items || [];
+  document.getElementById('meta').textContent =
+    (snap.live ? 'live' : 'hc not connected') + ' · ' + items.length + ' plan items';
+  fillFilter('f-space', [...new Set(items.map(c => c.space).filter(Boolean))].sort());
+  fillFilter('f-provider', [...new Set(items.map(c => c.provider).filter(Boolean))].sort());
+  const fSpace = document.getElementById('f-space').value;
+  const fProvider = document.getElementById('f-provider').value;
+  const app = document.getElementById('app'); app.textContent = '';
+  for (const src of snap.plan_sources || []) {{
+    const r = el('div', 'row' + (src.stale ? ' error' : ''));
+    r.appendChild(el('span','dot'));
+    r.appendChild(el('span','grow', src.source + ' · ' + src.count + ' items'));
+    r.appendChild(el('span','dim', 'published ' + age(src.published_at) + ' ago' +
+      (src.note ? ' · ' + src.note : '') +
+      (src.stale ? ' · stale — publisher not running? open its mod dock' : '')));
+    app.appendChild(r);
+  }}
+  const columns = [['needs-you','Needs you'],['doing','Doing'],['next','Next'],
+    ['blocked','Blocked'],['unsorted','Unsorted']];
+  for (const [column, title] of columns) {{
+    const rows = items.filter(c => c.column === column &&
+      (!fSpace || c.space === fSpace) && (!fProvider || c.provider === fProvider));
+    const h = el('h2', null, title + ' (' + rows.length + ')');
+    app.appendChild(h);
+    if (!rows.length) app.appendChild(el('div','dim','none'));
+    for (const c of rows) app.appendChild(planRow(c));
+  }}
+  if (!items.length) app.appendChild(el('div','dim',
+    'no plan items published yet — open a publishing mod (its dock) or publish-plan from the CLI'));
+}}
+document.getElementById('f-space').onchange = render;
+document.getElementById('f-provider').onchange = render;
+function applySnapshot(next) {{ snap = next; render(); }}
+fetch('/api/snapshot').then(r => r.json()).then(applySnapshot).catch(() => {{}});
+let ws = null, retryMs = 500;
+function connect() {{
+  ws = new WebSocket('ws://' + location.host + '/ws');
+  ws.onmessage = (ev) => {{ try {{ applySnapshot(JSON.parse(ev.data));
+    document.getElementById('stale').textContent = ''; }} catch (e) {{}} }};
+  ws.onopen = () => {{ retryMs = 500; }};
+  ws.onclose = () => {{ document.getElementById('stale').textContent =
+      'live updates disconnected — retrying (data may be stale)';
+    setTimeout(connect, retryMs); retryMs = Math.min(retryMs * 2, 10000); }};
+}}
+connect();
+setInterval(render, 30000);
+</script></body></html>"#,
+        session = escape_html(session)
+    )
+}
+
 fn dashboard_html(session: &str) -> String {
     format!(
         r#"<!doctype html><html lang="en"><head><meta charset="utf-8">
@@ -5356,10 +5888,11 @@ h1{{font-size:1rem;margin:0 0 .25rem}} h2{{font-size:.85rem;text-transform:upper
 button:disabled{{opacity:.45;cursor:default}} .body{{flex-basis:100%}} .body code{{background:#161a21;padding:.05rem .3rem;border-radius:.25rem}}
 #stale{{color:#e8b13c}} iframe{{width:100%;height:24rem;border:1px solid #262b36;border-radius:.4rem;background:#fff}}
 .badge{{color:#8fa3bf;border:1px solid #39415a;border-radius:.6rem;padding:.05rem .45rem;font-size:.75rem}}
+.plan-block{{position:fixed;top:1rem;right:1rem;width:19rem;max-width:calc(100vw - 2rem);background:#161a21;border:1px solid #39415a;border-radius:.5rem;padding:.6rem .7rem;z-index:50}} .plan-block h2{{margin:0 0 .3rem}} @media (max-width:900px){{.plan-block{{position:static;width:auto;margin:.6rem 0}}}}
 input,select{{background:#232936;color:#d8dee9;border:1px solid #39415a;border-radius:.35rem;padding:.2rem .4rem;font:inherit}}
 input[type=color]{{padding:0;width:2.2rem;height:1.6rem}} label{{display:inline-flex;gap:.3rem;align-items:center;margin-right:.6rem}}
 </style></head><body>
-<h1>herdr-rtui · {session}</h1>
+<h1>herdr-rtui · {session} · <a href="/plan">plan</a></h1>
 <div class="dim" id="meta">connecting…</div><div id="stale"></div>
 <main id="app"></main><section id="config"></section>
 <script>
@@ -5423,6 +5956,33 @@ function render() {{
   const section = (title) => {{ const h = el('h2', null, title);
     app.appendChild(h); const box = el('div'); app.appendChild(box); return box; }};
   const empty = (box, text) => box.appendChild(el('div','dim',text));
+  // Plan summary block, right-top (refs #794):
+  // gitea/plan mod face; honest empty/stale until a
+  // publisher runs. Agent ask block stays right-bottom.
+  {{
+    const items = snap.plan_items || [];
+    const sources = snap.plan_sources || [];
+    const needs = items.filter(c => c.column === 'needs-you');
+    const aside = el('aside', 'plan-block');
+    aside.appendChild(el('h2', null,
+      'Plan · ' + needs.length + ' needs you'));
+    const top = needs.concat(items.filter(c => c.column !== 'needs-you')).slice(0, 3);
+    if (!top.length) aside.appendChild(el('div','dim',
+      'no plan items yet — publisher not running?'));
+    for (const c of top) {{
+      const r = row(c.column === 'needs-you' ? 'needs-you' : '');
+      const a = el('a','grow', c.title); a.href = '/plan';
+      r.appendChild(a);
+      r.appendChild(el('span','dim', c.column + (c.stale ? ' · stale' : '')));
+      aside.appendChild(r);
+    }}
+    const staleSrc = sources.filter(x => x.stale).map(x => x.source);
+    if (staleSrc.length) aside.appendChild(el('div','dim',
+      'stale — publisher not running?: ' + staleSrc.join(', ')));
+    const open = el('a', null, 'Open Plan'); open.href = '/plan';
+    aside.appendChild(open);
+    app.appendChild(aside);
+  }}
   // Needs-you
   let box = section('Needs you'); let any = false;
   for (const p of stableSort(panes.filter(p => p.status === 'blocked'), p => 'pane:' + p.address)) {{
@@ -5435,12 +5995,15 @@ function render() {{
     else r.appendChild(actionButton('ack', {{action:'ack', pane:p.address}}));
     box.appendChild(r);
   }}
-  for (const c of cards.filter(c => c.status === 'needs-you')) {{
+  for (const c of cards.filter(c => c.status === 'needs-you' && c.kind !== 'plan-item')) {{
     any = true; box.appendChild(cardRow(c));
   }}
   for (const a of (snap.agents || []).filter(a =>
       a.kind === 'registered' && a.status === 'needs-you' && !a.stale)) {{
     any = true; box.appendChild(registeredRow(a));
+  }}
+  for (const c of (snap.plan_items || []).filter(c => c.column === 'needs-you')) {{
+    any = true; box.appendChild(planRow(c));
   }}
   if (!any) empty(box, 'nothing needs you');
   // Now
@@ -5465,7 +6028,7 @@ function render() {{
     else if (snap.desktop.switchable)
       r.appendChild(actionButton('Start', {{action:'desktop-start'}}));
     box.appendChild(r); }}
-  for (const c of cards.filter(c => c.status === 'working')) {{
+  for (const c of cards.filter(c => c.status === 'working' && c.kind !== 'plan-item')) {{
     any = true; box.appendChild(cardRow(c));
   }}
   for (const a of (snap.agents || []).filter(a =>
@@ -5513,7 +6076,7 @@ function render() {{
       (page.stale ? ' · stale' : '')));
     box.appendChild(r);
   }}
-  for (const c of cards.filter(c => !['needs-you','working'].includes(c.status))) {{
+  for (const c of cards.filter(c => c.kind !== 'plan-item' && !['needs-you','working'].includes(c.status))) {{
     any = true; box.appendChild(cardRow(c));
   }}
   if (web.static_dir) {{ any = true; const r = row('');
@@ -5911,6 +6474,32 @@ function parseInlineInto(parent, s) {{
     buf += rest[0]; i += 1;
   }}
   flush();
+function planRow(c) {{
+  const r = row(c.column === 'needs-you' ? 'needs-you' : c.column === 'doing' ? 'working' : '');
+  if (c.url) {{ const a = el('a','grow', c.title); a.href = c.url;
+    a.target = '_blank'; a.rel = 'noopener noreferrer'; r.appendChild(a); }}
+  else r.appendChild(el('span','grow', c.title));
+  r.appendChild(el('span','dim',
+    [c.provider, c.space, (c.labels || []).join(' ')].filter(Boolean).join(' · ') +
+    ' · ' + c.source + ' · ' + age(c.updated_at) + (c.stale ? ' · stale — publisher not running?' : '')));
+  for (const a of c.actions || []) {{
+    if (a.kind === 'open') {{ const link = el('a', null, a.label || 'open');
+      link.href = a.url; link.target = '_blank'; link.rel = 'noopener noreferrer';
+      r.appendChild(link); }}
+    else if (a.kind === 'choose') {{
+      for (const opt of a.options || []) {{
+        const b = actionButton(opt, {{action:'card', card:c.id, kind:'choose', option:opt}});
+        b.disabled = c.stale || !!c.action; r.appendChild(b);
+      }}
+    }} else {{
+      const b = actionButton(a.label || a.kind, {{action:'card', card:c.id, kind:a.kind}});
+      b.disabled = c.stale || (!!c.action && ['approve','decline','refresh'].includes(a.kind));
+      r.appendChild(b);
+    }}
+  }}
+  if (c.action_state && c.action_state !== 'none')
+    r.appendChild(el('span','dim', c.action_state));
+  return r;
 }}
 function cardRow(c) {{
   const r = row(c.status);
@@ -6173,11 +6762,20 @@ impl DaemonTarget {
 
 /// One request/response over the owner-only headless
 /// socket (hello first so the brain can stamp source).
-#[cfg(unix)]
 pub fn daemon_request(
     target: &DaemonTarget,
     frontend: &str,
     request: Value,
+) -> Result<Value, String> {
+    daemon_request_timeout(target, frontend, request, 10)
+}
+
+#[cfg(unix)]
+pub fn daemon_request_timeout(
+    target: &DaemonTarget,
+    frontend: &str,
+    request: Value,
+    timeout_secs: u64,
 ) -> Result<Value, String> {
     use std::io::{BufRead as _, BufReader};
     use std::os::unix::net::UnixStream;
@@ -6185,7 +6783,7 @@ pub fn daemon_request(
     let mut stream = UnixStream::connect(&path).map_err(|e| {
         format!("daemon: connect {}: {e}", path.display())
     })?;
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(timeout_secs.max(1))));
     let hello = json!({
         "id": 0, "type": "hello", "version": crate::headless::PROTOCOL_VERSION,
         "frontend": frontend,
@@ -6222,10 +6820,11 @@ pub fn daemon_request(
 }
 
 #[cfg(not(unix))]
-pub fn daemon_request(
+pub fn daemon_request_timeout(
     _target: &DaemonTarget,
     _frontend: &str,
     _request: Value,
+    _timeout_secs: u64,
 ) -> Result<Value, String> {
     Err("daemon: Unix-socket transport only; Windows named pipe is later (UNVERIFIED)".into())
 }
@@ -6321,6 +6920,9 @@ pub fn ensure_daemon(
 /// Events from the daemon to a registered TUI.
 pub enum TuiEvent {
     Focus { pane: String },
+    /// Plan needs-you count (refs #794): TUI shows the
+    /// subset count in the strip; board lives on web.
+    PlanNeedsYou { count: usize },
     Notice(String),
     /// Global config changed in the web editor (refs
     /// #787 slice 2): reload config live, same path as
@@ -6435,6 +7037,15 @@ pub fn spawn_tui_link(
                                 .to_string();
                             let _ = reader_event_tx.send(
                                 TuiEvent::ConfigChanged { key },
+                            );
+                        }
+                        Some("plan.needs-you") => {
+                            let count = value
+                                .get("count")
+                                .and_then(Value::as_u64)
+                                .unwrap_or(0) as usize;
+                            let _ = reader_event_tx.send(
+                                TuiEvent::PlanNeedsYou { count },
                             );
                         }
                         Some("report.published") => {
@@ -6714,6 +7325,23 @@ pub fn cli_command(raw: &[String], version: &str) -> Result<String, String> {
             }
             Ok(serde_json::to_string_pretty(&action).unwrap())
         }
+        "publish-plan" => {
+            ensure_daemon(&target, version)?;
+            let text = read_input(positional.first())?;
+            let mut req: Value = serde_json::from_str(&text)
+                .map_err(|e| format!("publish-plan: JSON: {e}"))?;
+            // Accept a bare items array too.
+            if req.is_array() {
+                req = json!({"items": req});
+            }
+            if let Some(ttl) = ttl_secs {
+                req["ttl_secs"] = json!(ttl);
+            }
+            req["id"] = json!(1);
+            req["type"] = json!("publish-plan");
+            let reply = request(req)?;
+            Ok(serde_json::to_string_pretty(&reply).unwrap())
+        }
         "publish-report" | "publish-html" => {
             ensure_daemon(&target, version)?;
             let text = read_input(positional.first())?;
@@ -6836,6 +7464,7 @@ pub const CLI_VERBS: &[&str] = &[
     "agent-heartbeat",
     "agent-answer",
     "publish-card",
+    "publish-plan",
     "publish-report",
     "publish-html",
     "wait-action",
@@ -8459,5 +9088,122 @@ mod tests {
             "{got}"
         );
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn plan_items_publish_replace_stale_and_action_round_trip() {
+        let brain = test_brain("plan");
+        let reply = brain
+            .publish_plan_items(
+                &json!({"ttl_secs": 3600, "items": [
+                    {"id": "gh-1", "title": "Fix restart", "column": "needs-you",
+                     "space": "proj", "provider": "github",
+                     "url": "https://example.com/issues/1",
+                     "labels": ["ready-to-review"],
+                     "actions": [{"kind": "open", "label": "open",
+                                  "url": "https://example.com/issues/1"},
+                                 {"kind": "refresh", "label": "refresh"}]},
+                    {"id": "gh-2", "title": "Later", "column": "next",
+                     "space": "proj", "provider": "github"},
+                ]}),
+                "mod:example-plan",
+            )
+            .unwrap();
+        assert_eq!(reply["count"], 2);
+        assert_eq!(reply["needs_you"], 1);
+        let snap = brain.snapshot_value();
+        assert_eq!(snap["plan_items"].as_array().unwrap().len(), 2);
+        assert_eq!(snap["plan_items"][0]["source"], "mod:example-plan");
+        assert_eq!(snap["plan_items"][0]["column"], "needs-you");
+        assert_eq!(snap["plan_items"][0]["stale"], false);
+        assert_eq!(snap["plan_sources"][0]["source"], "mod:example-plan");
+        assert_eq!(snap["plan_sources"][0]["stale"], false);
+        // Click refresh: one click wins, wait + ack round-trip.
+        let clicked = brain
+            .click_card_action("gh-1", "refresh", None, "web:test")
+            .unwrap();
+        assert_eq!(clicked["state"], "delivered");
+        let err = brain
+            .click_card_action("gh-1", "refresh", None, "web:test")
+            .unwrap_err();
+        assert!(err.contains("already answered"), "{err}");
+        // Republish while delivered preserves the click;
+        // absent item gh-2 is removed (replace-by-source).
+        brain
+            .publish_plan_items(
+                &json!({"ttl_secs": 3600, "items": [
+                    {"id": "gh-1", "title": "Fix restart v2",
+                     "column": "needs-you",
+                     "actions": [{"kind": "refresh"}]},
+                ]}),
+                "mod:example-plan",
+            )
+            .unwrap();
+        let snap = brain.snapshot_value();
+        assert_eq!(snap["plan_items"].as_array().unwrap().len(), 1);
+        assert_eq!(snap["plan_items"][0]["title"], "Fix restart v2");
+        assert_eq!(snap["plan_items"][0]["action_state"], "delivered");
+        let action = brain
+            .wait_action("gh-1", Duration::from_millis(10))
+            .unwrap();
+        assert_eq!(action["action"], "refresh");
+        brain.ack_action("gh-1").unwrap();
+        // After ack, republish resets for the next cycle.
+        brain
+            .publish_plan_items(
+                &json!({"ttl_secs": 1, "items": [
+                    {"id": "gh-1", "title": "Fix restart v2",
+                     "column": "needs-you",
+                     "actions": [{"kind": "refresh"}]},
+                ]}),
+                "mod:example-plan",
+            )
+            .unwrap();
+        assert_eq!(
+            brain.snapshot_value()["plan_items"][0]["action_state"],
+            "pending"
+        );
+        // Expired batch: stale named, click named failed.
+        {
+            let mut inner = brain.inner.lock().unwrap();
+            for card in inner.cards.iter_mut() {
+                card.expires_at = Some(now_unix_secs().saturating_sub(1));
+            }
+        }
+        let snap = brain.snapshot_value();
+        assert_eq!(snap["plan_items"][0]["stale"], true);
+        let err = brain
+            .click_card_action("gh-1", "refresh", None, "web:test")
+            .unwrap_err();
+        assert!(err.contains("expired"), "{err}");
+        // Validation: bad column / url / duplicate / takeover.
+        assert!(brain
+            .publish_plan_items(
+                &json!({"items": [{"id": "x", "title": "t", "column": "bogus"}]}),
+                "mod:example-plan",
+            )
+            .is_err());
+        assert!(brain
+            .publish_plan_items(
+                &json!({"items": [{"id": "x", "title": "t",
+                                   "url": "javascript:alert(1)"}]}),
+                "mod:example-plan",
+            )
+            .is_err());
+        assert!(brain
+            .publish_plan_items(
+                &json!({"items": [{"id": "gh-1", "title": "t"}]}),
+                "mod:other",
+            )
+            .unwrap_err()
+            .contains("already owned"));
+        // Plan page renders columns + filters, dashboard links it.
+        let page = plan_html("test");
+        assert!(page.contains("Needs you"));
+        assert!(page.contains("f-provider"));
+        assert!(page.contains("stale — publisher not running?"));
+        assert!(dashboard_html("test").contains("href=\"/plan\""));
+        assert!(dashboard_html("test").contains("plan-block"));
+        assert!(dashboard_html("test").contains("Open Plan"));
     }
 }
