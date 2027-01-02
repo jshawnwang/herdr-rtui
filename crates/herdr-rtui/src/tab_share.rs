@@ -3749,15 +3749,148 @@ fn put_text(frame: &mut [Vec<char>], x: u16, y: u16, text: &str, max_w: u16) {
 
 /// Exact guest frame: header row + pane areas. Pure, so
 /// tests pin the whole frame, not substrings.
+/// Guest Participant UI state (refs #832 sub-slice 1c).
+/// The `?ask` draft is private to this guest until Enter
+/// submits it — it is never sent, synced, or rendered
+/// for anyone else. Confirm holds one pending declared
+/// action. Revoked clears snapshot cache + draft.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct GuestUi {
+    pub draft: Option<String>,
+    pub notice: Option<String>,
+    pub confirm: Option<(String, String, String)>,
+    pub revoked: bool,
+    pub last_pointer: Option<(String, u16, u16)>,
+}
+
+/// Declared actions a participant may invoke from this
+/// snapshot: (mod, descriptor) in stable order, only
+/// role participant/viewer + effect mod (daemon checks
+/// again before queueing; this is render honesty).
+fn guest_actions(snapshot: &serde_json::Value) -> Vec<(String, serde_json::Value)> {
+    let mut out = Vec::new();
+    if let Some(mods) = snapshot["mods"].as_object() {
+        let mut names: Vec<&String> = mods.keys().collect();
+        names.sort();
+        for name in names {
+            if let Some(actions) = mods[name]["actions"].as_array() {
+                for action in actions {
+                    let role = action["role"].as_str().unwrap_or("participant");
+                    let effect = action["effect"].as_str().unwrap_or("mod");
+                    if matches!(role, "viewer" | "participant") && effect == "mod" {
+                        out.push((name.clone(), action.clone()));
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+fn collect_pane_leaves(tree: &serde_json::Value, out: &mut Vec<String>) {
+    if let Some(leaf) = tree["leaf"].as_str() {
+        out.push(leaf.to_string());
+    }
+    for key in ["row", "column"] {
+        if let Some(items) = tree[key].as_array() {
+            for item in items {
+                if let Some(child) = item.get(1) {
+                    collect_pane_leaves(child, out);
+                }
+            }
+        }
+    }
+    if let Some(child) = tree.get("child") {
+        collect_pane_leaves(child, out);
+    }
+}
+
+/// Participant footer lines (refs #832 1c): actions,
+/// own ?ask thread, private draft / confirm / notice,
+/// help. Viewer sees no action keys (daemon refuses
+/// anyway). Mod panel rows stack above these.
+fn guest_footer_lines(
+    snapshot: &serde_json::Value,
+    role: &str,
+    ui: &GuestUi,
+) -> Vec<String> {
+    let participant = role == "participant";
+    let mut foot: Vec<String> = Vec::new();
+    if participant {
+        let actions = guest_actions(snapshot);
+        if !actions.is_empty() {
+            foot.push(
+                actions
+                    .iter()
+                    .take(9)
+                    .enumerate()
+                    .map(|(i, (mod_name, action))| {
+                        format!(
+                            "[{} {}:{}]",
+                            i + 1,
+                            mod_name,
+                            action["label"].as_str().unwrap_or("action")
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            );
+        }
+        if let Some(asks) = snapshot["asks"].as_array() {
+            if let Some(last) = asks.last() {
+                let answer = last["answer"].as_str().unwrap_or("…waiting for your agent");
+                foot.push(format!(
+                    "? {} → {}",
+                    last["text"].as_str().unwrap_or(""),
+                    answer
+                ));
+            }
+        }
+    }
+    if let Some((mod_name, _action, label)) = &ui.confirm {
+        foot.push(format!("confirm {mod_name}:{label}? y/n"));
+    } else if let Some(draft) = &ui.draft {
+        foot.push(format!("?ask (private draft) {draft}▌ Enter send · Esc cancel"));
+    } else if let Some(notice) = &ui.notice {
+        foot.push(notice.clone());
+    }
+    foot.push(if participant {
+        "? ask own agent · m mark · M clear marks · 1-9 action · q leave".to_string()
+    } else {
+        "viewer: point only · q leave".to_string()
+    });
+    foot
+}
+
 pub fn render_guest_frame(
     snapshot: &serde_json::Value,
     width: u16,
     height: u16,
     stale: bool,
 ) -> Vec<String> {
+    render_guest_frame_ui(snapshot, width, height, stale, &GuestUi::default())
+}
+
+pub fn render_guest_frame_ui(
+    snapshot: &serde_json::Value,
+    width: u16,
+    height: u16,
+    stale: bool,
+    ui: &GuestUi,
+) -> Vec<String> {
     let width = width.max(10);
     let height = height.max(3);
     let mut frame = vec![vec![' '; width as usize]; height as usize];
+    if ui.revoked {
+        // Cache cleared by caller; nothing of the tab
+        // remains on screen after revoke/expiry.
+        put_text(&mut frame, 0, 0, "● access ended (revoked or expired)", width);
+        put_text(&mut frame, 0, 1, "guest cache cleared · q leave", width);
+        return frame
+            .into_iter()
+            .map(|row| row.into_iter().collect::<String>().trim_end().to_string())
+            .collect();
+    }
     let descriptor = &snapshot["descriptor"];
     let name = descriptor["name"].as_str().unwrap_or("tab");
     let roster: Vec<String> = snapshot["roster"]
@@ -3766,9 +3899,13 @@ pub fn render_guest_frame(
             rows.iter()
                 .map(|r| {
                     format!(
-                        "{}({})",
+                        "{}({}/{})",
                         r["label"].as_str().unwrap_or("?"),
-                        r["color"].as_str().unwrap_or("?")
+                        r["color"].as_str().unwrap_or("?"),
+                        match r["role"].as_str() {
+                            Some("participant") => "P",
+                            _ => "V",
+                        }
                     )
                 })
                 .collect()
@@ -3820,12 +3957,35 @@ pub fn render_guest_frame(
             }
         }
     }
+    // Participant marks (✚) at pane coordinates.
+    if let Some(marks) = snapshot["marks"].as_array() {
+        for mark in marks {
+            let (Some(pane), Some(px), Some(py)) = (
+                mark["pane"].as_str(),
+                mark["x"].as_u64(),
+                mark["y"].as_u64(),
+            ) else {
+                continue;
+            };
+            if let Some((_, x, y, w, h)) = rects.iter().find(|(p, ..)| p == pane) {
+                let cx = x + (px as u16).min(w.saturating_sub(1));
+                let cy = y + 1 + (py as u16).min(h.saturating_sub(2));
+                if (cy as usize) < frame.len() && (cx as usize) < frame[cy as usize].len() {
+                    frame[cy as usize][cx as usize] = '✚';
+                }
+            }
+        }
+    }
+    let foot = guest_footer_lines(snapshot, role, ui);
     // Included mod panels as footer lines (declarative
-    // tree flattened to its text leaves, host-run only).
+    // tree flattened to its text leaves, host-run only),
+    // stacked above the participant footer rows.
     if let Some(mods) = snapshot["mods"].as_object() {
         let mut names: Vec<&String> = mods.keys().collect();
         names.sort();
-        let mut row = height.saturating_sub(1);
+        let mut row = height
+            .saturating_sub(1)
+            .saturating_sub(foot.len() as u16);
         for name in names.iter().rev() {
             let mut texts = Vec::new();
             collect_panel_text(&mods[*name]["tree"], &mut texts);
@@ -3841,6 +4001,18 @@ pub fn render_guest_frame(
             );
             row = row.saturating_sub(1);
         }
+    }
+    let mut row = height;
+    for line in foot.iter().rev() {
+        if row == 0 {
+            break;
+        }
+        row -= 1;
+        // Clear the row first: footer owns its rows.
+        for cell in frame[row as usize].iter_mut() {
+            *cell = ' ';
+        }
+        put_text(&mut frame, 0, row, line, width);
     }
     frame
         .into_iter()
@@ -4033,10 +4205,11 @@ pub fn join_tab_watch(session: &Option<String>, token: &str) -> Result<(), Strin
         let mut stale = false;
         let mut last_poll = std::time::Instant::now();
         let mut dirty = true;
+        let mut ui = GuestUi::default();
         let result = (|| -> Result<(), String> {
             loop {
                 let (w, h) = crossterm::terminal::size().unwrap_or((80, 24));
-                let frame = render_guest_frame(&snapshot, w, h, stale);
+                let frame = render_guest_frame_ui(&snapshot, w, h, stale, &ui);
                 let mut out = String::from("\x1b[H");
                 for (i, line) in frame.iter().enumerate() {
                     if i > 0 {
@@ -4056,12 +4229,201 @@ pub fn join_tab_watch(session: &Option<String>, token: &str) -> Result<(), Strin
                     .map_err(|e| format!("join-tab: event: {e}"))?
                 {
                     match event::read().map_err(|e| format!("join-tab: event: {e}"))? {
+                        Event::Key(key) if ui.draft.is_some() => {
+                            // Private ?ask draft: typing stays
+                            // local until Enter submits.
+                            dirty = true;
+                            match key.code {
+                                KeyCode::Esc => ui.draft = None,
+                                KeyCode::Enter => {
+                                    let text = ui.draft.take().unwrap_or_default();
+                                    if !text.trim().is_empty() {
+                                        match client.call(serde_json::json!({
+                                            "verb": "ask", "text": text,
+                                        })) {
+                                            Ok(reply) if reply["ok"] == true => {
+                                                ui.notice = Some(
+                                                    "asked your own agent".into(),
+                                                );
+                                            }
+                                            Ok(reply) => {
+                                                ui.notice = Some(
+                                                    reply["error"]
+                                                        .as_str()
+                                                        .unwrap_or("refused")
+                                                        .to_string(),
+                                                );
+                                            }
+                                            Err(e) => ui.notice = Some(e),
+                                        }
+                                    }
+                                }
+                                KeyCode::Backspace => {
+                                    if let Some(draft) = &mut ui.draft {
+                                        draft.pop();
+                                    }
+                                }
+                                KeyCode::Char(c) if !c.is_control() => {
+                                    if let Some(draft) = &mut ui.draft {
+                                        if draft.chars().count() < MAX_ASK_CHARS {
+                                            draft.push(c);
+                                        }
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                        Event::Key(key) if ui.confirm.is_some() => {
+                            dirty = true;
+                            let (mod_name, action, _label) =
+                                ui.confirm.take().unwrap();
+                            if key.code == KeyCode::Char('y') {
+                                match client.call(serde_json::json!({
+                                    "verb": "mod.click", "mod": mod_name,
+                                    "action": action, "confirm": true,
+                                })) {
+                                    Ok(reply) if reply["ok"] == true => {
+                                        ui.notice =
+                                            Some(format!("sent {mod_name}:{action}"));
+                                    }
+                                    Ok(reply) => {
+                                        ui.notice = Some(
+                                            reply["error"]
+                                                .as_str()
+                                                .unwrap_or("refused")
+                                                .to_string(),
+                                        );
+                                    }
+                                    Err(e) => ui.notice = Some(e),
+                                }
+                            } else {
+                                ui.notice = Some("cancelled".into());
+                            }
+                        }
                         Event::Key(key)
                             if matches!(key.code, KeyCode::Char('q') | KeyCode::Esc) =>
                         {
                             return Ok(());
                         }
-                        Event::Mouse(mouse) if matches!(mouse.kind, MouseEventKind::Moved) => {
+                        Event::Key(key) => {
+                            dirty = true;
+                            let participant =
+                                snapshot["role"].as_str() == Some("participant");
+                            match key.code {
+                                KeyCode::Char('?') if participant && !ui.revoked => {
+                                    ui.draft = Some(String::new());
+                                    ui.notice = None;
+                                }
+                                KeyCode::Char('?') => {
+                                    ui.notice = Some(
+                                        "refused: viewer cannot ?ask (participant only)"
+                                            .into(),
+                                    );
+                                }
+                                KeyCode::Char('m') if participant && !ui.revoked => {
+                                    let (pane, x, y) =
+                                        ui.last_pointer.clone().unwrap_or_else(|| {
+                                            let mut leaves = Vec::new();
+                                            collect_pane_leaves(
+                                                &snapshot["descriptor"]["tree"],
+                                                &mut leaves,
+                                            );
+                                            (
+                                                leaves
+                                                    .first()
+                                                    .cloned()
+                                                    .unwrap_or_default(),
+                                                0,
+                                                0,
+                                            )
+                                        });
+                                    match client.call(serde_json::json!({
+                                        "verb": "mark", "pane": pane,
+                                        "x": x, "y": y,
+                                    })) {
+                                        Ok(reply) if reply["ok"] == true => {
+                                            ui.notice =
+                                                Some(format!("marked {pane}"));
+                                        }
+                                        Ok(reply) => {
+                                            ui.notice = Some(
+                                                reply["error"]
+                                                    .as_str()
+                                                    .unwrap_or("refused")
+                                                    .to_string(),
+                                            );
+                                        }
+                                        Err(e) => ui.notice = Some(e),
+                                    }
+                                }
+                                KeyCode::Char('M') if participant && !ui.revoked => {
+                                    let _ = client
+                                        .call(serde_json::json!({"verb": "mark.clear"}));
+                                    ui.notice = Some("marks cleared".into());
+                                }
+                                KeyCode::Char(c @ '1'..='9')
+                                    if participant && !ui.revoked =>
+                                {
+                                    let idx = c as usize - '1' as usize;
+                                    let actions = guest_actions(&snapshot);
+                                    if let Some((mod_name, action)) =
+                                        actions.get(idx)
+                                    {
+                                        let action_id = action["id"]
+                                            .as_str()
+                                            .unwrap_or("")
+                                            .to_string();
+                                        let label = action["label"]
+                                            .as_str()
+                                            .unwrap_or(&action_id)
+                                            .to_string();
+                                        if action["confirm"] == true {
+                                            ui.confirm = Some((
+                                                mod_name.clone(),
+                                                action_id,
+                                                label,
+                                            ));
+                                        } else {
+                                            match client.call(serde_json::json!({
+                                                "verb": "mod.click",
+                                                "mod": mod_name,
+                                                "action": action_id,
+                                            })) {
+                                                Ok(reply)
+                                                    if reply["ok"] == true =>
+                                                {
+                                                    ui.notice = Some(format!(
+                                                        "sent {mod_name}:{label}"
+                                                    ));
+                                                }
+                                                Ok(reply) => {
+                                                    ui.notice = Some(
+                                                        reply["error"]
+                                                            .as_str()
+                                                            .unwrap_or("refused")
+                                                            .to_string(),
+                                                    );
+                                                }
+                                                Err(e) => ui.notice = Some(e),
+                                            }
+                                        }
+                                    }
+                                }
+                                KeyCode::Char('m' | 'M' | '1'..='9') => {
+                                    ui.notice = Some(
+                                        "refused: viewer cannot do that (participant only)"
+                                            .into(),
+                                    );
+                                }
+                                _ => {}
+                            }
+                        }
+                        Event::Mouse(mouse)
+                            if matches!(
+                                mouse.kind,
+                                MouseEventKind::Moved | MouseEventKind::Down(_)
+                            ) =>
+                        {
                             let mut rects = Vec::new();
                             guest_pane_rects(
                                 &snapshot["descriptor"]["tree"],
@@ -4079,10 +4441,25 @@ pub fn join_tab_watch(session: &Option<String>, token: &str) -> Result<(), Strin
                                         && mouse.row < y + rh
                                 })
                             {
+                                let px = mouse.column - x;
+                                let py = mouse.row - y - 1;
+                                ui.last_pointer =
+                                    Some((pane.clone(), px, py));
                                 let _ = client.call(serde_json::json!({
                                     "verb": "pointer", "pane": pane,
-                                    "x": mouse.column - x, "y": mouse.row - y - 1,
+                                    "x": px, "y": py,
                                 }));
+                                if matches!(mouse.kind, MouseEventKind::Down(_))
+                                    && snapshot["role"].as_str()
+                                        == Some("participant")
+                                    && !ui.revoked
+                                {
+                                    let _ = client.call(serde_json::json!({
+                                        "verb": "mark", "pane": pane,
+                                        "x": px, "y": py,
+                                    }));
+                                    dirty = true;
+                                }
                             }
                         }
                         Event::Resize(_, _) => dirty = true,
@@ -4100,6 +4477,19 @@ pub fn join_tab_watch(session: &Option<String>, token: &str) -> Result<(), Strin
                             let before = snapshot.clone();
                             apply_guest_diff(&mut snapshot, &reply["result"]);
                             if snapshot != before {
+                                dirty = true;
+                            }
+                        }
+                        Ok(reply)
+                            if reply["error"].as_str() == Some("denied") =>
+                        {
+                            // Revoke/expiry cuts the guest:
+                            // clear cache + private draft.
+                            if !ui.revoked {
+                                ui.revoked = true;
+                                ui.draft = None;
+                                ui.confirm = None;
+                                snapshot = serde_json::json!({});
                                 dirty = true;
                             }
                         }
@@ -4155,11 +4545,11 @@ mod guest_view_tests {
         assert_eq!(
             frame,
             vec![
-                "● work · viewer · alice(teal)",
+                "● work · viewer · alice(teal/V)",
                 "─ a                 ─ b",
                 "he◆lo               (unavailable)",
                 "world",
-                "",
+                "viewer: point only · q leave",
             ]
         );
         let stale = render_guest_frame(&snapshot(), 40, 5, true);
@@ -5558,5 +5948,114 @@ mod uinode_tests {
             "{reply}"
         );
         assert_eq!(store.drain_mod_clicks(&share).len(), 0);
+    }
+}
+
+// ---- Guest Participant UI sub-slice 1c (refs #832) ----
+#[cfg(test)]
+mod guest_ui_tests {
+    use super::*;
+
+    fn participant_snapshot() -> serde_json::Value {
+        serde_json::json!({
+            "revision": 3,
+            "role": "participant",
+            "descriptor": {
+                "tab_id": "tab-1", "name": "work",
+                "tree": {"leaf": "a"},
+                "float_pane": null,
+                "included_mods": [{"name": "clock", "private": false}],
+                "allow_private_mods": false
+            },
+            "panes": {"a": {"text": "build ok\nsecond line"}},
+            "roster": [
+                {"guest": "guest-1", "label": "alice", "kind": "human",
+                 "role": "participant", "color": "teal", "pointer": null},
+                {"guest": "guest-2", "label": "bob", "kind": "human",
+                 "role": "viewer", "color": "amber", "pointer": null}
+            ],
+            "marks": [
+                {"guest": "guest-1", "label": "alice", "color": "teal",
+                 "pane": "a", "x": 2, "y": 0, "note": "here", "at_ms": 1}
+            ],
+            "asks": [
+                {"id": "ask-1", "from": "guest-1",
+                 "text": "what is failing?", "answer": "the build", "at_ms": 1}
+            ],
+            "mods": {
+                "clock": {
+                    "revision": 1,
+                    "tree": {"type": "button", "text": "Refresh",
+                             "on_click": "refresh", "id": "clock:0"},
+                    "actions": [
+                        {"id": "refresh", "label": "Refresh",
+                         "role": "participant", "effect": "mod",
+                         "confirm": true},
+                        {"id": "stop", "label": "Stop",
+                         "role": "participant", "effect": "desktop",
+                         "confirm": false}
+                    ],
+                    "degraded": []
+                }
+            }
+        })
+    }
+
+    #[test]
+    fn participant_frame_exact_832() {
+        let frame = render_guest_frame(&participant_snapshot(), 60, 10, false);
+        assert_eq!(frame[0], "● work · participant · alice(teal/P) bob(amber/V)");
+        assert!(frame[2].contains('✚'), "mark glyph: {frame:?}");
+        // Desktop-effect action never offered as a key.
+        let joined = frame.join("\n");
+        assert!(joined.contains("[1 clock:Refresh]"), "{joined}");
+        assert!(!joined.contains("clock:Stop"), "{joined}");
+        assert!(joined.contains("? what is failing? → the build"), "{joined}");
+        assert!(
+            frame[9].starts_with("? ask own agent · m mark"),
+            "{frame:?}"
+        );
+    }
+
+    #[test]
+    fn draft_is_private_and_confirm_named_832() {
+        let ui = GuestUi {
+            draft: Some("secret draft".into()),
+            ..Default::default()
+        };
+        let frame = render_guest_frame_ui(&participant_snapshot(), 60, 10, false, &ui);
+        assert!(
+            frame.join("\n").contains("?ask (private draft) secret draft"),
+            "{frame:?}"
+        );
+        let ui = GuestUi {
+            confirm: Some(("clock".into(), "refresh".into(), "Refresh".into())),
+            ..Default::default()
+        };
+        let frame = render_guest_frame_ui(&participant_snapshot(), 60, 10, false, &ui);
+        assert!(frame.join("\n").contains("confirm clock:Refresh? y/n"), "{frame:?}");
+    }
+
+    #[test]
+    fn revoked_frame_clears_tab_832() {
+        let ui = GuestUi {
+            revoked: true,
+            ..Default::default()
+        };
+        let frame = render_guest_frame_ui(&serde_json::json!({}), 60, 5, false, &ui);
+        assert_eq!(frame[0], "● access ended (revoked or expired)");
+        assert_eq!(frame[1], "guest cache cleared · q leave");
+        assert!(!frame.join("\n").contains("work"));
+    }
+
+    #[test]
+    fn viewer_frame_offers_no_actions_832() {
+        let mut snap = participant_snapshot();
+        snap["role"] = serde_json::json!("viewer");
+        snap["asks"] = serde_json::json!([]);
+        let frame = render_guest_frame(&snap, 60, 10, false);
+        let joined = frame.join("\n");
+        assert!(!joined.contains("[1 clock:Refresh]"), "{joined}");
+        assert!(frame[9].starts_with("viewer: point only"), "{frame:?}");
     }
 }
