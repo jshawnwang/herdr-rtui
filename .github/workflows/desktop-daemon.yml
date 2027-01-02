@@ -121,11 +121,16 @@ jobs:
           sock = socket.socket(socket.AF_UNIX)
           sock.connect(sys.argv[2])
           f = sock.makefile("rw")
-          f.write(json.dumps({"id": 1, "type": "hello", "version": 1, "frontend": "ci-switch"}) + "\n")
-          f.flush(); print(f.readline().strip())
-          f.write(json.dumps({"id": 2, "type": "desktop-switch", "on": on}) + "\n")
-          f.flush(); reply = f.readline().strip(); print(reply)
-          state = json.loads(reply).get("desktop", {})
+          def rpc(req):
+              f.write(json.dumps(req) + "\n"); f.flush()
+              while True:
+                  line = f.readline().strip(); print(line)
+                  msg = json.loads(line)
+                  if msg.get("id") == req["id"]:
+                      return msg
+          rpc({"id": 1, "type": "hello", "version": 1, "frontend": "ci-switch"})
+          reply = rpc({"id": 2, "type": "desktop-switch", "on": on})
+          state = reply.get("desktop", {})
           assert state.get("on") is on, state
           PY
           measure() {
