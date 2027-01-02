@@ -267,12 +267,24 @@ Kotlin hc client。Brain endpoint 為 opt-in
 `"web": {"tailnet": {"bind": "100.x.y.z", "allow": ["login-or-node"]}}`：
 daemon 只額外 bind 該 Tailscale CGNAT 位址，以 Tailscale WhoIs
 allowlist + persisted web token 檢查每個 peer，只提供 face
-routes（snapshot/action/ask/detail；config/static/report 留在
-loopback）——永不 LAN/public/Funnel。QuickJS 與 `desktop.*` 在
+routes——確切範圍：dashboard 頁面與其 websocket、snapshot
+metadata（spaces/cards/agents/desktop state）、declared card
+actions、desktop start/stop、space ask、agent detail；config
+writes、static files、reports、published HTML、space pages
+留在 loopback-only，在此 face 具名拒絕——永不 LAN/public/Funnel。QuickJS 與 `desktop.*` 在
 brain 端執行；手機上的 `desktop.*` 具名 unavailable。Brain
 offline 會清除可操作卡片：approve/ask/switch 具名 unavailable、
 永不假裝，重新連線以新 snapshot 恢復。Flowchart/canvas 縮減為
-step strip + detail link。UNVERIFIED：真手機/tailnet approve
+step strip + detail link。`allow` 建議用完整 WhoIs login
+name 或 node FQDN（短 node label 也可比對，但跨 tailnet 易混
+淆）。WhoIs 使用 tailscaled 的 Linux LocalAPI socket
+（`/var/run/tailscale/tailscaled.sock`）；brain 沒有它時
+（非 Linux、socket 在別處）所有 tailnet peer 都具名拒絕，
+loopback 不受影響。手機把 web token 存在 app-private
+preferences（app sandbox 內明文，非加密儲存），Detail 以
+URL fragment 帶 token 開 dashboard，可能留在瀏覽器歷史；
+在 desktop TUI rotate token 可讓外洩副本失效，再於 app 重新
+輸入。UNVERIFIED：真手機/tailnet approve
 round-trip、ask IME、desktop switch、detail link。
 
 Universal mods（refs #673）：snapshot

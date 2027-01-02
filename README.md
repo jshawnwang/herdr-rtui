@@ -296,13 +296,28 @@ second Kotlin hc client. The brain endpoint is opt-in
 `"web": {"tailnet": {"bind": "100.x.y.z", "allow": ["login-or-node"]}}`:
 the daemon additionally binds only that Tailscale CGNAT address,
 checks each peer by Tailscale WhoIs allowlist + the persisted web
-token, and serves face routes only (snapshot/action/ask/detail;
-config/static/report stay loopback) — never LAN/public/Funnel.
+token, and serves face routes only — exactly: the dashboard page and its
+websocket, snapshot metadata (spaces/cards/agents/desktop
+state), declared card actions, desktop start/stop, space
+ask, and agent detail; config writes, static files,
+reports, published HTML and space pages stay loopback-only
+and are refused by name on this face — never LAN/public/Funnel.
 QuickJS and `desktop.*` run brain-side; `desktop.*` on the phone
 is named unavailable. Brain offline clears actionable cards:
 approve/ask/switch unavailable by name, never faked, reconnect
 resumes from a fresh snapshot. Flowchart/canvas reduce to the
-step strip + detail link. UNVERIFIED: real phone/tailnet
+step strip + detail link. Prefer full WhoIs login names or
+node FQDNs in `allow` (short node labels also match, but are
+easier to confuse across tailnets). WhoIs uses tailscaled's
+Linux LocalAPI socket (`/var/run/tailscale/tailscaled.sock`);
+on a brain without it (non-Linux, socket elsewhere) every
+tailnet peer is refused by name — loopback is unaffected.
+The phone stores the web token in app-private preferences
+(plaintext inside the app sandbox, not encrypted storage),
+and Detail opens the dashboard with the token in the URL
+fragment, which can linger in browser history; rotate the
+token in the desktop TUI to invalidate a leaked copy, then
+re-enter it in the app. UNVERIFIED: real phone/tailnet
 approve round-trip, ask IME, desktop switch, detail link.
 
 Universal mods (refs #673): snapshot `mods[]` lists every
