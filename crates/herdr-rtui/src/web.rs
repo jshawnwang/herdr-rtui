@@ -29,7 +29,7 @@
 //!
 //! Principle: Honesty (primary), Agent communication (secondary), UI (secondary).
 //! Class: just-us.
-//! Boundary: loopback + token only, never LAN/public in v1; declared actions only, no generic exec, space-config safe keys only (no env/command/code from .herdr/config.json), no terminal-in-browser.
+//! Boundary: loopback + token by default; opt-in tailnet face endpoint (refs #854) binds only the configured Tailscale CGNAT address, WhoIs-allowlisted + token, face routes only, never LAN/public/Funnel; declared actions only, no generic exec, space-config safe keys only (no env/command/code from .herdr/config.json), no terminal-in-browser.
 //! Stock upstream: no equivalent in in-repo upstream docs (herdr-app GUI UNVERIFIED); `"web": false` opts out entirely.
 
 mod markdown;
@@ -197,6 +197,9 @@ struct Inner {
     /// generation close, old cookies stop matching.
     generation: u64,
     static_dir: Option<PathBuf>,
+    /// Opt-in tailnet face endpoint (refs #854).
+    tailnet: Option<crate::config::TailnetSettings>,
+    tailnet_error: Option<String>,
     /// Latest headless snapshot (base, unenriched).
     snapshot: Value,
     snapshot_serialized: String,
@@ -741,6 +744,8 @@ impl Brain {
                 token_path,
                 generation: 0,
                 static_dir: settings.static_dir.clone(),
+                tailnet: settings.tailnet.clone(),
+                tailnet_error: None,
                 snapshot: json!({
                     "type": "snapshot", "live": false,
                     "source": "daemon starting",
@@ -2349,6 +2354,13 @@ fn web_value_locked(inner: &Inner, include_link: bool) -> Value {
         "session": inner.session,
         "daemon_version": inner.version,
         "static_dir": inner.static_dir.as_ref().map(|p| p.display().to_string()),
+        "tailnet": inner.tailnet.as_ref().map(|t| json!({
+            "enabled": true,
+            "bind": t.bind,
+            "allow_count": t.allow.len(),
+            "url": inner.port.map(|p| format!("http://{}:{p}/", t.bind)),
+            "error": inner.tailnet_error,
+        })),
     })
 }
 
@@ -3470,6 +3482,120 @@ fn enrich_locked(inner: &mut Inner) -> Value {
     out
 }
 
+/// Which listener a connection arrived on (refs #854).
+/// Tailnet carries the WhoIs identity that passed the
+/// allowlist; it becomes the actor on declared actions.
+#[derive(Clone)]
+enum Face {
+    Loopback,
+    Tailnet { identity: String },
+}
+
+impl Face {
+    fn actor(&self, brain: &Brain) -> String {
+        match self {
+            Face::Loopback => format!("web:{}", brain.session()),
+            Face::Tailnet { identity } => format!("android:{identity}"),
+        }
+    }
+    fn is_tailnet(&self) -> bool { matches!(self, Face::Tailnet { .. }) }
+}
+
+/// Routes the tailnet face may use (refs #854): snapshot,
+/// declared actions, ask, dashboard/detail pages. Config
+/// writes, static files, reports and published HTML stay
+/// loopback-only in v1 and are named refusals there.
+fn tailnet_route_allowed(method: &str, path: &str) -> bool {
+    match (method, path) {
+        ("GET", "/") | ("POST", "/auth")
+        | ("GET", "/api/snapshot") | ("POST", "/api/action")
+        | ("GET", "/ws") => true,
+        ("POST", p) => p.starts_with("/api/space/") && p.ends_with("/ask"),
+        ("GET", p) => p == "/localhost/agent"
+            || p.starts_with("/localhost/agent/"),
+        _ => false,
+    }
+}
+
+/// Match a tailscaled WhoIs reply against the allowlist:
+/// login name, node name (with/without trailing dot and
+/// first label) or computed name, case-insensitive exact.
+/// Returns the identity recorded as the action actor.
+fn whois_identity_from_json(reply: &Value, allow: &[String]) -> Option<String> {
+    let login = reply.get("UserProfile")
+        .and_then(|u| u.get("LoginName")).and_then(Value::as_str)
+        .unwrap_or("").trim().to_string();
+    let node = reply.get("Node")
+        .and_then(|n| n.get("Name")).and_then(Value::as_str)
+        .unwrap_or("").trim().trim_end_matches('.').to_string();
+    let computed = reply.get("Node")
+        .and_then(|n| n.get("ComputedName")).and_then(Value::as_str)
+        .unwrap_or("").trim().to_string();
+    let first_label = node.split('.').next().unwrap_or("").to_string();
+    let candidates = [&login, &node, &computed, &first_label];
+    let matched = allow.iter().any(|entry| {
+        candidates.iter().any(|c| !c.is_empty()
+            && c.eq_ignore_ascii_case(entry.trim()))
+    });
+    if !matched { return None; }
+    if !login.is_empty() { Some(login) }
+    else if !node.is_empty() { Some(node) }
+    else { None }
+}
+
+/// Ask tailscaled who a tailnet peer is (LocalAPI WhoIs
+/// over its Unix socket) and check the allowlist. Any
+/// failure is a named refusal — the face never guesses
+/// an identity from the address alone.
+#[cfg(unix)]
+fn tailnet_identity(peer_ip: &str, allow: &[String]) -> Result<String, String> {
+    use std::os::unix::net::UnixStream;
+    let mut stream = UnixStream::connect("/var/run/tailscale/tailscaled.sock")
+        .map_err(|e| format!("tailnet face: tailscaled WhoIs unavailable ({e})"))?;
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+    let request = format!(
+        "GET /localapi/v0/whois?addr={peer_ip} HTTP/1.1\r\nHost: local-tailscaled\r\nConnection: close\r\n\r\n");
+    stream.write_all(request.as_bytes())
+        .map_err(|e| format!("tailnet face: WhoIs request failed ({e})"))?;
+    let mut raw = Vec::new();
+    stream.read_to_end(&mut raw)
+        .map_err(|e| format!("tailnet face: WhoIs read failed ({e})"))?;
+    let text = String::from_utf8_lossy(&raw);
+    let (head, body) = text.split_once("\r\n\r\n")
+        .ok_or("tailnet face: WhoIs reply malformed")?;
+    if !head.lines().next().unwrap_or("").contains(" 200") {
+        return Err(format!("tailnet face: WhoIs refused peer {peer_ip}"));
+    }
+    let body = if head.to_ascii_lowercase().contains("transfer-encoding: chunked") {
+        decode_chunked(body)
+    } else { body.to_string() };
+    let reply: Value = serde_json::from_str(body.trim())
+        .map_err(|_| "tailnet face: WhoIs reply not JSON".to_string())?;
+    whois_identity_from_json(&reply, allow)
+        .ok_or_else(|| format!(
+            "tailnet face: peer {peer_ip} not on the WhoIs allowlist (web.tailnet.allow)"))
+}
+
+#[cfg(not(unix))]
+fn tailnet_identity(_peer_ip: &str, _allow: &[String]) -> Result<String, String> {
+    Err("tailnet face: WhoIs unavailable on this platform (UNVERIFIED)".into())
+}
+
+fn decode_chunked(body: &str) -> String {
+    let mut out = String::new();
+    let mut rest = body;
+    loop {
+        let Some((size_line, after)) = rest.split_once("\r\n") else { break };
+        let Ok(size) = usize::from_str_radix(size_line.trim(), 16) else { break };
+        if size == 0 { break; }
+        let take = size.min(after.len());
+        out.push_str(&after[..take]);
+        rest = after[take..].strip_prefix("\r\n").unwrap_or(&after[take..]);
+    }
+    out
+}
+
 /// Bind 127.0.0.1 on the configured port, falling to the
 /// next free port; all busy = web off with a named error,
 /// daemon/TUI unaffected. Blocking accept loop on its
@@ -3505,12 +3631,47 @@ pub fn serve(brain: Arc<Brain>) {
             return;
         };
         brain.set_port(Some(port), None);
+        // Opt-in tailnet face listener (refs #854): same
+        // port on the configured CGNAT address only. A
+        // bind failure is named in the snapshot and never
+        // takes the loopback face down.
+        let tailnet = brain.inner.lock().unwrap().tailnet.clone();
+        if let Some(tailnet) = tailnet {
+            match TcpListener::bind((tailnet.bind.as_str(), port)) {
+                Ok(tlistener) => {
+                    let brain = brain.clone();
+                    std::thread::spawn(move || {
+                        for stream in tlistener.incoming() {
+                            match stream {
+                                Ok(stream) => {
+                                    let brain = brain.clone();
+                                    let tailnet = tailnet.clone();
+                                    std::thread::spawn(move || {
+                                        handle_tailnet_connection(
+                                            &brain, stream, port, &tailnet);
+                                    });
+                                }
+                                Err(_) => std::thread::sleep(
+                                    Duration::from_millis(50)),
+                            }
+                        }
+                    });
+                }
+                Err(e) => {
+                    let mut inner = brain.inner.lock().unwrap();
+                    inner.tailnet_error = Some(format!(
+                        "tailnet face: bind {}:{port} failed ({e}); loopback face unaffected",
+                        tailnet.bind));
+                    inner.serial += 1;
+                }
+            }
+        }
         for stream in listener.incoming() {
             match stream {
                 Ok(stream) => {
                     let brain = brain.clone();
                     std::thread::spawn(move || {
-                        handle_connection(&brain, stream, port);
+                        handle_connection(&brain, stream, port, Face::Loopback);
                     });
                 }
                 Err(_) => {
@@ -3587,22 +3748,24 @@ fn read_request(stream: &mut TcpStream) -> Option<Request> {
     Some(Request { method, path, query, headers, body })
 }
 
-/// DNS-rebinding defence: Host must name this loopback
-/// port; Origin, when present, must be this origin.
-fn host_origin_ok(req: &Request, port: u16) -> bool {
-    let host_ok = req.headers.get("host").is_some_and(|h| {
-        h == &format!("127.0.0.1:{port}")
-            || h == &format!("localhost:{port}")
-    });
-    if !host_ok {
+/// DNS-rebinding defence: Host must name this face's
+/// address + port; Origin, when present, must be this
+/// origin. Loopback accepts 127.0.0.1/localhost; the
+/// tailnet face accepts only its configured CGNAT bind.
+fn host_origin_ok(brain: &Brain, req: &Request, port: u16, face: &Face) -> bool {
+    let hosts: Vec<String> = match face {
+        Face::Loopback => vec![
+            format!("127.0.0.1:{port}"), format!("localhost:{port}")],
+        Face::Tailnet { .. } => brain.inner.lock().unwrap().tailnet
+            .as_ref().map(|t| vec![format!("{}:{port}", t.bind)])
+            .unwrap_or_default(),
+    };
+    if !req.headers.get("host").is_some_and(|h| hosts.iter().any(|x| x == h)) {
         return false;
     }
     match req.headers.get("origin") {
         None => true,
-        Some(origin) => {
-            origin == &format!("http://127.0.0.1:{port}")
-                || origin == &format!("http://localhost:{port}")
-        }
+        Some(origin) => hosts.iter().any(|h| origin == &format!("http://{h}")),
     }
 }
 
@@ -3617,8 +3780,14 @@ fn cookie_token(req: &Request, port: u16) -> Option<String> {
 }
 
 fn authed(brain: &Brain, req: &Request, port: u16) -> bool {
-    cookie_token(req, port)
-        .is_some_and(|t| brain.token_ok(&t))
+    if cookie_token(req, port).is_some_and(|t| brain.token_ok(&t)) {
+        return true;
+    }
+    // Phone face (refs #854): Authorization: Bearer <token>,
+    // same persisted token, constant-time compared.
+    req.headers.get("authorization")
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .is_some_and(|t| brain.token_ok(t.trim()))
 }
 
 fn respond(
@@ -3669,15 +3838,44 @@ fn query_raw(query: &str) -> bool {
     query.split('&').any(|pair| pair == "raw=1" || pair == "raw")
 }
 
-fn handle_connection(brain: &Brain, mut stream: TcpStream, port: u16) {
+fn handle_tailnet_connection(
+    brain: &Brain,
+    mut stream: TcpStream,
+    port: u16,
+    tailnet: &crate::config::TailnetSettings,
+) {
+    let peer_ip = stream.peer_addr()
+        .map(|a| a.ip().to_string()).unwrap_or_default();
+    if !crate::config::is_tailnet_ipv4(&peer_ip) {
+        respond_json(&mut stream, "403 Forbidden", &json!({
+            "error": "tailnet face: peer is not a Tailscale 100.64.0.0/10 address"}));
+        return;
+    }
+    match tailnet_identity(&peer_ip, &tailnet.allow) {
+        Ok(identity) => handle_connection(
+            brain, stream, port, Face::Tailnet { identity }),
+        Err(error) => respond_json(
+            &mut stream, "403 Forbidden", &json!({"error": error})),
+    }
+}
+
+fn handle_connection(brain: &Brain, mut stream: TcpStream, port: u16, face: Face) {
     let Some(req) = read_request(&mut stream) else {
         return;
     };
-    if !host_origin_ok(&req, port) {
+    if !host_origin_ok(brain, &req, port, &face) {
         respond_json(
             &mut stream,
             "403 Forbidden",
-            &json!({"error": "web: Host/Origin rejected (loopback dashboard only)"}),
+            &json!({"error": "web: Host/Origin rejected for this face"}),
+        );
+        return;
+    }
+    if face.is_tailnet() && !tailnet_route_allowed(&req.method, &req.path) {
+        respond_json(
+            &mut stream,
+            "403 Forbidden",
+            &json!({"error": "tailnet face: route not declared for the phone face (snapshot/action/ask/detail only; config/static/report stay loopback)"}),
         );
         return;
     }
@@ -3749,17 +3947,17 @@ fn handle_connection(brain: &Brain, mut stream: TcpStream, port: u16) {
             }
             let body: Value =
                 serde_json::from_slice(&req.body).unwrap_or(Value::Null);
-            let actor = format!("web:{}", brain.session());
+            let actor = face.actor(brain);
             let result = match body.get("action").and_then(Value::as_str) {
                 Some("focus") => match body.get("pane").and_then(Value::as_str) {
                     Some(pane) => brain.request_focus(pane, &actor),
                     None => Err("focus: pane required".into()),
                 },
                 Some("desktop-stop") => {
-                    brain.desktop_switch(false, "web")
+                    brain.desktop_switch(false, &actor)
                 }
                 Some("desktop-start") => {
-                    brain.desktop_switch(true, "web")
+                    brain.desktop_switch(true, &actor)
                 }
                 Some("ack") => match body.get("pane").and_then(Value::as_str) {
                     Some(pane) => brain.ack_pane(pane, &actor),
@@ -3909,7 +4107,7 @@ fn handle_connection(brain: &Brain, mut stream: TcpStream, port: u16) {
             );
             let body: Value =
                 serde_json::from_slice(&req.body).unwrap_or(Value::Null);
-            let actor = format!("web:{}", brain.session());
+            let actor = face.actor(brain);
             match body.get("text").and_then(Value::as_str) {
                 Some(text) => match brain.ask_space(&slug, text, &actor) {
                     Ok(value) => {
@@ -6940,17 +7138,121 @@ mod tests {
             body: Vec::new(),
         };
         req.headers.insert("host".into(), "evil.example:47890".into());
-        assert!(!host_origin_ok(&req, 47890));
+        assert!(!host_origin_ok(&test_brain("host"), &req, 47890, &Face::Loopback));
         req.headers.insert("host".into(), "127.0.0.1:47890".into());
-        assert!(host_origin_ok(&req, 47890));
+        assert!(host_origin_ok(&test_brain("host"), &req, 47890, &Face::Loopback));
         req.headers
             .insert("origin".into(), "http://evil.example".into());
-        assert!(!host_origin_ok(&req, 47890));
+        assert!(!host_origin_ok(&test_brain("host"), &req, 47890, &Face::Loopback));
         req.headers
             .insert("origin".into(), "http://127.0.0.1:47890".into());
-        assert!(host_origin_ok(&req, 47890));
+        assert!(host_origin_ok(&test_brain("host"), &req, 47890, &Face::Loopback));
         req.headers.insert("host".into(), "127.0.0.1:9999".into());
-        assert!(!host_origin_ok(&req, 47890), "wrong port host rejected");
+        assert!(!host_origin_ok(&test_brain("host"), &req, 47890, &Face::Loopback), "wrong port host rejected");
+    }
+
+    #[test]
+    fn tailnet_face_gates_854() {
+        // CGNAT only.
+        assert!(crate::config::is_tailnet_ipv4("100.64.0.1"));
+        assert!(crate::config::is_tailnet_ipv4("100.127.255.254"));
+        assert!(!crate::config::is_tailnet_ipv4("100.128.0.1"));
+        assert!(!crate::config::is_tailnet_ipv4("192.168.1.2"));
+        assert!(!crate::config::is_tailnet_ipv4("100.64.0.01"));
+        assert!(!crate::config::is_tailnet_ipv4("phone.ts.net"));
+        // Route gate: face routes yes, config/static no.
+        assert!(tailnet_route_allowed("GET", "/api/snapshot"));
+        assert!(tailnet_route_allowed("POST", "/api/action"));
+        assert!(tailnet_route_allowed("POST", "/api/space/alpha/ask"));
+        assert!(tailnet_route_allowed("GET", "/localhost/agent/x/"));
+        assert!(!tailnet_route_allowed("POST", "/api/global-config"));
+        assert!(!tailnet_route_allowed("POST", "/api/space-config"));
+        assert!(!tailnet_route_allowed("GET", "/static/secret"));
+        assert!(!tailnet_route_allowed("GET", "/report/x"));
+        assert!(!tailnet_route_allowed("GET", "/localhost/alpha/"));
+        // WhoIs allowlist: login, node, first label.
+        let reply = json!({
+            "Node": {"Name": "phone.tailnet.ts.net.", "ComputedName": "phone"},
+            "UserProfile": {"LoginName": "user@example.com"}
+        });
+        assert_eq!(whois_identity_from_json(&reply,
+            &["user@example.com".into()]).as_deref(),
+            Some("user@example.com"));
+        assert_eq!(whois_identity_from_json(&reply,
+            &["PHONE".into()]).as_deref(), Some("user@example.com"));
+        assert_eq!(whois_identity_from_json(&reply,
+            &["other@example.com".into()]), None);
+        assert_eq!(decode_chunked("2\r\n{}\r\n0\r\n\r\n"), "{}");
+    }
+
+    #[test]
+    fn tailnet_face_approve_round_trip_854() {
+        // Real HTTP through handle_connection on the
+        // tailnet face (WhoIs itself is unit-tested above;
+        // a real tailnet peer stays UNVERIFIED).
+        let brain = test_brain("tailnet-face");
+        brain.inner.lock().unwrap().tailnet =
+            Some(crate::config::TailnetSettings {
+                bind: "100.64.0.2".into(),
+                allow: vec!["user@example.com".into()],
+            });
+        brain.publish_card(&json!({"card": {
+            "id": "deploy", "title": "Deploy?", "status": "needs-you",
+            "actions": ["approve", "decline"],
+        }}), "agent:test").unwrap();
+        let token = brain.inner.lock().unwrap().token.clone();
+        let call = |method: &str, path: &str, body: &str, auth: bool| -> String {
+            let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let mut client = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            let (server, _) = listener.accept().unwrap();
+            let mut req = format!(
+                "{method} {path} HTTP/1.1\r\nHost: 100.64.0.2:{port}\r\n");
+            if auth {
+                req.push_str(&format!("Authorization: Bearer {token}\r\n"));
+            }
+            req.push_str(&format!(
+                "Content-Length: {}\r\n\r\n{body}", body.len()));
+            client.write_all(req.as_bytes()).unwrap();
+            handle_connection(&brain, server, port, Face::Tailnet {
+                identity: "user@example.com".into(),
+            });
+            let mut out = String::new();
+            client.read_to_string(&mut out).unwrap();
+            out
+        };
+        // No token: refused, card untouched.
+        assert!(call("GET", "/api/snapshot", "", false).contains("401"));
+        // Snapshot + approve with Bearer token.
+        let snap = call("GET", "/api/snapshot", "", true);
+        assert!(snap.contains("200 OK"), "{snap}");
+        assert!(snap.contains("Deploy?"), "{snap}");
+        let approved = call("POST", "/api/action",
+            r#"{"action":"card","card":"deploy","kind":"approve"}"#, true);
+        assert!(approved.contains("200 OK"), "{approved}");
+        let snap = brain.snapshot_value();
+        assert_eq!(snap["cards"][0]["action"]["action"], "approve");
+        assert_eq!(snap["cards"][0]["action"]["actor"],
+            "android:user@example.com");
+        // Config writes stay loopback-only on this face.
+        let refused = call("POST", "/api/global-config",
+            r#"{"key":"theme","value":"x"}"#, true);
+        assert!(refused.contains("403"), "{refused}");
+        assert!(refused.contains("route not declared"), "{refused}");
+        // Wrong Host (rebinding) refused even with token.
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let mut client = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let (server, _) = listener.accept().unwrap();
+        client.write_all(format!(
+            "GET /api/snapshot HTTP/1.1\r\nHost: evil.example:{port}\r\nAuthorization: Bearer {token}\r\n\r\n"
+        ).as_bytes()).unwrap();
+        handle_connection(&brain, server, port, Face::Tailnet {
+            identity: "user@example.com".into(),
+        });
+        let mut out = String::new();
+        client.read_to_string(&mut out).unwrap();
+        assert!(out.contains("403"), "{out}");
     }
 
     #[test]
@@ -6975,7 +7277,7 @@ mod tests {
                 if let Ok(stream) = stream {
                     let b = brain2.clone();
                     std::thread::spawn(move || {
-                        handle_connection(&b, stream, port)
+                        handle_connection(&b, stream, port, Face::Loopback)
                     });
                 }
             }
@@ -7051,6 +7353,7 @@ mod tests {
                 enabled: true,
                 port: taken,
                 static_dir: None,
+                tailnet: None,
             },
             dir.join("web-token"),
         )
@@ -7255,6 +7558,7 @@ mod tests {
                 enabled: true,
                 port: 47890,
                 static_dir: Some(root),
+                tailnet: None,
             },
             base.join("web-token"),
         )
@@ -7433,7 +7737,7 @@ mod tests {
             }
             req.push_str("\r\n");
             client.write_all(req.as_bytes()).unwrap();
-            handle_connection(&brain, server, port);
+            handle_connection(&brain, server, port, Face::Loopback);
             let mut out = String::new();
             client.read_to_string(&mut out).unwrap();
             out
@@ -7561,7 +7865,7 @@ mod tests {
             }
             req.push_str("\r\n");
             client.write_all(req.as_bytes()).unwrap();
-            handle_connection(&brain, server, port);
+            handle_connection(&brain, server, port, Face::Loopback);
             let mut out = String::new();
             client.read_to_string(&mut out).unwrap();
             out
@@ -8198,7 +8502,7 @@ mod tests {
                 text.push_str(body);
             }
             client.write_all(text.as_bytes()).unwrap();
-            handle_connection(&brain, server, port);
+            handle_connection(&brain, server, port, Face::Loopback);
             let mut out = String::new();
             client.read_to_string(&mut out).unwrap();
             out
@@ -8349,7 +8653,7 @@ mod tests {
             }
             req.push_str("\r\n");
             client.write_all(req.as_bytes()).unwrap();
-            handle_connection(&brain, server, port);
+            handle_connection(&brain, server, port, Face::Loopback);
             let mut buf = Vec::new();
             client.read_to_end(&mut buf).unwrap();
             String::from_utf8_lossy(&buf).into_owned()

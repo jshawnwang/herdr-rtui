@@ -2495,6 +2495,42 @@ with the restart route, never silently served.
   blocked pane (no card) gets focus/ack only; no keys
   are ever guessed into a terminal.
 
+- Android needs-you face (refs #854): bottom nav **Needs you /
+  Spaces / Pane / Shell**. Needs you renders declared
+  approve/decline/choose cards from the desktop brain, ask
+  with the phone IME (space slug + question), status/step
+  strip with current phase explicit, desktop switch on the
+  brain machine, detail opens the web dashboard. Spaces lists
+  brain spaces + the local-hc Tailscale peer connect; Pane is
+  the same herdr-rtui against local hc; Shell is BusyBox ash.
+  Enable the brain endpoint on the desktop with
+  `"web": {"tailnet": {"bind": "100.x.y.z", "allow": ["login-or-node"]}}`
+  in settings.json (`bind` = the brain's own Tailscale
+  100.64.0.0/10 address, `allow` = WhoIs login or node names),
+  then enter that address + the web token (from the desktop
+  TUI menu link) in the app. The daemon binds only that CGNAT
+  address in addition to loopback, WhoIs-checks every peer,
+  requires the token, and serves face routes only —
+  exactly: dashboard page + websocket, snapshot metadata
+  (spaces/cards/agents/desktop state), declared card
+  actions, desktop start/stop, space ask, agent detail.
+  Config writes, static files, reports, published HTML
+  and space pages stay loopback-only, refused by name on
+  this face — never LAN/public/Funnel. Prefer full WhoIs
+  login names or node FQDNs in `allow` (short node labels
+  also match). WhoIs uses tailscaled's Linux LocalAPI
+  socket (`/var/run/tailscale/tailscaled.sock`); without
+  it (non-Linux brain, socket elsewhere) tailnet peers
+  are refused by name, loopback unaffected. The phone
+  stores the token in app-private preferences (plaintext
+  in the app sandbox); Detail puts it in the URL fragment
+  (may linger in browser history) — rotate the token in
+  the desktop TUI to invalidate a leaked copy. QuickJS/`desktop.*`
+  run brain-side; `desktop.*` on the phone is named
+  unavailable. Brain offline: actionable cards clear,
+  approve/ask/switch named unavailable, never faked.
+  UNVERIFIED: real phone/tailnet round-trip.
+
 Publish (agent/tool, same shape later for mods):
 
 ```sh

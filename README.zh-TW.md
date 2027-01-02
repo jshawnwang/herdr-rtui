@@ -257,6 +257,36 @@ roam — face 無法顯示的 node 誠實 degrade。`UiNode` 保留為
 internal protocol type 名稱（ours；不破壞 upstream compat）。
 從 TUI/desktop 到 universal mod：一棵 declarative tree，多個 faces。
 
+Android needs-you face（ours，refs #854）：底部導覽 **Needs you /
+Spaces / Pane / Shell**——Needs you 首頁渲染 desktop brain 的
+declared approve/decline/choose 卡片（大觸控目標、穩定順序）、
+手機 IME ask、current phase 明確的 status/step strip、在 brain
+機器上作用的 desktop switch、detail 在 web 頁；Pane 是同一個
+herdr-rtui binary 對 local hc，Shell 是 BusyBox ash，沒有第二個
+Kotlin hc client。Brain endpoint 為 opt-in
+`"web": {"tailnet": {"bind": "100.x.y.z", "allow": ["login-or-node"]}}`：
+daemon 只額外 bind 該 Tailscale CGNAT 位址，以 Tailscale WhoIs
+allowlist + persisted web token 檢查每個 peer，只提供 face
+routes——確切範圍：dashboard 頁面與其 websocket、snapshot
+metadata（spaces/cards/agents/desktop state）、declared card
+actions、desktop start/stop、space ask、agent detail；config
+writes、static files、reports、published HTML、space pages
+留在 loopback-only，在此 face 具名拒絕——永不 LAN/public/Funnel。QuickJS 與 `desktop.*` 在
+brain 端執行；手機上的 `desktop.*` 具名 unavailable。Brain
+offline 會清除可操作卡片：approve/ask/switch 具名 unavailable、
+永不假裝，重新連線以新 snapshot 恢復。Flowchart/canvas 縮減為
+step strip + detail link。`allow` 建議用完整 WhoIs login
+name 或 node FQDN（短 node label 也可比對，但跨 tailnet 易混
+淆）。WhoIs 使用 tailscaled 的 Linux LocalAPI socket
+（`/var/run/tailscale/tailscaled.sock`）；brain 沒有它時
+（非 Linux、socket 在別處）所有 tailnet peer 都具名拒絕，
+loopback 不受影響。手機把 web token 存在 app-private
+preferences（app sandbox 內明文，非加密儲存），Detail 以
+URL fragment 帶 token 開 dashboard，可能留在瀏覽器歷史；
+在 desktop TUI rotate token 可讓外洩副本失效，再於 app 重新
+輸入。UNVERIFIED：真手機/tailnet approve
+round-trip、ask IME、desktop switch、detail link。
+
 Universal mods（refs #673）：snapshot
 `mods[]` 列出每個 bundled/installed mod，含
 `label`/`icon`/`ascii`、`badge`（只有壞掉/缺失時是 `"!"`，

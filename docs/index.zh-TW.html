@@ -205,6 +205,7 @@ mkdir -p herdr-rtui-dev &amp;&amp; tar xzf herdr-rtui-dev.tar.gz -C herdr-rtui-d
       <li>Android Brain 分頁（refs #817）：透過 local hc peer machine 以 Tailscale 連接 desktop brain（WhoIs allowlist，永不 plain TCP/Funnel）；LAN token 之後。UNVERIFIED：真 tailnet/手機。</li>
       <li>Daemon QuickJS mods 新增 <code>herdr.desktop.*</code>（refs #820）：observe/annotate/hud 免費，plan 僅 propose 含 plan id + SHA-256 hash，act 需 human 以 daemon <code>desktop-approve</code> verb approve 精確 id+hash（v1 steps annotate/hud/observe，其他 kind 具名拒絕）。Thin/Android build 具名 desktop unavailable。UNVERIFIED：真實桌面 annotation 渲染、Wayland/IME、Windows/macOS。</li>
       <li>Web dashboard desktop card（refs #823）：daemon phase（COMMAND/BLOCKED/STOPPED）+ observe pane count 即時 snapshot，dashboard Stop action，無 helper process。UNVERIFIED：真實桌面執行。</li>
+      <li>Android needs-you face（refs #854）：Needs you / Spaces / Pane / Shell 底部導覽；declared approve/decline/choose 卡片、手機 IME ask、status/step strip、在 brain 機器上切換 desktop、detail 在 web；brain endpoint 為 opt-in <code>web.tailnet</code>（Tailscale CGNAT bind + WhoIs allowlist + token、僅 face routes、永不 LAN/public/Funnel）；offline 時 approve 具名 unavailable、永不假裝；手機上的 <code>desktop.*</code> 具名 unavailable。UNVERIFIED：真手機/tailnet round-trip。</li>
     </ul>
     <h3>變更</h3>
     <ul>

@@ -9,6 +9,52 @@ Kotlin to drift.
 Small is the target. No package system: a fixed bundle updated by APK,
 plus binaries the user drops into `~/bin` themselves.
 
+
+## Needs-you face (#854)
+
+Bottom nav **Needs you / Spaces / Pane / Shell**. Needs you is
+home: declared approve/decline/choose cards from the desktop
+brain (big touch targets, stable order), ask with the phone
+IME, status/step strip with the current phase explicit,
+desktop switch acting on the brain machine, detail on the web
+page. Spaces lists brain spaces and keeps the local-hc
+Tailscale peer connect (#817). Pane is the same herdr-rtui
+binary against local hc; Shell is BusyBox ash. No second
+Kotlin hc client: Kotlin renders the brain snapshot and sends
+declared actions only.
+
+Brain endpoint (desktop, opt-in): settings.json
+`"web": {"tailnet": {"bind": "100.x.y.z", "allow": ["login-or-node"]}}`
+— `bind` is the brain's own Tailscale 100.64.0.0/10 address,
+`allow` lists WhoIs login/node names. The daemon binds only
+that CGNAT address beside loopback, WhoIs-checks each peer,
+requires the persisted web token, and serves face routes only
+— exactly: dashboard page + websocket, snapshot metadata
+(spaces/cards/agents/desktop state), declared card actions,
+desktop start/stop, space ask, agent detail. Config writes,
+static files, reports, published HTML and space pages stay
+loopback-only, refused by name on this face. Never
+LAN/public/Funnel. Prefer full WhoIs login names or node
+FQDNs in `allow` (short node labels also match, easier to
+confuse). WhoIs uses tailscaled's Linux LocalAPI socket
+(`/var/run/tailscale/tailscaled.sock`); a brain without it
+(non-Linux, socket elsewhere) refuses every tailnet peer by
+name, loopback unaffected. In the app, enter the brain
+address + web token (desktop TUI menu link); both stay in
+app-private preferences — the token is plaintext inside the
+app sandbox, not encrypted storage. Detail opens the
+dashboard with the token in the URL fragment, which can
+linger in browser history; rotate the token in the desktop
+TUI to invalidate a leaked copy, then re-enter it here. QuickJS and `desktop.*` run
+brain-side; `desktop.*` on the phone is named unavailable.
+Brain offline clears actionable cards — approve/ask/switch
+unavailable by name, never faked; reconnect resumes from a
+fresh snapshot. Flowchart/canvas reduce to the step strip +
+detail link; PTY stays in Pane.
+
+UNVERIFIED: real phone/tailnet approve round-trip, ask IME,
+desktop switch, detail link, touch targets.
+
 ## Terminal surface: Ghostty terminal part (#575)
 
 The terminal surface is the **terminal part only** of our staging fork
@@ -56,13 +102,13 @@ re-run):
 
 ## Slice 3: app runs herdr-rtui on launch
 
-- The default/front-door tab is **herdr-rtui** itself: on launch the
+- Pane is **herdr-rtui** itself: on launch the
   app auto-starts local hc (slice 2), then a herdr-rtui session
   (bundled `libherdr-rtui.so`, same env as the shell — `HC_BIN` /
   `HC_SOCKET`, HOME config/mods) runs in the terminal surface, live
   against the local core. Extra keys, sticky Ctrl/Alt, the Ctrl-B
   panel and the composer work with that session; **Shell** stays a
-  tab/session, **Inbox** stays a clearly labelled placeholder.
+  tab/session; Needs you is home (#854).
 - Honest failure: if rtui is not bundled or exits, the session
   prints the reason (plus `~/hc-status.txt`) and falls back to an
   interactive shell in the same session — never a silent demo or a
@@ -71,7 +117,7 @@ re-run):
   `~/.config/herdr-rtui/settings.json`, user edit wins): portrait
   single-pane full-width, sidebar starts hidden as a drawer
   (`prefix+b` / ◀ toggles spaces/machines), `click_bar: compact`,
-  `space_fold: accordion`. Bottom nav Inbox / herdr-rtui / Shell,
+  `space_fold: accordion`. Bottom nav Needs you / Spaces / Pane / Shell (#854),
   status chip + composer + extra keys around the surface. Same
   binary/config/mods — no second Kotlin hc client; the layer only
   sends chords/clicks/composer lines to the rtui PTY. Responsive

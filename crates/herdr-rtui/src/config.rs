@@ -2166,20 +2166,55 @@ impl PaintGraphics {
     }
 }
 
+/// Tailnet face endpoint (refs #854): opt-in only.
+/// `bind` must be this machine's Tailscale CGNAT address
+/// (100.64.0.0/10) and `allow` a non-empty WhoIs allowlist
+/// (login name or node name). The brain serves the face
+/// API there in addition to loopback; never LAN/public,
+/// never Funnel. Absent = off.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TailnetSettings {
+    pub bind: String,
+    pub allow: Vec<String>,
+}
+
+/// True for a Tailscale CGNAT IPv4 address (100.64/10).
+pub fn is_tailnet_ipv4(raw: &str) -> bool {
+    let parts: Vec<&str> = raw.trim().split('.').collect();
+    if parts.len() != 4 { return false; }
+    let mut octets = [0u16; 4];
+    for (i, part) in parts.iter().enumerate() {
+        if part.is_empty() || part.len() > 3
+            || !part.chars().all(|c| c.is_ascii_digit())
+            || (part.len() > 1 && part.starts_with('0')) {
+            return false;
+        }
+        match part.parse::<u16>() {
+            Ok(v) if v <= 255 => octets[i] = v,
+            _ => return false,
+        }
+    }
+    octets[0] == 100 && (64..=127).contains(&octets[1])
+}
+
 /// Internal web dashboard settings (rtui extension, refs
 /// #782): always-on `127.0.0.1` + token by default;
 /// `"web": false` opts out, `"web": {"port": 47890,
 /// "static_dir": "~/site"}` overrides. Never LAN/public.
+/// Opt-in tailnet face endpoint: `"web": {"tailnet":
+/// {"bind": "100.x.y.z", "allow": ["login-or-node"]}}`
+/// (refs #854).
 #[derive(Debug, Clone, PartialEq)]
 pub struct WebSettings {
     pub enabled: bool,
     pub port: u16,
     pub static_dir: Option<PathBuf>,
+    pub tailnet: Option<TailnetSettings>,
 }
 
 impl Default for WebSettings {
     fn default() -> Self {
-        WebSettings { enabled: true, port: 47890, static_dir: None }
+        WebSettings { enabled: true, port: 47890, static_dir: None, tailnet: None }
     }
 }
 
@@ -5064,16 +5099,51 @@ impl Config {
                             ),
                         }
                     }
+                    if let Some(tailnet) = map.get("tailnet") {
+                        match tailnet.as_object() {
+                            Some(tmap) => {
+                                let bind = tmap.get("bind")
+                                    .and_then(Value::as_str)
+                                    .map(str::trim).unwrap_or("");
+                                let allow: Vec<String> = tmap.get("allow")
+                                    .and_then(Value::as_array)
+                                    .map(|rows| rows.iter()
+                                        .filter_map(Value::as_str)
+                                        .map(|v| v.trim().to_string())
+                                        .filter(|v| !v.is_empty() && v.len() <= 128)
+                                        .collect())
+                                    .unwrap_or_default();
+                                if !is_tailnet_ipv4(bind) {
+                                    self.report.errors.push(
+                                        "web.tailnet.bind must be a Tailscale 100.64.0.0/10 address; tailnet face off".into());
+                                } else if allow.is_empty() || allow.len() > 16 {
+                                    self.report.errors.push(
+                                        "web.tailnet.allow must list 1-16 WhoIs login/node names; tailnet face off".into());
+                                } else {
+                                    self.web.tailnet = Some(TailnetSettings {
+                                        bind: bind.to_string(), allow });
+                                }
+                                for key in tmap.keys() {
+                                    if !matches!(key.as_str(), "bind" | "allow") {
+                                        self.report.errors.push(format!(
+                                            "web.tailnet.{key} unknown; ignored (known: bind, allow)"));
+                                    }
+                                }
+                            }
+                            None => self.report.errors.push(
+                                "web.tailnet must be {bind, allow}; tailnet face off".into()),
+                        }
+                    }
                     for key in map.keys() {
-                        if !matches!(key.as_str(), "enabled" | "port" | "static_dir") {
+                        if !matches!(key.as_str(), "enabled" | "port" | "static_dir" | "tailnet") {
                             self.report.errors.push(format!(
-                                "web.{key} unknown; ignored (known: enabled, port, static_dir)"
+                                "web.{key} unknown; ignored (known: enabled, port, static_dir, tailnet)"
                             ));
                         }
                     }
                 }
                 _ => self.report.errors.push(
-                    "web must be a boolean or {port, static_dir}; ignored".into(),
+                    "web must be a boolean or {port, static_dir, tailnet}; ignored".into(),
                 ),
             }
             self.report.applied.push(format!(
