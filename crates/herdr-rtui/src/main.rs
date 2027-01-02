@@ -152,7 +152,7 @@ pub(crate) use draw::{
     stamp_chrome, HOVER_TOOLTIP_DELAY_MS, hover_tooltip_target, hover_tooltip_rect, hover_tooltip_text, hover_tooltip_box_at, hover_tooltip_icon_name, hover_tooltip_svg, sharing_poll, sharing_fetch, sharing_rpc, sharing_rpc_checked, sharing_create, sharing_dialog_layout, trust_prompt_rect, pane_thing_label, mode_pill, smart_esc_rule, smart_esc_thing, reload_label, status_detail, unfocus_feedback, status_line_segments, fit_status_segments, help_sections, help_lines, which_key_visible, which_key_deadline, which_key_wake_in, which_key_entries, which_key_rows, outer_borders, pane_inner, pane_inner_merged, mask_home, debug_panel_width, debug_panel_rect, DebugFields, debug_rows, draw,
 };
 pub(crate) use cli::{
-    BASE_VERSION, VERSION, SKILL, EMBEDDED_EXAMPLE_MOD, usage, Args, parse_args, run_mod_cmd, codemode_proof_cmd, install_mod_cmd, list_mods_cmd, debug_cmd, check, url_encode, report_markdown, report_issue_url, report_issue, snapshot,
+    BASE_VERSION, VERSION, SKILL, EMBEDDED_EXAMPLE_MOD, usage, Args, parse_args, run_mod_cmd, codemode_proof_cmd, durable_proof_cmd, install_mod_cmd, list_mods_cmd, debug_cmd, check, url_encode, report_markdown, report_issue_url, report_issue, snapshot,
 };
 pub(crate) use agent::{
     agent_program_base, agent_name_matches, agent_from_cmdline, ProcInfo, enrich_agent_detection,
@@ -256,13 +256,14 @@ fn main() {
             || args.install_mod.is_some()
             || args.list_mods
             || args.codemode_proof
+            || args.durable_proof.is_some()
             || args.run_mod.is_some()
             || args.join_invite.is_some()
             || args.x_window.is_some()
             || args.mod_path.is_some()
             || !args.pinned_cli.is_empty())
     {
-        Err("--headless cannot combine with --demo/--check/--snapshot/--debug/--report-issue/--install-mod/--list-mods/--codemode-proof/--run-mod/--join/--x-window/--mod/--pinned-mod".to_string())
+        Err("--headless cannot combine with --demo/--check/--snapshot/--debug/--report-issue/--install-mod/--list-mods/--codemode-proof/--durable-proof/--run-mod/--join/--x-window/--mod/--pinned-mod".to_string())
     } else if args.tab_share_daemon && args.join_tab.is_some() {
         Err("--tab-share-daemon cannot combine with --join-tab".to_string())
     } else if args.tab_share_daemon {
@@ -331,6 +332,8 @@ fn main() {
         run_mod_cmd(&args, path)
     } else if args.codemode_proof {
         codemode_proof_cmd()
+    } else if let Some((dir, phase)) = &args.durable_proof {
+        durable_proof_cmd(dir, phase, args.brain_package.as_deref())
     } else if args.list_mods {
         list_mods_cmd(&args)
     } else if args.snapshot {

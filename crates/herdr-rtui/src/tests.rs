@@ -5083,6 +5083,7 @@
             llm_config_path: PathBuf::new(),
             hc_binary: None,
             checking: false,
+            web: None,
         };
         assert!(execute_host_request(&job)
             .unwrap_err()
@@ -5102,6 +5103,7 @@
             llm_config_path: PathBuf::new(),
             hc_binary: None,
             checking: false,
+            web: None,
         };
         assert!(execute_host_request(&wt_job)
             .unwrap_err()
@@ -5247,6 +5249,7 @@
                 None,
                 PathBuf::new(),
                 PathBuf::new(),
+                None,
                 None,
             )
             .map_err(|_| "submit rejected")
@@ -9777,6 +9780,8 @@
             snapshot: false,
             headless: false,
             codemode_proof: false,
+            durable_proof: None,
+            brain_package: None,
             headless_socket: None,
             desktop: crate::desktop::DesktopMode::Auto,
             tab_share_daemon: false,
@@ -9818,6 +9823,8 @@
             snapshot: false,
             headless: false,
             codemode_proof: false,
+            durable_proof: None,
+            brain_package: None,
             headless_socket: None,
             desktop: crate::desktop::DesktopMode::Auto,
             tab_share_daemon: false,
@@ -9857,6 +9864,8 @@
             snapshot: false,
             headless: false,
             codemode_proof: false,
+            durable_proof: None,
+            brain_package: None,
             headless_socket: None,
             desktop: crate::desktop::DesktopMode::Auto,
             tab_share_daemon: false,
@@ -9915,6 +9924,8 @@
             snapshot: false,
             headless: false,
             codemode_proof: false,
+            durable_proof: None,
+            brain_package: None,
             headless_socket: None,
             desktop: crate::desktop::DesktopMode::Auto,
             tab_share_daemon: false,
@@ -9949,6 +9960,8 @@
                 snapshot: false,
                 headless: false,
             codemode_proof: false,
+            durable_proof: None,
+            brain_package: None,
                 headless_socket: None,
                 desktop: crate::desktop::DesktopMode::Auto,
                 tab_share_daemon: false,
@@ -10077,6 +10090,8 @@
             snapshot: false,
             headless: false,
             codemode_proof: false,
+            durable_proof: None,
+            brain_package: None,
             headless_socket: None,
             desktop: crate::desktop::DesktopMode::Auto,
             tab_share_daemon: false,

@@ -609,6 +609,12 @@ declare module "herdr" {
   export function source(...args: any[]): any;
   /** @compat same just-us (rtui-only) — bare OS account name from the OS account database, never env (refs #766); no upstream equivalent */
   export function username(...args: any[]): any;
+  /** @compat same just-us (rtui-only) — ack delivered plan action (refs #794); no upstream equivalent */
+  export function webAckAction(...args: any[]): any;
+  /** @compat same just-us (rtui-only) — publish plan items to daemon brain / web Plan page (refs #794); no upstream equivalent */
+  export function webPublish(...args: any[]): any;
+  /** @compat same just-us (rtui-only) — wait for declared plan action click from web (refs #794); no upstream equivalent */
+  export function webWaitAction(...args: any[]): any;
   /** @compat same just-us (rtui-only) — selected terminal cwd; no upstream equivalent */
   export function workdir(...args: any[]): any;
   /** @compat same just-us (rtui-only) — typed worktree operations; no upstream equivalent */

@@ -1778,7 +1778,7 @@ globalThis.herdr = (() => {
       nodeKinds: 15,
       exports: { same: 4, approximated: 86,
                  unsupported: 73, untested: 117 },
-      rtuiOnly: 34, verdict: "computed-by-verify",
+      rtuiOnly: 37, verdict: "computed-by-verify",
     }),
     hotkey: (key, action) => {
       globalThis.__rtui_hotkey_regs.push([String(key), String(action)]);
@@ -2274,6 +2274,59 @@ globalThis.herdr = (() => {
           return true;
         },
       };
+    },
+    // Web publish bridge (refs #794, rtui-only): a mod
+    // publishes plan items to the daemon brain, which
+    // renders the web Plan page + dashboard needs-you.
+    // webPublish(items, {ttlSecs?, note?}) replaces this
+    // mod's items by stable id; brain stamps source/time,
+    // caps + stale are brain-side. Declared actions only:
+    // webWaitAction(id, timeoutMs?) resolves when a web
+    // click lands (one click wins), webAckAction(id)
+    // acks it. Demo/snapshot/check reject clearly.
+    webPublish: (items, options) => {
+      const bad = (msg) => Promise.reject(new TypeError(msg));
+      if (!Array.isArray(items) || items.length > 200)
+        return bad("herdr.webPublish(items): items must be an array of up to 200 plan items");
+      const opts = (options === undefined || options === null) ? {} : options;
+      if (typeof opts !== "object" || Array.isArray(opts))
+        return bad("herdr.webPublish: options must be an object");
+      for (const k of Object.keys(opts))
+        if (!["ttlSecs", "note"].includes(k))
+          return bad("herdr.webPublish: unknown option " + JSON.stringify(k)
+            + " rejected (allowed: ttlSecs, note)");
+      if (!globalThis.__rtui_host_requests)
+        return Promise.reject(new Error(
+          "herdr.webPublish is not available in demo/snapshot/check "
+          + "(no host request dispatcher); run the TUI with live hc"));
+      if (!d.live)
+        return Promise.reject(new Error(
+          "herdr.webPublish is not available in demo (no live hc)"));
+      return globalThis.__rtui_host_request("webPublish", JSON.stringify({
+        items, ttl_secs: opts.ttlSecs ?? null, note: opts.note ?? null,
+      }));
+    },
+    webWaitAction: (id, timeoutMs) => {
+      if (typeof id !== "string" || id.length === 0 || id.length > 64)
+        return Promise.reject(new TypeError(
+          "herdr.webWaitAction(id): id must be a plan item id string"));
+      if (!globalThis.__rtui_host_requests || !d.live)
+        return Promise.reject(new Error(
+          "herdr.webWaitAction is not available in demo/snapshot/check"));
+      return globalThis.__rtui_host_request("webWaitAction", JSON.stringify({
+        card: id, timeout_ms: timeoutMs ?? 120000,
+      }));
+    },
+    webAckAction: (id) => {
+      if (typeof id !== "string" || id.length === 0 || id.length > 64)
+        return Promise.reject(new TypeError(
+          "herdr.webAckAction(id): id must be a plan item id string"));
+      if (!globalThis.__rtui_host_requests || !d.live)
+        return Promise.reject(new Error(
+          "herdr.webAckAction is not available in demo/snapshot/check"));
+      return globalThis.__rtui_host_request("webAckAction", JSON.stringify({
+        card: id,
+      }));
     },
     // hc, two shapes. Upstream argv form hc(args[]):
     // execs the discovered hc binary exactly like
@@ -2928,6 +2981,9 @@ export const closeOverlay = (x) => h().closeOverlay(x);
 export const telemetry = () => h().telemetry();
 export const exec = (...a) => h().exec(...a);
 export const child = (spec) => h().child(spec);
+export const webPublish = (...a) => h().webPublish(...a);
+export const webWaitAction = (...a) => h().webWaitAction(...a);
+export const webAckAction = (...a) => h().webAckAction(...a);
 export const hc = (...a) => h().hc(...a);
 export const worktree = (...a) => h().worktree(...a);
 export const llmComplete = (...a) => h().llmComplete(...a);
@@ -4121,6 +4177,8 @@ impl ModSession {
                 && op != "exec" && op != "bundle"
                 && op != "childSpawn" && op != "childWrite"
                 && op != "childClose" && op != "childKill"
+                && op != "webPublish" && op != "webWaitAction"
+                && op != "webAckAction"
             {
                 let _ = self.deliver(
                     id,
@@ -4134,9 +4192,10 @@ impl ModSession {
                 // bundle write text alone may reach 1 MiB.
                 8 * 1024 * 1024
             } else if op == "llmComplete" || op == "exec"
-                || op == "childSpawn"
+                || op == "childSpawn" || op == "webPublish"
             {
-                // exec argv alone may reach 128 KiB (host cap).
+                // exec argv alone may reach 128 KiB (host cap);
+                // webPublish carries up to 200 plan items.
                 256 * 1024
             } else {
                 64 * 1024
@@ -8293,7 +8352,7 @@ export default class M extends View {
         .unwrap();
         assert_eq!(
             n.text.as_deref(),
-            Some("rtui v1 rows=9 kinds=15 rtuiOnly=34 computed-by-verify")
+            Some("rtui v1 rows=9 kinds=15 rtuiOnly=37 computed-by-verify")
         );
     }
 
