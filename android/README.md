@@ -29,10 +29,23 @@ Brain endpoint (desktop, opt-in): settings.json
 `allow` lists WhoIs login/node names. The daemon binds only
 that CGNAT address beside loopback, WhoIs-checks each peer,
 requires the persisted web token, and serves face routes only
-(snapshot/action/ask/detail; config/static/report stay
-loopback). Never LAN/public/Funnel. In the app, enter the
-brain address + web token (desktop TUI menu link); both stay
-in app-private preferences. QuickJS and `desktop.*` run
+— exactly: dashboard page + websocket, snapshot metadata
+(spaces/cards/agents/desktop state), declared card actions,
+desktop start/stop, space ask, agent detail. Config writes,
+static files, reports, published HTML and space pages stay
+loopback-only, refused by name on this face. Never
+LAN/public/Funnel. Prefer full WhoIs login names or node
+FQDNs in `allow` (short node labels also match, easier to
+confuse). WhoIs uses tailscaled's Linux LocalAPI socket
+(`/var/run/tailscale/tailscaled.sock`); a brain without it
+(non-Linux, socket elsewhere) refuses every tailnet peer by
+name, loopback unaffected. In the app, enter the brain
+address + web token (desktop TUI menu link); both stay in
+app-private preferences — the token is plaintext inside the
+app sandbox, not encrypted storage. Detail opens the
+dashboard with the token in the URL fragment, which can
+linger in browser history; rotate the token in the desktop
+TUI to invalidate a leaked copy, then re-enter it here. QuickJS and `desktop.*` run
 brain-side; `desktop.*` on the phone is named unavailable.
 Brain offline clears actionable cards — approve/ask/switch
 unavailable by name, never faked; reconnect resumes from a
