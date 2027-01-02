@@ -261,9 +261,14 @@ struct Inner {
     reports: Vec<Report>,
     html_pages: Vec<HtmlPage>,
     next_seq: u64,
-    /// Web desktop card Stop (refs #820 follow-up):
-    /// human stopped desktop face from dashboard.
-    desktop_stopped: bool,
+    /// Desktop runtime switch state (refs #849): the
+    /// daemon-owned state pushed by its listener; the
+    /// web card renders it and flips it through the
+    /// weak runtime handle. None before the daemon
+    /// wires the runtime (tests): phase then derives
+    /// from hc liveness only, switch named unavailable.
+    desktop_state: Option<Value>,
+    desktop_runtime: std::sync::Weak<crate::desktop::DesktopRuntime>,
 }
 
 #[derive(Clone)]
@@ -760,7 +765,8 @@ impl Brain {
                 reports: Vec::new(),
                 html_pages: Vec::new(),
                 next_seq: 0,
-                desktop_stopped: false,
+                desktop_state: None,
+                desktop_runtime: std::sync::Weak::new(),
             }),
             changed: Condvar::new(),
         }))
@@ -776,6 +782,79 @@ impl Brain {
     /// honestly instead of faking delivery.
     pub fn set_hc_socket(&self, socket: Option<PathBuf>) {
         self.inner.lock().unwrap().hc_socket = socket;
+    }
+
+    /// Wire the daemon desktop runtime (refs #849):
+    /// weak, so brain -> runtime -> listener -> brain
+    /// is not a cycle.
+    pub fn set_desktop_runtime(
+        &self,
+        runtime: &Arc<crate::desktop::DesktopRuntime>,
+    ) {
+        self.inner.lock().unwrap().desktop_runtime =
+            Arc::downgrade(runtime);
+    }
+
+    /// Desktop switch state pushed by the runtime
+    /// listener; every face re-renders from it.
+    pub fn set_desktop_state(&self, state: Value) {
+        {
+            let mut inner = self.inner.lock().unwrap();
+            if inner.desktop_state.as_ref() == Some(&state) {
+                return;
+            }
+            inner.desktop_state = Some(state);
+            inner.serial += 1;
+        }
+        self.changed.notify_all();
+        self.broadcast(json!({
+            "type": "event", "event": "snapshot.invalidated",
+        }));
+    }
+
+    /// Web card switch (refs #849): same daemon-owned
+    /// state as HUD Stop and the TUI menu row. Named
+    /// refusal when the switch is disabled
+    /// (thin/Android, --no-desktop) or unwired.
+    pub fn desktop_switch(
+        &self,
+        on: bool,
+        source: &str,
+    ) -> Result<Value, String> {
+        let runtime = self
+            .inner
+            .lock()
+            .unwrap()
+            .desktop_runtime
+            .upgrade()
+            .ok_or(
+                "desktop switch unavailable: daemon desktop                  runtime not wired",
+            )?;
+        let state = runtime.switch(on, source)?;
+        Ok(json!({"ok": true, "desktop": state.to_value()}))
+    }
+
+    /// Focused pane of a registered TUI frontend, for
+    /// the HUD pencil ask (refs #849): the focused
+    /// space master is resolved by the daemon ask verb
+    /// from this focus. None = no TUI registered; the
+    /// ask verb then names the missing focus.
+    pub fn focused_pane(&self) -> Option<String> {
+        let inner = self.inner.lock().unwrap();
+        let mut frontends: Vec<(&u64, &Value)> =
+            inner.frontends.iter().collect();
+        frontends.sort_by_key(|(id, _)| **id);
+        frontends
+            .iter()
+            .filter(|(_, f)| {
+                f.get("kind").and_then(Value::as_str) == Some("tui")
+            })
+            .chain(frontends.iter())
+            .find_map(|(_, f)| {
+                f.get("focus")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            })
     }
 
     /// Register/update a non-pane agent's presence
@@ -1428,6 +1507,8 @@ impl Brain {
             "protocol": crate::headless::PROTOCOL_VERSION,
             "session": inner.session,
             "web": web_value_locked(&inner, true),
+            "desktop": inner.desktop_state.clone()
+                .unwrap_or(Value::Null),
         })
     }
 
@@ -3223,19 +3304,38 @@ fn enrich_locked(inner: &mut Inner) -> Value {
         out = json!({"type": "snapshot", "live": false});
     }
     out["web"] = web_value_locked(inner, false);
-    // Desktop card (live): phase from daemon truth —
-    // stopped by human, else hc live = COMMAND, else
-    // BLOCKED. Observe only here; no helper process.
-    out["desktop"] = json!({
-        "phase": if inner.desktop_stopped { "STOPPED" }
-            else if out.get("live").and_then(Value::as_bool).unwrap_or(false) { "COMMAND" }
-            else { "BLOCKED" },
-        "stopped": inner.desktop_stopped,
-        "observe": {
-            "live": out.get("live").cloned().unwrap_or(json!(false)),
-            "panes": out.get("panes").and_then(Value::as_array).map(|a| a.len()).unwrap_or(0),
-        },
+    // Desktop card (live, refs #849): the daemon-owned
+    // runtime switch state when wired (on/switchable/
+    // reason/phase); before wiring, phase derives from
+    // hc liveness and the switch names itself
+    // unavailable. Observe counts ride along.
+    let live = out
+        .get("live")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let mut desktop = inner.desktop_state.clone().unwrap_or_else(|| {
+        json!({
+            "on": false,
+            "stopped": true,
+            "switchable": false,
+            "reason": "desktop switch unavailable: daemon desktop runtime not wired",
+            "phase": if live { "COMMAND" } else { "BLOCKED" },
+        })
     });
+    // Phase truth while on follows hc liveness between
+    // switch events (the runtime listener only fires on
+    // switch flips); off stays STOPPED.
+    if desktop.get("on").and_then(Value::as_bool) == Some(true)
+        && desktop.get("phase").and_then(Value::as_str)
+            != Some("HANDOVER")
+    {
+        desktop["phase"] = json!(if live { "COMMAND" } else { "BLOCKED" });
+    }
+    desktop["observe"] = json!({
+        "live": live,
+        "panes": out.get("panes").and_then(Value::as_array).map(|a| a.len()).unwrap_or(0),
+    });
+    out["desktop"] = desktop;
     let now = now_unix_secs();
     let mut cards: Vec<&Card> = inner.cards.iter().collect();
     cards.sort_by_key(|c| c.seq);
@@ -3656,10 +3756,10 @@ fn handle_connection(brain: &Brain, mut stream: TcpStream, port: u16) {
                     None => Err("focus: pane required".into()),
                 },
                 Some("desktop-stop") => {
-                    let mut inner = brain.inner.lock().unwrap();
-                    inner.desktop_stopped = true;
-                    inner.serial += 1;
-                    Ok(json!({"ok": true, "desktop": {"phase": "STOPPED", "stopped": true}}))
+                    brain.desktop_switch(false, "web")
+                }
+                Some("desktop-start") => {
+                    brain.desktop_switch(true, "web")
                 }
                 Some("ack") => match body.get("pane").and_then(Value::as_str) {
                     Some(pane) => brain.ack_pane(pane, &actor),
@@ -5358,9 +5458,12 @@ function render() {{
       ' held by ' + snap.handover.owner)); box.appendChild(r); }}
   if (snap.desktop) {{ any = true; const r = row('working');
     r.appendChild(el('span','grow','desktop · ' + snap.desktop.phase +
-      ' · panes ' + ((snap.desktop.observe||{{}}).panes ?? 0)));
-    if (!snap.desktop.stopped)
+      ' · panes ' + ((snap.desktop.observe||{{}}).panes ?? 0) +
+      (snap.desktop.on ? '' : ' · ' + (snap.desktop.reason || 'off'))));
+    if (snap.desktop.on)
       r.appendChild(actionButton('Stop', {{action:'desktop-stop'}}));
+    else if (snap.desktop.switchable)
+      r.appendChild(actionButton('Start', {{action:'desktop-start'}}));
     box.appendChild(r); }}
   for (const c of cards.filter(c => c.status === 'working')) {{
     any = true; box.appendChild(cardRow(c));
@@ -6789,6 +6892,42 @@ mod tests {
         let rotated = brain.rotate().unwrap();
         assert!(!brain.token_ok(token1.trim()), "old token dead after rotate");
         assert_ne!(rotated["link"].as_str().unwrap(), link);
+    }
+
+    #[test]
+    fn desktop_switch_unwired_named_and_state_renders_849() {
+        let brain = test_brain("desktop-switch");
+        // Unwired runtime: named refusal, never fake ok.
+        let err = brain.desktop_switch(true, "web").unwrap_err();
+        assert!(err.contains("not wired"), "{err}");
+        let snap = brain.snapshot_value();
+        assert_eq!(snap["desktop"]["switchable"], false);
+        assert!(
+            snap["desktop"]["reason"]
+                .as_str()
+                .unwrap()
+                .contains("not wired")
+        );
+        // Daemon-pushed state renders as-is; daemon-info
+        // carries it for the TUI menu row.
+        brain.set_desktop_state(json!({
+            "on": false, "stopped": true, "switchable": true,
+            "reason": "desktop HUD switched off (hud-stop)",
+            "phase": "STOPPED",
+        }));
+        let snap = brain.snapshot_value();
+        assert_eq!(snap["desktop"]["phase"], "STOPPED");
+        assert_eq!(snap["desktop"]["switchable"], true);
+        assert_eq!(
+            brain.daemon_info()["desktop"]["switchable"],
+            true
+        );
+        // Focused pane: registered TUI focus wins.
+        brain.register_frontend(
+            7,
+            &json!({"kind": "tui", "name": "tui:7", "focus": "t3"}),
+        );
+        assert_eq!(brain.focused_pane().as_deref(), Some("t3"));
     }
 
     #[test]

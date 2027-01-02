@@ -220,6 +220,7 @@ mkdir -p herdr-rtui-dev &amp;&amp; tar xzf herdr-rtui-dev.tar.gz -C herdr-rtui-d
       <li>Dev AlmaLinux leg 安裝 <code>python3</code>（workspace hc auto-launch 測試會啟動 python fake hc；缺少時 dev publish test step 失敗）（refs #839）。</li>
       <li>Dev AlmaLinux leg：exec timeout-kill 測試將 zombie grandchild 視為已死（container init 可能不 reap orphans）（refs #839）。</li>
       <li>Flowchart loop/back edge 不再膨脹 layer depth（refs #848）：retry loop 在 cells 與 SVG pixels 畫成有 label 的側邊回程（<code>retry ↩</code>），VS Code 畫在方框下方的回程 lane，第一個 node 直接貼在下一個 node 上方，下方 forward layout 不變。UNVERIFIED：真實桌面/Rio pixels 執行。</li>
+      <li>Desktop HUD 的 Stop 與鉛筆點擊現在有作用（refs #849）：Stop 關閉 desktop runtime 且真的釋放（HUD thread 停止、overlay/display 釋放、<code>desktop.*</code> 具名 unavailable；可由 TUI menu／web dashboard 開回，關閉狀態會記住，<code>--no-desktop</code> 在該次執行全程優先，thin/Android switch 停用並具名原因），鉛筆 editor 按 Enter 經 daemon ask verb 向 focused space master 提問（<code>[ask · hud · space · human]</code>）；BLOCKED 時 Resume 會誠實重查 hc。UNVERIFIED：真實桌面上的點擊傳遞、editor 內的 IME、Wayland、Windows/macOS/Android 桌面介面。</li>
     </ul>
     <!-- END GENERATED whats-new -->
     <p class="muted">已發布條目在 <a href="https://github.com/jshawnwang/herdr-rtui/blob/main/CHANGELOG.md">CHANGELOG</a>（英文）；這份清單是下一個 release 從各 PR fragments 組裝的內容。</p>

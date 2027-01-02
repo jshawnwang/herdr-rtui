@@ -1906,6 +1906,10 @@ pub(crate) fn run_tui(mut args: Args) -> Result<(), String> {
                             app.web_url = web.get("url").and_then(|v| v.as_str()).map(str::to_string);
                             app.web_link = web.get("link").and_then(|v| v.as_str()).map(str::to_string);
                             app.web_error = web.get("error").and_then(|v| v.as_str()).map(str::to_string);
+                            let desktop = info.get("desktop").cloned().unwrap_or_default();
+                            app.desktop_on = desktop.get("on").and_then(|v| v.as_bool());
+                            app.desktop_switchable = desktop.get("switchable").and_then(|v| v.as_bool());
+                            app.desktop_reason = desktop.get("reason").and_then(|v| v.as_str()).map(str::to_string).filter(|r| !r.is_empty());
                         }
                         last_action = Some(match &app.web_link {
                             Some(link) => match crate::web::open_dashboard(link) {
@@ -1959,6 +1963,52 @@ pub(crate) fn run_tui(mut args: Args) -> Result<(), String> {
                                     "web token rotated: old links/sessions dead, copy the new link".into()
                                 }
                                 Err(e) => format!("web rotate failed: {e}"),
+                            },
+                        );
+                    }
+                    ChromeKind::DesktopSwitch => {
+                        app.menu = None;
+                        // Same daemon-owned switch as HUD
+                        // Stop / web card (refs #849).
+                        // Unknown current state toggles;
+                        // the daemon names any refusal.
+                        let mut req = serde_json::json!({
+                            "id": 1, "type": "desktop-switch",
+                        });
+                        if let Some(on) = app.desktop_on {
+                            req["on"] = serde_json::json!(!on);
+                        }
+                        last_action = Some(
+                            match crate::web::daemon_request(
+                                &web_target,
+                                "tui-menu",
+                                req,
+                            ) {
+                                Ok(reply) => {
+                                    let desktop = reply
+                                        .get("desktop")
+                                        .cloned()
+                                        .unwrap_or_default();
+                                    app.desktop_on = desktop
+                                        .get("on")
+                                        .and_then(|v| v.as_bool());
+                                    app.desktop_switchable = desktop
+                                        .get("switchable")
+                                        .and_then(|v| v.as_bool());
+                                    app.desktop_reason = desktop
+                                        .get("reason")
+                                        .and_then(|v| v.as_str())
+                                        .map(str::to_string)
+                                        .filter(|r| !r.is_empty());
+                                    match app.desktop_on {
+                                        Some(true) => "desktop HUD on".into(),
+                                        Some(false) => "desktop HUD off \u{b7} menu or web dashboard turns it back on".into(),
+                                        None => "desktop HUD switch sent".into(),
+                                    }
+                                }
+                                Err(e) => {
+                                    format!("desktop HUD switch failed: {e}")
+                                }
                             },
                         );
                     }
@@ -3010,6 +3060,10 @@ pub(crate) fn run_tui(mut args: Args) -> Result<(), String> {
                     match ev {
                         crate::web::TuiEvent::Info(info) => {
                             let web = info.get("web").cloned().unwrap_or_default();
+                            let desktop = info.get("desktop").cloned().unwrap_or_default();
+                            app.desktop_on = desktop.get("on").and_then(|v| v.as_bool());
+                            app.desktop_switchable = desktop.get("switchable").and_then(|v| v.as_bool());
+                            app.desktop_reason = desktop.get("reason").and_then(|v| v.as_str()).map(str::to_string).filter(|r| !r.is_empty());
                             app.web_url = web
                                 .get("url")
                                 .and_then(|v| v.as_str())

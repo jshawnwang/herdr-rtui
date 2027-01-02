@@ -173,11 +173,18 @@ RUN:
                     explicit --desktop on a build
                     without the desktop feature is a
                     named hard error; daemon keeps
-                    serving if no display is reachable
+                    serving if no display is reachable.
+                    HUD Stop switches the desktop
+                    runtime off (real release, refs
+                    #849; way back via TUI menu / web
+                    card, remembered off); the pencil
+                    asks the focused space master
   --no-desktop      with --headless: never show the
                     desktop HUD (opt out of the
                     auto-on default, refs #839);
-                    herdr.desktop.* names it off
+                    wins for the whole run (switch
+                    disabled, named); herdr.desktop.*
+                    names it off
   --headless-socket <path>
                     headless socket path (default
                     $XDG_RUNTIME_DIR/herdr-rtui/<session>.sock,
