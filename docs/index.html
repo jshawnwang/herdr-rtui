@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>herdr-rtui — a Ratatui terminal client for herdr-core</title>
-<meta name="description" content="A fast character-cell terminal client for herdr-core, with JavaScript mods. No GPU, works over SSH. Try it live in your browser, or download latest stable / rolling dev.">
+<meta name="description" content="A fast character-cell terminal client for herdr-core, with QuickJS mods, a web dashboard and UniView. No GPU, works over SSH. Try it live in your browser, or download latest stable / rolling dev.">
 <link rel="icon" href="assets/logo-icon.png">
 <link rel="alternate" hreflang="en" href="index.html">
 <link rel="alternate" hreflang="zh-Hant-TW" href="index.zh-TW.html">
@@ -103,9 +103,10 @@ footer{color:var(--muted);font-size:.88rem;margin-top:2rem}
   <main>
   <section id="home" data-pane="home" class="on">
     <h1 class="slogan">Terminal-first, desktop-aware.</h1>
-    <p class="subslogan">GUI is nice. But we're CLI people — now with a desktop HUD phase, QuickJS moving into the core, and a thin TUI coming (roadmap).</p>
+    <p class="subslogan">GUI is nice. But we're CLI people — v0.3 magic: QuickJS mods in your terminal, a web dashboard, UniView on every face, and a DeskDive desktop HUD (still a dream ✨).</p>
     <div class="shiny">
       <a class="c1" href="#try" data-goto="try">✦ Real Linux in your browser</a>
+      <a class="c2" href="#features" data-goto="features">✨ v0.3 magic: QuickJS + terminal · web · UniView · DeskDive dream</a>
       <a class="c3" href="#story" data-goto="story">📱 Android app · dev</a>
       <a class="c4" href="#mods" data-goto="mods">🎮 Game Boy mod</a>
       <a class="c5" href="#story" data-goto="story">🤝 Share one pane · scoped·expiring·revocable · looking forward</a>
@@ -113,7 +114,24 @@ footer{color:var(--muted);font-size:.88rem;margin-top:2rem}
       <a class="c7" href="#mods" data-goto="mods">🧩 JS mods, hot reload</a>
       <a class="c8" href="#story" data-goto="story">🐶 Dogfood: same agent, same pane</a>
     </div>
-    <p><strong>0.3.0 in development — daemon brain, many faces.</strong> GUI is nice. But we're CLI people: the daemon is the brain, and TUI / web / desktop are its faces. DeskDive is vendored as a crate so the daemon can show the rtui phase (COMMAND/HANDOVER/BLOCKED) on a desktop HUD (plain <code>--headless</code> auto-tries it in glibc desktop builds, <code>--no-desktop</code> opts out, refs #839; observe/phase only); the terminal stays the first-class face. Latest release is still v0.2.15 — no 0.3.0 tag/npm yet. Roadmap: QuickJS mods into the daemon core, thin TUI, Pi built-in (labelled roadmap, not shipped).</p>
+    <figure class="v03-video">
+      <video autoplay muted loop playsinline preload="metadata" poster="assets/v03-trial-poster.png" width="1280" height="720" aria-label="herdr-rtui v0.3 preview storyboard: one daemon brain, many faces — schematic, not a real capture">
+        <source src="assets/v03-trial.webm" type="video/webm">
+        <source src="assets/v03-trial.mp4" type="video/mp4">
+        <track kind="captions" src="assets/v03-trial.en.vtt" srclang="en" label="English" default>
+        <track kind="captions" src="assets/v03-trial.zh-TW.vtt" srclang="zh-TW" label="繁體中文">
+      </video>
+      <figcaption class="muted">Preview storyboard — schematic, <strong>not a real capture</strong>. Final 45s real hc-live video (TUI + web dashboard + DeskDive) replaces this after formal v0.3.0; latest release is still v0.2.15.</figcaption>
+    </figure>
+    <h2>✨ The v0.3 magic — one daemon brain, many faces</h2>
+    <p>Upstream herdr-app mods live in a GUI. We keep the same QuickJS mod package and add the faces CLI people actually sit in front of — terminal first, web when you want it, desktop when it earns it. Same herdr-core underneath, and mod compatibility is a computed verdict, not a promise. <span class="muted">(Upstream GUI comparison UNVERIFIED in-repo.)</span></p>
+    <div class="grid">
+    <div class="card"><h3>⌨ QuickJS + terminal</h3><p>Same <code>mod.json</code> + <code>main.js</code>, ES imports, hot reload — rendered in character cells. SSH, headless, no GPU, static musl. The GUI is optional now.</p></div>
+    <div class="card"><h3>🌐 Web dashboard</h3><p>The daemon's web face on <code>127.0.0.1</code> + token: Needs-you / Now / Spaces, declarative cards, approve/choose, config editor (ours, refs #782).</p></div>
+    <div class="card"><h3>🧩 UniView</h3><p>Define a mod view once; TUI, web, desktop HUD, Android, VS Code and roam each render it — honest degrade where a face can't show a node (refs #840).</p></div>
+    <div class="card"><h3>✨ DeskDive — still a dream</h3><p>Vendored desktop HUD showing COMMAND/HANDOVER/BLOCKED, observe/phase only today. The dream: an agent that sees, points, and acts only after you approve the exact plan (refs #811, #820). Real desktop/Wayland/IME UNVERIFIED.</p></div>
+    </div>
+    <p><strong>0.3.0 in development.</strong> Latest release is still v0.2.15 — no 0.3.0 tag/npm yet. The terminal stays the first-class face; plain <code>--headless</code> auto-tries the HUD in glibc desktop builds, <code>--no-desktop</code> opts out (refs #839). Roadmap, labelled not shipped: QuickJS mods into the daemon core, thin TUI, Pi built-in.</p>
     <p>Just started dogfooding it myself — and I really like it. Static musl binary, bundled hc, built-in JS mods (and write your own), split panes, keyboard-first + mouse-friendly. Try real hc + a real shell in your browser, no install.</p>
     <div class="buttons">
       <a href="try.html">▶ Try real hc + shell in your browser</a>
@@ -143,13 +161,15 @@ footer{color:var(--muted);font-size:.88rem;margin-top:2rem}
     <a href="#home" data-goto="home"><img class="preview" src="assets/v03-trial-poster.png" alt="herdr-rtui v0.3 preview storyboard poster — schematic, not a real capture"></a>
     <p>Same herdr-core, much lighter: character cells, a static musl binary, bundled hc that auto-launches. Split panes, tabs, spaces — keyboard-first, mouse-friendly chrome, and JavaScript mods built in. One vocabulary everywhere: a <strong>pane</strong> is a real terminal on a <strong>machine</strong>; a <strong>space</strong> is machine + repo (exact dir outside git), derived, with worktrees as <strong>↳ branch</strong> groups inside; a <strong>tab</strong> is a pin (one pane) or a layout (many panes); <strong>stack</strong> is a node in the layout tree (partial/multi-stack, refs #723); <code>prefix+f</code> floats a split pane as a window over the tiled area (one per tab, refs #667); <strong>main</strong> is the single-pane tab beside the green ball, following the sidebar. Many tabs window with a <code>+N</code> overflow marker; the ≡ menu lists every tab as a switch row, so tabs past 9 stay reachable (refs #646).</p>
     <div class="grid">
-    <div class="card"><h3>JS mods</h3><p>QuickJS mods with ES imports: <code>import { terminals } from "herdr"</code>, builders from <code>"ratatui-shell"</code>, hot reload.</p></div>
+    <div class="card"><h3>⌨ QuickJS + terminal</h3><p>Upstream-style QuickJS mods with ES imports: <code>import { terminals } from "herdr"</code>, builders from <code>"ratatui-shell"</code>, hot reload — in character cells, over SSH, no GPU. The GUI is optional.</p></div>
+    <div class="card"><h3>🌐 Web dashboard</h3><p>Daemon web face on <code>127.0.0.1</code> + token (ours, refs #782): Needs-you / Now / Spaces, declarative cards, declared approve/choose, space + global config editor, desktop card with Stop.</p></div>
+    <div class="card"><h3>🧩 UniView</h3><p>Define a mod view once, every face renders it — TUI, web, desktop HUD, Android, VS Code, roam — honest degrade where a face can't show a node; <code>UiNode</code> stays internal (refs #840).</p></div>
     <div class="card"><h3>PTY pane</h3><p>Select a terminal, focus its pane, read live output, submit lines back.</p></div>
     <div class="card"><h3>Async mods</h3><p>Render-function mods, timers, <code>sleep()</code>, top-level await — bounded so a runaway mod can't hang the UI.</p></div>
     <div class="card"><h3>Live events</h3><p>Real <code>events.subscribe</code> subscription with heartbeat and reconnect.</p></div>
     <div class="card"><h3>Click dispatch</h3><p>Buttons are clickable; keyboard and mouse both work.</p></div>
     <div class="card"><h3>Headless protocol</h3><p><code>--headless</code> serves frontends (0600 Unix socket, JSON-lines snapshot + focus/ask/send/handover commands + UniView universal view (define once, every face, honest degrade; UiNode internal) + universal mods badge/state/commands + declarative panel tree (buttons/inputs/images/groups/canvas/pty snapshots, live data + background ticker + async hc/exec/llm, project mods trust-gated)) — VS Code extension in <code>vscode/</code>.</p></div>
-    <div class="card"><h3>Desktop HUD (0.3.0 dev)</h3><p>Vendored DeskDive crate in the daemon: plain <code>--headless</code> auto-tries the HUD in glibc desktop builds (<code>--no-desktop</code> opts out) and shows COMMAND/HANDOVER/BLOCKED from daemon state. Dev x86_64 is that glibc build (GLIBC ≤2.28); aarch64/Android stay musl, desktop feature off. Thin TUI stays static musl, no GUI stack. Real desktop/Wayland/IME UNVERIFIED.</p></div>
+    <div class="card"><h3>✨ DeskDive HUD — still a dream (0.3.0 dev)</h3><p>Vendored DeskDive crate in the daemon: plain <code>--headless</code> auto-tries the HUD in glibc desktop builds (<code>--no-desktop</code> opts out) and shows COMMAND/HANDOVER/BLOCKED from daemon state. Dev x86_64 is that glibc build (GLIBC ≤2.28); aarch64/Android stay musl, desktop feature off. Thin TUI stays static musl, no GUI stack. Real desktop/Wayland/IME UNVERIFIED.</p></div>
     <div class="card"><h3>Snapshot CI</h3><p>GitHub Actions renders a text snapshot and records an asciinema cast on every push.</p></div>
     </div>
   </section>
@@ -220,6 +240,7 @@ mkdir -p herdr-rtui-dev &amp;&amp; tar xzf herdr-rtui-dev.tar.gz -C herdr-rtui-d
       <li>Contributing flow is now &quot;human judges, -R closes&quot; (refs #824): issue templates for bug reports and feature/architecture discuss, a private security reporting route in SECURITY.md, separating labels (<code>user-reported</code>, <code>needs-judge</code>, <code>agent-task</code>), a claim-before-building rule, and a lighter first-contribution path. Docs/templates only, no behavior change. UNVERIFIED: live template rendering until merged.</li>
       <li>Dev default is now the x86_64 glibc desktop build (AlmaLinux 8-class, GLIBC ≤2.28, desktop feature built in) replacing x86_64 musl as the rolling dev download, and the daemon HUD is auto-on: plain <code>--headless</code> and the TUI-spawned daemon try it, <code>--desktop</code> is explicit-on (named hard error without the feature), <code>--no-desktop</code> opts out, no display logs named and the daemon keeps serving (refs #839). aarch64 musl try-page asset, Windows dev, and the formal release matrix are unchanged; Android stays musl-based with the desktop feature off and no dev APK. UNVERIFIED: real desktop run, Wayland/COSMIC, IME, Windows/macOS/Android faces.</li>
       <li>UniView is the public name for the universal view (refs #840): define once, every face renders, honest degrade; UiNode stays internal protocol type.</li>
+      <li>Mainpage v0.3 magic refactor (refs #847): home now leads with the four pillars — QuickJS + terminal, web dashboard (ours, refs #782), UniView (refs #840), DeskDive desktop HUD labelled still a dream (refs #811) — EN/zh-TW parity, features cards + architecture UniView strip updated, and the layout-1 home trial-video figure restored after a later stale-branch merge dropped it (assets/Pages copy were intact). Upstream GUI comparison UNVERIFIED in-repo. UNVERIFIED: live Pages render/autoplay, real desktop HUD.</li>
     </ul>
     <h3>Fixed</h3>
     <ul>
@@ -259,9 +280,10 @@ export default v_flex(
       <div style="border:2px solid #8fa3bf;border-radius:10px;padding:.5rem .8rem"><small style="color:#8fa3bf">Rio · where you sit</small><br><strong>Your terminal</strong> — keyboard first, typing never stolen</div>
       <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:.5rem">
         <div style="border:2px solid #39ff14;border-radius:10px;padding:.5rem .8rem"><small style="color:#39ff14">ours · TUI face</small><br><strong>Ratatui below</strong><br>Zellij style lives here only: panes, tabs, stack, sidebar</div>
-        <div style="border:2px solid #00d4ff;border-radius:10px;padding:.5rem .8rem"><small style="color:#00d4ff">ours · web face</small><br><strong>Dashboard</strong><br>Local web face, declarative cards, approve/choose</div>
-        <div style="border:2px solid #c792ea;border-radius:10px;padding:.5rem .8rem"><small style="color:#c792ea">DeskDive vendored · desktop face</small><br><strong>Desktop HUD</strong><br>Phase COMMAND/HANDOVER/BLOCKED, observe only (0.3.0 dev)</div>
+        <div style="border:2px solid #00d4ff;border-radius:10px;padding:.5rem .8rem"><small style="color:#00d4ff">ours · web face</small><br><strong>Web dashboard</strong><br>127.0.0.1 + token, Needs-you/cards, approve/choose (ours, refs #782)</div>
+        <div style="border:2px solid #c792ea;border-radius:10px;padding:.5rem .8rem"><small style="color:#c792ea">DeskDive vendored · desktop face</small><br><strong>Desktop HUD — still a dream ✨</strong><br>Phase COMMAND/HANDOVER/BLOCKED, observe only (0.3.0 dev)</div>
       </div>
+      <div style="border:2px solid #0f9b8e;border-radius:10px;padding:.5rem .8rem"><small style="color:#0f9b8e">ours · UniView</small><br><strong>Define once, every face renders</strong> — honest degrade, no silent no-op (refs #840)</div>
       <div style="border:2px solid #ffc440;border-radius:10px;padding:.5rem .8rem"><small style="color:#ffc440">ours · daemon brain</small><br><strong>Headless daemon</strong> — one brain, every face renders it; QuickJS mods into the core is roadmap, not shipped</div>
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:.5rem">
         <div style="border:2px solid #8fa3bf;border-radius:10px;padding:.5rem .8rem"><small style="color:#8fa3bf">upstream · herdr-core (hc)</small><br><strong>Live terminals + agents</strong><br>State stays here, faces stay thin</div>
