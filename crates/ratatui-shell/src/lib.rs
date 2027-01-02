@@ -61,6 +61,50 @@ use serde::{Deserialize, Serialize};
 ///     { "type": "button", "text": "Refresh", "on_click": "refresh" }
 /// ] }
 /// ```
+/// Declared action descriptor (refs #832 roam UiNode
+/// protocol, rtui extension): what a clickable node does,
+/// declared beside the node so a host/daemon can check
+/// role and effect BEFORE any QuickJS handler runs, and a
+/// guest face can render or refuse it by name without
+/// running JS. `role`: minimum guest role that may invoke
+/// it (`viewer` | `participant`; anything else is refused
+/// by the daemon, never approximated). `effect`: what the
+/// handler may touch (`mod` = mod-local state only, the
+/// only effect a guest may invoke in this slice;
+/// `pane-input`, `desktop`, `owner`, `exec` are named and
+/// refused guest-side). `confirm`: face must ask first.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct UiAction {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub label: String,
+    #[serde(default = "default_action_role")]
+    pub role: String,
+    #[serde(default = "default_action_effect")]
+    pub effect: String,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub confirm: bool,
+}
+
+fn default_action_role() -> String {
+    "participant".to_string()
+}
+fn default_action_effect() -> String {
+    "mod".to_string()
+}
+
+impl UiAction {
+    pub fn new(id: impl Into<String>) -> Self {
+        UiAction {
+            id: id.into(),
+            label: String::new(),
+            role: default_action_role(),
+            effect: default_action_effect(),
+            confirm: false,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct UiNode {
     /// v_flex | h_flex | div | text | paragraph | button | list |
@@ -261,6 +305,21 @@ pub struct UiNode {
     pub wheel_up: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wheel_down: Option<String>,
+    /// Stable node id (refs #832 UiNode protocol): authored
+    /// by the mod or assigned by the daemon as a tree path
+    /// when a panel is relayed to a guest, so revision/diff
+    /// and action targeting name the same node across faces.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    /// Semantic tone (refs #832): `ok` | `warn` | `bad` |
+    /// `info` | `dim`; faces map tone to their own paint,
+    /// unknown tones degrade to plain, never guessed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tone: Option<String>,
+    /// Declared action descriptor (refs #832); see
+    /// [`UiAction`]. `on_click` stays the dispatch name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action: Option<UiAction>,
 }
 
 /// One node in a `flowchart` (refs #690, rtui extension —
@@ -1148,6 +1207,9 @@ impl UiNode {
             flow_ascii: false,
             wheel_up: None,
             wheel_down: None,
+            id: None,
+            tone: None,
+            action: None,
         }
     }
     fn container(kind: &str, children: Vec<UiNode>) -> Self {
@@ -1198,6 +1260,9 @@ impl UiNode {
             flow_ascii: false,
             wheel_up: None,
             wheel_down: None,
+            id: None,
+            tone: None,
+            action: None,
         }
     }
     pub fn title(mut self, t: impl Into<String>) -> Self {
@@ -1218,6 +1283,19 @@ impl UiNode {
     }
     pub fn on_click(mut self, name: impl Into<String>) -> Self {
         self.on_click = Some(name.into());
+        self
+    }
+    pub fn id(mut self, id: impl Into<String>) -> Self {
+        self.id = Some(id.into());
+        self
+    }
+    pub fn tone(mut self, tone: impl Into<String>) -> Self {
+        self.tone = Some(tone.into());
+        self
+    }
+    pub fn action(mut self, action: UiAction) -> Self {
+        self.on_click = Some(action.id.clone());
+        self.action = Some(action);
         self
     }
     /// Bracket-free clickable word (refs #742).
