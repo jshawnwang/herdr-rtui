@@ -1662,7 +1662,10 @@ mod tests {
         assert_eq!(ancestors.first(), Some(&std::process::id()));
         assert!(ancestors.len() <= 32);
         // Start time parses field 22 and verifies self;
-        // missing/mismatched identity is named.
+        // missing/mismatched identity is named. /proc is
+        // Linux-only; other platforms skip this part.
+        #[cfg(target_os = "linux")]
+        {
         let stat = std::fs::read_to_string("/proc/self/stat").unwrap();
         let start = parse_start_time(&stat).unwrap();
         assert!(start > 0);
@@ -1679,6 +1682,7 @@ mod tests {
         )
         .unwrap_err()
         .contains("reused"));
+        }
     }
 
     #[test]
