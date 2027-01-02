@@ -33,6 +33,7 @@ pub(crate) const API_CLASSES: &[(&str, &str)] = &[
     ("capabilities", "rtui-only"),
     ("changelog", "rtui-only"),
     ("checking", "same"),
+    ("child", "rtui-only"),
     ("closeOverlay", "same"),
     ("commands", "approximated"),
     ("copyText", "rtui-only"),

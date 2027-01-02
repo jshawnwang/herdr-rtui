@@ -74,6 +74,12 @@ USAGE:
   herdr-rtui --install-mod <path|name> [--force] [--dry-run]
                                     install a mod, exit
   herdr-rtui --list-mods            list bundled + installed mods, exit
+  herdr-rtui --codemode-proof       Pi built-in slice 1 proof
+                                    (refs #821, rtui extension):
+                                    vendored pi-codemode subset
+                                    in a fresh daemon QuickJS
+                                    context, fake tools/provider,
+                                    watchdog + caps; exit
   herdr-rtui --run-mod <path> -- <args>
                                     headless QuickJS CLI entry, exit
   herdr-rtui reach read <pane>      read another pane (◎), exit
@@ -162,14 +168,28 @@ RUN:
                     one-writer typing ownership. Unknown
                     verbs error. Same-machine only;
                     Windows named pipe later (UNVERIFIED)
-  --desktop         with --headless: show the rtui phase
-                    (COMMAND/HANDOVER/BLOCKED) on the
-                    desktop HUD via the vendored DeskDive
-                    crate (refs #811, rtui extension);
-                    needs the glibc daemon build with the
-                    desktop feature, named unavailable
-                    otherwise; daemon keeps serving if no
-                    display is reachable
+  --desktop         with --headless: explicitly show the
+                    rtui phase (COMMAND/HANDOVER/BLOCKED)
+                    on the desktop HUD via the vendored
+                    DeskDive crate (refs #811/#839, rtui
+                    extension). This is already the
+                    default in glibc desktop builds
+                    (plain --headless tries the HUD);
+                    explicit --desktop on a build
+                    without the desktop feature is a
+                    named hard error; daemon keeps
+                    serving if no display is reachable.
+                    HUD Stop switches the desktop
+                    runtime off (real release, refs
+                    #849; way back via TUI menu / web
+                    card, remembered off); the pencil
+                    asks the focused space master
+  --no-desktop      with --headless: never show the
+                    desktop HUD (opt out of the
+                    auto-on default, refs #839);
+                    wins for the whole run (switch
+                    disabled, named); herdr.desktop.*
+                    names it off
   --headless-socket <path>
                     headless socket path (default
                     $XDG_RUNTIME_DIR/herdr-rtui/<session>.sock,
@@ -546,8 +566,9 @@ pub(crate) struct Args {
     pub(crate) headless: bool,
     /// --headless-socket `<path>`: headless socket override.
     pub(crate) headless_socket: Option<PathBuf>,
-    /// --desktop: daemon HUD phase face (refs #811).
-    pub(crate) desktop: bool,
+    /// --desktop / --no-desktop: daemon HUD phase face
+    /// (refs #811, auto-on default refs #839).
+    pub(crate) desktop: crate::desktop::DesktopMode,
     /// --tab-share-daemon (refs #735).
     pub(crate) tab_share_daemon: bool,
     pub(crate) tab_share_listen: Option<std::net::SocketAddr>,
@@ -559,6 +580,10 @@ pub(crate) struct Args {
     pub(crate) join_invite: Option<String>,
     pub(crate) install_mod: Option<PathBuf>,
     pub(crate) list_mods: bool,
+    /// --codemode-proof: Pi built-in slice 1 proof (refs
+    /// #821), explicit run only, exit. Demo/snapshot/check
+    /// never run codemode scripts.
+    pub(crate) codemode_proof: bool,
     /// --run-mod `<path>` -- `<args>`: headless QuickJS CLI entry
     /// (refs #537), no TTY/hc/demo.
     pub(crate) run_mod: Option<PathBuf>,
@@ -923,7 +948,7 @@ pub(crate) fn parse_args() -> Result<Option<Args>, String> {
         snapshot: false,
         headless: false,
         headless_socket: None,
-        desktop: false,
+        desktop: crate::desktop::DesktopMode::Auto,
         tab_share_daemon: false,
         tab_share_listen: None,
         join_tab: None,
@@ -932,6 +957,7 @@ pub(crate) fn parse_args() -> Result<Option<Args>, String> {
         join_invite: None,
         install_mod: None,
         list_mods: false,
+        codemode_proof: false,
         run_mod: None,
         run_args: Vec::new(),
         x_window: None,
@@ -985,7 +1011,12 @@ pub(crate) fn parse_args() -> Result<Option<Args>, String> {
             "--debug" => a.debug = true,
             "--snapshot" => a.snapshot = true,
             "--headless" => a.headless = true,
-            "--desktop" => a.desktop = true,
+            "--desktop" => {
+                a.desktop = crate::desktop::DesktopMode::On
+            }
+            "--no-desktop" => {
+                a.desktop = crate::desktop::DesktopMode::Off
+            }
             "--headless-socket" => {
                 a.headless_socket = Some(PathBuf::from(
                     it.next().ok_or("--headless-socket needs a path")?,
@@ -998,6 +1029,7 @@ pub(crate) fn parse_args() -> Result<Option<Args>, String> {
                 ));
             }
             "--list-mods" => a.list_mods = true,
+            "--codemode-proof" => a.codemode_proof = true,
             "--run-mod" => {
                 a.run_mod = Some(PathBuf::from(
                     it.next().ok_or("--run-mod needs a mod path")?,
@@ -1129,6 +1161,44 @@ pub(crate) fn parse_args() -> Result<Option<Args>, String> {
 /// CLI entry. Explicit live mode for bundle/exec only — no
 /// TTY, no hc socket, no demo data. hc/worktree/llmComplete
 /// reject named; demo/check/snapshot gates unchanged.
+
+/// --codemode-proof (refs #821 slice 1): explicit proof
+/// surface only. Runs the deterministic proof script, an
+/// infinite loop (watchdog must interrupt it), then the
+/// proof again (next run must be healthy), printing one
+/// JSON outcome per run. No Node, no external Pi binary,
+/// no provider key. Demo/snapshot/check never call this.
+pub(crate) fn codemode_proof_cmd() -> Result<(), String> {
+    use ratatui_shell::codemode::{
+        run_codemode_proof, CodemodeLimits, CAP_WATCHDOG, PROOF_SOURCE,
+    };
+    let limits = CodemodeLimits::default();
+    let proof = run_codemode_proof(PROOF_SOURCE, &limits);
+    let loop_out = run_codemode_proof("while (true) {}", &limits);
+    let next = run_codemode_proof(PROOF_SOURCE, &limits);
+    for (label, out) in [
+        ("proof", &proof),
+        ("watchdog", &loop_out),
+        ("next-run", &next),
+    ] {
+        let json = serde_json::to_string(out)
+            .map_err(|e| format!("codemode-proof: {e}"))?;
+        print_text(&format!("codemode-proof {label}: {json}"));
+    }
+    if proof.ok
+        && !loop_out.ok
+        && loop_out.error_kind.as_deref() == Some(CAP_WATCHDOG)
+        && next.ok
+    {
+        print_text(
+            "codemode-proof: PASS (fresh context, fake tools/provider, watchdog, next run healthy)",
+        );
+        Ok(())
+    } else {
+        Err("codemode-proof: FAIL (see outcomes above)".to_string())
+    }
+}
+
 pub(crate) fn run_mod_cmd(args: &Args, path: &std::path::Path) -> Result<(), String> {
     if args.demo || args.check || args.snapshot {
         return Err(
@@ -1159,8 +1229,29 @@ pub(crate) fn run_mod_cmd(args: &Args, path: &std::path::Path) -> Result<(), Str
     let deadline =
         std::time::Instant::now() + std::time::Duration::from_secs(30 * 60);
     loop {
+        // Child sessions (refs #812): deliver streamed
+        // lines/exit; stale-generation owners swept.
+        ratatui_shell::child::retain_owners(
+            "dock:",
+            &[format!("dock:{}", watcher.generation())],
+        );
+        for event in ratatui_shell::child::drain_events("dock:", 256) {
+            if event.owner
+                == format!("dock:{}", watcher.generation())
+            {
+                watcher.deliver_child(
+                    event.child_id,
+                    &event.kind,
+                    &event.payload,
+                );
+            }
+        }
         for req in watcher.take_requests() {
-            let result = if matches!(req.op.as_str(), "bundle" | "exec") {
+            let result = if matches!(
+                req.op.as_str(),
+                "bundle" | "exec" | "childSpawn" | "childWrite"
+                    | "childClose" | "childKill"
+            ) {
                 execute_host_request(&HostRequestJob {
                     target: RequestTarget::Dock {
                         generation: watcher.generation(),
@@ -1177,7 +1268,7 @@ pub(crate) fn run_mod_cmd(args: &Args, path: &std::path::Path) -> Result<(), Str
                 })
             } else {
                 Err(format!(
-                    "headless --run-mod: herdr.{} unavailable                      (only herdr.bundle + herdr.exec are live headless)",
+                    "headless --run-mod: herdr.{} unavailable                      (only herdr.bundle + herdr.exec + herdr.child are live headless)",
                     req.op
                 ))
             };
@@ -1189,6 +1280,11 @@ pub(crate) fn run_mod_cmd(args: &Args, path: &std::path::Path) -> Result<(), Str
                 if !output.is_empty() {
                     print_text(&output);
                 }
+                // No child outlives --run-mod (refs #812).
+                ratatui_shell::child::kill_owner(&format!(
+                    "dock:{}",
+                    watcher.generation()
+                ));
                 if code != 0 {
                     std::process::exit(code);
                 }

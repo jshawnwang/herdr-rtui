@@ -178,6 +178,13 @@
         assert!(items.iter().any(|(_, _, k, _)| matches!(k, ChromeKind::ZoomPane(_))));
         assert!(items.iter().any(|(_, _, k, e)| *k == ChromeKind::Quit && *e),
             "quit in menu");
+        // Desktop HUD switch row (refs #849): present in
+        // the menu, enabled while the daemon has not
+        // named it disabled.
+        assert!(items.iter().any(|(label, _, k, e)|
+            *k == ChromeKind::DesktopSwitch && *e
+                && label.contains("desktop HUD")),
+            "desktop HUD switch in menu");
         assert!(items.iter().any(|(_, _, k, _)| matches!(k, ChromeKind::SplitBeside(_))));
         assert!(items.iter().any(|(_, _, k, _)| matches!(k, ChromeKind::SplitBelow(_))));
         // click_bar off: no targets at all.
@@ -9772,8 +9779,9 @@
             debug: false,
             snapshot: false,
             headless: false,
+            codemode_proof: false,
             headless_socket: None,
-            desktop: false,
+            desktop: crate::desktop::DesktopMode::Auto,
             tab_share_daemon: false,
             tab_share_listen: None,
             join_tab: None,
@@ -9812,8 +9820,9 @@
             debug: false,
             snapshot: false,
             headless: false,
+            codemode_proof: false,
             headless_socket: None,
-            desktop: false,
+            desktop: crate::desktop::DesktopMode::Auto,
             tab_share_daemon: false,
             tab_share_listen: None,
             join_tab: None,
@@ -9850,8 +9859,9 @@
             debug: false,
             snapshot: false,
             headless: false,
+            codemode_proof: false,
             headless_socket: None,
-            desktop: false,
+            desktop: crate::desktop::DesktopMode::Auto,
             tab_share_daemon: false,
             tab_share_listen: None,
             join_tab: None,
@@ -9907,8 +9917,9 @@
             debug: false,
             snapshot: false,
             headless: false,
+            codemode_proof: false,
             headless_socket: None,
-            desktop: false,
+            desktop: crate::desktop::DesktopMode::Auto,
             tab_share_daemon: false,
             tab_share_listen: None,
             join_tab: None,
@@ -9940,8 +9951,9 @@
                 debug: false,
                 snapshot: false,
                 headless: false,
+            codemode_proof: false,
                 headless_socket: None,
-                desktop: false,
+                desktop: crate::desktop::DesktopMode::Auto,
                 tab_share_daemon: false,
                 tab_share_listen: None,
                 join_tab: None,
@@ -10067,8 +10079,9 @@
             debug: false,
             snapshot: false,
             headless: false,
+            codemode_proof: false,
             headless_socket: None,
-            desktop: false,
+            desktop: crate::desktop::DesktopMode::Auto,
             tab_share_daemon: false,
             tab_share_listen: None,
             join_tab: None,
