@@ -177,7 +177,23 @@ fn kill_group(pid: u32, hard: bool) {
             libc::kill(-(pid as i32), signal);
         }
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        // No process groups: taskkill /T takes the tree,
+        // /F only on hard kill (after grace). Best effort;
+        // already-gone is fine. Windows UNVERIFIED.
+        let mut cmd = Command::new("taskkill");
+        cmd.args(["/PID", &pid.to_string(), "/T"]);
+        if hard {
+            cmd.arg("/F");
+        }
+        let _ = cmd
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = (pid, hard);
     }
@@ -564,7 +580,7 @@ pub fn spawn(
                 }
                 #[cfg(not(unix))]
                 {
-                    (status.code(), None)
+                    (status.code(), None::<i32>)
                 }
             }
             Err(_) => (None, None),

@@ -3214,6 +3214,10 @@ pub(crate) fn run_tui(mut args: Args) -> Result<(), String> {
                     "name": format!("tui:{}", std::process::id()),
                     "focus": app.selected_address(&snap),
                     "badges": badges,
+                    // Show rtui identity (refs #852):
+                    // pid + WINDOWID/DISPLAY/Wayland as
+                    // the terminal reported them.
+                    "window": crate::web::terminal_window_value(),
                 });
                 let sig = register.to_string();
                 if sig != web_register_sig {

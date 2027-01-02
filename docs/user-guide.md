@@ -2533,14 +2533,49 @@ with the restart route, never silently served.
   mods, registered frontends). Live over WebSocket from
   the same headless snapshot — no second brain, the web
   never talks to hc directly. Source + stale are labelled.
-- Interaction: read + focus + ack + declared
-  approve/decline/choose, plus ask-the-space-agent
+- Interaction: read + focus + **Show rtui** + ack +
+  declared approve/decline/choose, plus ask-the-space-agent
   from its own page (below). The one form is the
   Config Space tab below (safe keys only); no
   free-text send to an arbitrary pane, no
   terminal-in-browser, no generic exec. A generic
   blocked pane (no card) gets focus/ack only; no keys
   are ever guessed into a terminal.
+
+**Show rtui** (refs #852) sits beside focus on
+dashboard Needs-you/Now rows and the agent page:
+clicking it first sends the existing `focus.request`
+(the TUI moves to the pane in COMMAND, typing never
+stolen), then the daemon raises that TUI's exact
+terminal window and switches to its workspace. The
+raise is direct in-process EWMH activation (DeskDive
+`focus_window_by_id`): no `wmctrl` helper to install
+(zero-install on a plain RHEL 8 desktop) and no
+synthetic taskbar/window click, which could
+toggle-minimize an already-active window. The TUI
+registers its verified window identity with the
+daemon (pid + process start time, so a reused pid is
+never trusted; `WINDOWID` when the terminal sets
+one; `DISPLAY`, required and parseable on both
+sides; Wayland-session presence). A window is only
+raised when ancestor-process ownership
+(`_NET_WM_PID`) confirms it — a `WINDOWID` no
+ancestor window confirms is unverified and refused,
+never raised on trust, and never by title guessing.
+Success means the window manager confirmed the
+window active/focused, not merely that activation
+was requested. Named outcomes, with the pane focus
+still applied: no TUI registered (launching a
+terminal is a later slice), missing/unverified
+window identity, several TUIs with none uniquely
+focused on the pane or several ancestor windows
+(ambiguous),
+desktop switch off / no desktop feature, Wayland
+session, a different display, or the window manager
+not confirming activation. Cards may declare a
+`show-rtui` action with a `pane`, labelled
+**Show rtui** by default. Real MATE/RHEL 8 verdict
+is the owner's; Xvfb evidence is fixture-only.
 
 Publish (agent/tool, same shape later for mods):
 
@@ -2566,7 +2601,7 @@ title <=120, status `needs-you|working|done|info|error`,
 body <=16KiB inline markdown only (bold/italic/code/
 link/line breaks; no headings, tables, images, or raw
 HTML), declared actions
-`focus|ack|approve|decline|choose` (<=8, choose options
+`focus|show-rtui|ack|approve|decline|choose` (<=8, choose options
 <=8), optional `ttl_secs`, <=200 cards/session. The brain
 stamps real source + time; a publisher-supplied source is
 ignored. Markdown reports <=256KiB render with the
