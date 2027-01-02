@@ -406,7 +406,7 @@ pub fn run_durable_proof_with_package(
             Err(e) => DurableProofOutcome::refused(phase, ERR_PACKAGE, e),
         };
     }
-    if !matches!(phase, "start" | "resume" | "open") {
+    if !matches!(phase, "start" | "resume" | "open") && !phase.starts_with("ask:") {
         return DurableProofOutcome::refused(
             phase,
             ERR_PHASE,
@@ -868,6 +868,31 @@ mod imp {
                             "durable_utf8_decode: bad base64".into(),
                             None,
                         ),
+                    }
+                }
+                "llm" => {
+                    // Router-first generation (refs #846 slice 3):
+                    // JS asks by role; host routing config + keys
+                    // stay host-side via llmComplete machinery.
+                    let config_path = std::env::var_os("HERDR_CM_HOME")
+                        .map(|h| PathBuf::from(h).join("config.toml"))
+                        .or_else(|| std::env::var_os("XDG_CONFIG_HOME")
+                            .map(|x| PathBuf::from(x).join("herdr-cm/config.toml")))
+                        .or_else(|| std::env::var_os("HOME")
+                            .map(|h| PathBuf::from(h).join(".config/herdr-cm/config.toml")))
+                        .unwrap_or_else(|| PathBuf::from("herdr-cm/config.toml"));
+                    let params = serde_json::json!({
+                        "params": {
+                            "role": arg.get("role").cloned().unwrap_or(serde_json::json!("brain")),
+                            "classification": arg.get("classification").cloned().unwrap_or(serde_json::Value::Null),
+                            "messages": arg.get("messages").cloned().unwrap_or(serde_json::json!([])),
+                        }
+                    }).to_string();
+                    match crate::llm::execute(&params, &crate::llm::LlmContext {
+                        config_path, live: true,
+                    }) {
+                        Ok(v) => ok_envelope(v),
+                        Err(e) => err_envelope("llm_unavailable", e, None),
                     }
                 }
                 "report" => {
@@ -1390,6 +1415,28 @@ const models = {
   generateImages: async () => { throw new Error("fake provider: no images"); },
   classify: async () => { throw new Error("fake provider: no classify"); },
   streamSimple: (_model, context) => {
+    if (req.phase.startsWith("ask:")) {
+      const role = req.phase.split(":")[1] || "brain";
+      const msgs = context.messages
+        .filter((m) => m.role === "user" || m.role === "assistant" || m.role === "system")
+        .map((m) => ({ role: m.role, content: typeof m.content === "string" ? m.content
+          : (m.content || []).filter((b) => b.type === "text").map((b) => b.text).join("") }));
+      const env = host("llm", { role, messages: msgs });
+      if (!env.ok) throw new Error(env.error.message);
+      const out = env.value;
+      const text = out && out.text ? out.text : JSON.stringify(out);
+      const message = assistant([{ type: "text", text }], "stop");
+      message.provider = (out && out.provider) || "router";
+      message.model = (out && out.model) || role;
+      const events = [
+        { type: "start", partial: message },
+        { type: "done", reason: "stop", message },
+      ];
+      return {
+        async *[Symbol.asyncIterator]() { for (const e of events) yield e; },
+        result: async () => message,
+      };
+    }
     const results = context.messages.filter((m) => m.role === "toolResult");
     const message = results.length === 0
       ? assistant(tools.map((t) => ({
@@ -1457,6 +1504,22 @@ async function main() {
     }
     await hang(); // the external kill is the proof
     return { ok: false, phase: "start", error: "start phase was not killed" };
+  }
+  if (req.phase.startsWith("ask:")) {
+    const prompt = req.phase.split(":").slice(2).join(":") || "hello";
+    const submission = await root.submit(
+      { type: "input", content: prompt, requestId: "ask-" + Date.now() },
+      BACKGROUND_CONTEXT);
+    const settled = await submission.wait(BACKGROUND_CONTEXT);
+    let answer = null;
+    if (settled.status === "done" && settled.type === "input") {
+      const entry = await root.commit(
+        (tx) => tx.entry(AssistantEntry, settled.answer), BACKGROUND_CONTEXT);
+      const blocks = (entry && entry.model && entry.model[0] && entry.model[0].content) || [];
+      answer = blocks.filter((b) => b.type === "text").map((b) => b.text).join("");
+    }
+    await harness.close(BACKGROUND_CONTEXT);
+    return { ok: settled.status === "done", phase: req.phase, answer, perf };
   }
   // resume
   harness.resume();
