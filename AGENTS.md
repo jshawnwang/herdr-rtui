@@ -77,13 +77,95 @@ Do not start editing until 1–3 are true. Do not claim done until 4–9 are.
    (dry-run without `--write` first). Detail: `changelog.d/README.md`.
 
 Merge rule: **squash merge, CI green, PR references the issue**
-(`refs #N` in title or body). One PR = one commit on `main`.
+(`refs #N` in title or body) — small and medium commits
+excepted, see Signoff v1/v2 below. One PR = one commit on
+`main`.
 The squash title must end `(refs #issue) (#PR)` — check the
 title in the merge box before confirming merge (refs #751).
 A title ending only `(refs #issue)` loses the PR number the
 dev stamp is traced by; the workflow now resolves the PR from
 the commit as a safety net, but the title discipline is the
 first layer, not optional.
+
+### Signoff v1 — CI must not slow development
+
+CI is the safety net and the builder, not a gate that makes us
+wait. A **small commit** — docs, tests-only, or a single-module
+fix, with no config, protocol, mod-API, workflow, release, or
+platform change — merges on local evidence, without waiting for
+GitHub Actions:
+
+1. Run the relevant local targeted tests / checks for the change.
+2. Post the **local CI log** as a PR comment: exact commands,
+   head SHA (= PR head), test counts, exit code, duration,
+   `UNVERIFIED:` list, log tail collapsed in `<details>`.
+3. Post the **signoff block** with it, naming the small-commit
+   class and the head SHA it covers. A new head needs a new log
+   + signoff; signoff never covers a SHA it did not test.
+4. Squash-merge at the serial-queue turn. No human is needed
+   for signoff/CI handling.
+
+CI still runs on `main` after merge. **Main red** after a small
+commit means fix forward fast, or revert that commit — never
+leave `main` red while waiting. Medium slices use Signoff v2
+below. Large changes are unchanged: CI green + -R PASS +
+serial merge queue, and a large surface still needs the
+human's explicit go to `main`. Keep a release candidate
+prepared so the human can say "release" more often and GitHub
+builds the downloadable version; the release decision itself
+stays human-only (STOP rule 7).
+
+V1 limit, stated plainly: posting a gh-signoff commit status is
+not wired yet (no logged-in `gh` / scoped credential on the
+agent VM), so the v1 signoff record is the signoff block in the
+PR comment linked to the local CI log. Do not claim a status
+was posted. Status posting is the next slice and needs a
+scoped credential decision.
+
+### Signoff v2 — medium slices merge on full local CI
+
+V2 extends v1; it does not weaken evidence. A **medium slice**
+— a multi-module feature/fix, including a picked protocol or
+mod-API slice — that is **already picked** (human judge picked
+the design/scope) and has **-R PASS** on the exact PR head
+merges without waiting for GitHub Actions, on **full local
+CI** posted on the PR:
+
+1. Targeted test suites for every touched area, plus workspace
+   build/check, plus the changelog/docs gates, plus real-run
+   evidence for the change (STOP rules 4–6 still apply).
+2. Post the **local CI log** as a PR comment: exact commands,
+   head SHA (= PR head), test counts, exit code, duration,
+   `UNVERIFIED:` list, log tail collapsed in `<details>`.
+3. Post the **signoff block** with it, naming the medium-slice
+   class, the pick, the -R PASS, and the head SHA it covers.
+   A new head needs a new log + signoff; signoff never covers
+   a SHA it did not test.
+4. Squash-merge at the serial-queue turn, driving the queue:
+   disjoint lanes build in parallel, merges into one `main`
+   stay serial, and PASS + signoff-ready merges now instead of
+   waiting. No human is needed for signoff/CI handling; the
+   human judges release, large surface, and picks only.
+
+**Flake waiver, narrow:** the sole known flake #805
+(`ask_delivered_to_idle_master_via_hc_socket`) is waived when
+it is named as such in the log/signoff and it is the only red.
+Any other red blocks the merge — classify it, fix it, or wait
+for CI green; never stretch the waiver to another test.
+
+CI still runs on `main` after merge as the safety net and
+builder. **Main red** after a medium slice means fix forward
+fast, or revert that commit — never leave `main` red while
+waiting. -R then confirms `main` + the downloaded dev stamp,
+posts PASS, and closes the issue (STOP rule 7); routine close
+needs no human.
+
+Still excluded from signoff, v1 and v2 alike:
+workflow/release/platform-packaging changes, formal release,
+a large new surface to `main` without the human's explicit
+go, and trust/security-boundary changes that were not already
+picked. Those wait for CI green + -R PASS + serial queue (and
+the human's go where STOP rule 7 requires it).
 
 ## Flow: -R → human judges → -I → -R closes
 
@@ -92,7 +174,8 @@ first layer, not optional.
 -R   file issue (pick + rejected options + boundary/owner in body)
 -I   implement the picked design only, issue comment, PR
 -R   review, confirm PASS / BLOCK on the exact PR head
--I   merge at serial-queue turn, CI green, comment merge commit
+-I   merge at serial-queue turn (CI green, or Signoff v1 small
+     / v2 medium on full local CI), comment merge commit
 -R   check in main + downloaded dev at exact stamp, PASS, close
 ```
 
@@ -139,7 +222,8 @@ For hr repo work, just run it — do not ask for approval first:
   Muse evidence / handoff conventions live in
   `docs/Agents/MUSE.md`.
 - **Browser mode, auto-run.** Apply changes, open PRs, watch CI,
-  and squash-merge when green — UI-visible changes only after
+  and squash-merge when green (or on Signoff v1/v2 local
+  evidence for a small/medium commit) — UI-visible changes only after
   review passes in R or human override (STOP rule 8) — without waiting
   for a yes. Ask only when a product decision is genuinely the
   owner's (scope, UX choice, release), not for routine repo
@@ -322,10 +406,14 @@ cargo run -p herdr-rtui -- --skill   # agent skill text (skills/herdr-rtui/SKILL
 
 ## Releases (invariants; mechanics in docs/release-checklist.md)
 
-- **Dev (default):** Linux musl only (x86_64 + aarch64 for the try
-  page; no Android APK, refs #415), auto-built on every merge to
-  `main`, published to the rolling `dev` prerelease. Never "Latest",
-  never npm, never all platforms for dev.
+- **Dev (default):** x86_64 glibc desktop build (AlmaLinux 8
+  container, GLIBC ≤2.28, desktop feature built in, HUD auto-on
+  with `--no-desktop` opt-out; refs #839) is the default dev
+  download, + aarch64 musl for the try page + Windows; Android
+  stays musl-based, desktop feature off, no dev APK (refs #415).
+  Auto-built on every merge to `main`, published to the rolling
+  `dev` prerelease. Never "Latest", never npm, never all
+  platforms for dev. Formal release matrix unchanged.
 - **Full (human-ready only):** all platforms only when a human says
   ready — manual full test matrix, then manual full release + tag,
   after the gate passes (real-hc verification, full CI green,

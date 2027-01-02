@@ -8,11 +8,15 @@
 # rolling prerelease with the fixed tag `dev` and a fixed asset
 # name — one stable wget URL, replaced on every merge to main:
 #
-#   https://github.com/jshawnwang/herdr-rtui/releases/download/dev/herdr-rtui-dev-x86_64-unknown-linux-musl.tar.gz
+#   https://github.com/jshawnwang/herdr-rtui/releases/download/dev/herdr-rtui-dev-x86_64-unknown-linux-gnu.tar.gz
 #
-# It is a prerelease (never "Latest"), musl-only (x86_64 for
-# wget testing + aarch64 for the unkernel try page, which
-# Pages fetches from here), and never
+# It is a prerelease (never "Latest"): x86_64 glibc desktop
+# build (AlmaLinux 8-class, GLIBC <= 2.28, desktop feature
+# built in, HUD auto-on; refs #839) is the default dev
+# download, aarch64 musl serves the unkernel try page
+# (Pages fetches it from here; Android stays musl-based,
+# desktop feature off), Windows x86_64 rides along, and it
+# never
 # touches npm or the formal multi-platform release. The `dev`
 # tag is force-moved to the built commit each time; stale assets
 # from earlier runs are deleted so nothing accumulates.
@@ -20,7 +24,7 @@
 # Usage: VERSION=0.2.10-pr111-12122229 GITHUB_SHA=<sha> \
 #          sh scripts/publish-dev-release.sh [dist-dir]
 # Needs: gh (authenticated; in CI GH_TOKEN with contents: write),
-#        the packaged musl tarball in dist-dir.
+#        the packaged gnu/musl/windows archives in dist-dir.
 set -eu
 
 dist="${1:-dist}"
@@ -28,7 +32,7 @@ version="${VERSION:?VERSION (stamped dev version) is required}"
 sha="${GITHUB_SHA:?GITHUB_SHA (built commit) is required}"
 repo="${GITHUB_REPOSITORY:-jshawnwang/herdr-rtui}"
 tag="dev"
-asset="herdr-rtui-dev-x86_64-unknown-linux-musl.tar.gz"
+asset="herdr-rtui-dev-x86_64-unknown-linux-gnu.tar.gz"
 asset_arm="herdr-rtui-dev-aarch64-unknown-linux-musl.tar.gz"
 asset_win="herdr-rtui-dev-x86_64-pc-windows-msvc.zip"
 asset_win_tar="herdr-rtui-dev-x86_64-pc-windows-msvc.tar.gz"
@@ -37,16 +41,20 @@ asset_win_tar="herdr-rtui-dev-x86_64-pc-windows-msvc.tar.gz"
 vsix="herdr-rtui-${version%%-*}.vsix"
 url="https://github.com/${repo}/releases/download/${tag}/${asset}"
 
-# Exactly one packaged musl tarball per arch (versioned names
-# from the build job); rename to the stable asset names so the
-# download URLs never change. Directories inside stay versioned.
-for arch in x86_64 aarch64; do
-  set -- "$dist"/herdr-rtui-v*-"${arch}"-unknown-linux-musl.tar.gz
+# Exactly one packaged tarball per Linux leg (versioned
+# names from the build job): x86_64 gnu desktop default +
+# aarch64 musl try-page asset (refs #839). Rename to the
+# stable asset names so the download URLs never change.
+# Directories inside stay versioned. A stale x86_64 musl
+# asset from earlier dev runs is not in the keep-list
+# below, so it is deleted on publish.
+for spec in "x86_64-unknown-linux-gnu" "aarch64-unknown-linux-musl"; do
+  set -- "$dist"/herdr-rtui-v*-"${spec}".tar.gz
   if [ "$#" -ne 1 ] || [ ! -f "$1" ]; then
-    echo "publish-dev-release: expected one ${arch} musl tarball in $dist, got: $*" >&2
+    echo "publish-dev-release: expected one ${spec} tarball in $dist, got: $*" >&2
     exit 1
   fi
-  mv "$1" "$dist/herdr-rtui-dev-${arch}-unknown-linux-musl.tar.gz"
+  mv "$1" "$dist/herdr-rtui-dev-${spec}.tar.gz"
 done
 # Windows dev bundle (refs #719 device gate): rtui.exe +
 # bundled herdr-core.exe + conpty, exact dev stamp inside.
@@ -68,7 +76,7 @@ cat "$dist/SHA256SUMS.txt"
 notes="$(mktemp)"
 trap 'rm -f "$notes"' EXIT
 cat > "$notes" <<EOF
-Rolling **dev** build (Linux musl x86_64 + aarch64, Windows x86_64), replaced on
+Rolling **dev** build (Linux x86_64 glibc desktop default + aarch64 musl, Windows x86_64), replaced on
 every merge to \`main\`. Not a formal release: it is a
 prerelease, never marked Latest, and npm is not published
 from it. For the stable multi-platform release see the
@@ -99,7 +107,7 @@ The aarch64 asset (\`${asset_arm}\`) is what the
 runs, so the browser try tracks dev, not the formal release.
 EOF
 
-title="herdr-rtui dev ${version} (musl + windows, rolling)"
+title="herdr-rtui dev ${version} (glibc desktop + aarch64 musl + windows, rolling)"
 
 if gh release view "$tag" --repo "$repo" >/dev/null 2>&1; then
   # Replace in place: drop stale assets (old names from earlier

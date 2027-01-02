@@ -34,7 +34,8 @@ beyond that. Separate 1:1 threads, each with its own context.
   issue → **I** (implementation chat) implements the picked
   design only, issue comment, PR → review confirm PASS/BLOCK in
   R on the exact PR head → (problem → I → R) → I merges at its
-  serial-queue turn, CI green, comments the merge commit → R
+  serial-queue turn (CI green, or Signoff v1/v2 local evidence
+  per AGENTS.md), comments the merge commit → R
   checks in `main` + downloaded dev at exact stamp, posts final
   PASS, closes the issue → archive both chats. Human is the
   judge, not the clerk (AGENTS.md STOP rule 7): only picks,
