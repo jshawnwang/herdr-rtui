@@ -2379,11 +2379,13 @@ token_file = \"~/.config/herdr-cm/token\"\nmax_classification = \"internal\"\n\n
                 .into_iter()
                 .filter(|k| !text.contains(k))
                 .collect();
+            let token_present = cfg_path.parent().map(|d| d.join("token").exists()).unwrap_or(false);
+            let token_present = cfg_path.parent().map(|d| d.join("token").exists()).unwrap_or(false);
             print_text(&serde_json::json!({
                 "config": cfg_path.display().to_string(),
                 "exists": exists,
                 "missing": missing,
-                "token": if text.contains("token_file") { "configured-path" } else { "absent" },
+                "token": if token_present { "present" } else { "absent" },
                 "next": if exists && missing.is_empty() { "verify" } else { "init" },
             }).to_string());
             Ok(())
@@ -2393,6 +2395,14 @@ token_file = \"~/.config/herdr-cm/token\"\nmax_classification = \"internal\"\n\n
             Ok(())
         }
         "apply" => {
+            if cfg_path.exists() {
+                let existing = std::fs::read_to_string(&cfg_path).unwrap_or_default();
+                if !existing.contains("example.invalid") {
+                    return Err("setup pi apply: existing config with real values refused (idempotent no-op; edit manually or remove first)".into());
+                }
+                print_text("setup pi: template already applied (no-op)");
+                return Ok(());
+            }
             if let Some(parent) = cfg_path.parent() {
                 std::fs::create_dir_all(parent).map_err(|e| format!("setup pi apply: {e}"))?;
             }
@@ -2411,10 +2421,33 @@ token_file = \"~/.config/herdr-cm/token\"\nmax_classification = \"internal\"\n\n
             Ok(())
         }
         "token" => {
-            // Masked prompt on TTY; never argv. Reads one line.
-            eprint!("Paste token (input hidden by terminal echo off where supported): ");
-            let mut line = String::new();
-            std::io::stdin().read_line(&mut line).map_err(|e| format!("setup pi token: {e}"))?;
+            // Real echo-off on Unix via termios; restore on
+            // every path. Non-Unix: refuse rather than echo.
+            #[cfg(not(unix))]
+            {
+                return Err("setup pi token: masked prompt UNVERIFIED on this platform; refusing to echo secret — use api_key_env instead".into());
+            }
+            #[cfg(unix)]
+            let mut line = {
+                use std::os::unix::io::AsRawFd;
+                let fd = std::io::stdin().as_raw_fd();
+                unsafe {
+                    let mut orig: libc::termios = std::mem::zeroed();
+                    if libc::tcgetattr(fd, &mut orig) != 0 {
+                        return Err("setup pi token: stdin is not a TTY; refusing piped secret".into());
+                    }
+                    let mut noecho = orig;
+                    noecho.c_lflag &= !libc::ECHO;
+                    libc::tcsetattr(fd, libc::TCSANOW, &noecho);
+                    eprint!("Paste token (echo off): ");
+                    let mut buf = String::new();
+                    let r = std::io::stdin().read_line(&mut buf);
+                    libc::tcsetattr(fd, libc::TCSANOW, &orig);
+                    eprintln!();
+                    r.map_err(|e| format!("setup pi token: {e}"))?;
+                    buf
+                }
+            };
             let token = line.trim();
             if token.is_empty() {
                 return Err("setup pi token: empty token refused".into());
@@ -2422,12 +2455,18 @@ token_file = \"~/.config/herdr-cm/token\"\nmax_classification = \"internal\"\n\n
             let dir = cfg_path.parent().map(|p| p.to_path_buf()).unwrap_or_default();
             std::fs::create_dir_all(&dir).map_err(|e| format!("setup pi token: {e}"))?;
             let path = dir.join("token");
-            std::fs::write(&path, token).map_err(|e| format!("setup pi token: {e}"))?;
             #[cfg(unix)]
             {
-                use std::os::unix::fs::PermissionsExt;
-                let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+                use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+                let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+                let mut f = std::fs::OpenOptions::new()
+                    .write(true).create(true).truncate(true).mode(0o600)
+                    .open(&path).map_err(|e| format!("setup pi token: {e}"))?;
+                use std::io::Write as _;
+                f.write_all(token.as_bytes()).map_err(|e| format!("setup pi token: {e}"))?;
             }
+            #[cfg(not(unix))]
+            std::fs::write(&path, token).map_err(|e| format!("setup pi token: {e}"))?;
             print_text("setup pi: token present (0600 file, value not shown)");
             Ok(())
         }
