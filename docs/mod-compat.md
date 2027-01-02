@@ -659,6 +659,7 @@ Static verdict (refs #772): the binary carries the same static scan + rules (reg
 | example-badge | Compatible | Partial | Partial | button, text |  |  |
 | example-button | Compatible | Compatible | Compatible | button, group, text |  |  |
 | example-canvas | Full | Compatible | Compatible | button, canvas, group, text |  |  |
+| example-child | Full | Partial | Partial | button, group, text |  |  |
 | example-compat | Compatible | Partial | Partial | button, group, text |  |  |
 | example-counter | Compatible | Compatible | Compatible | button, group, text |  |  |
 | example-flowchart | Compatible | Partial | Partial | button, group, text |  |  |

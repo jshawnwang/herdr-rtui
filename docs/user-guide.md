@@ -1625,7 +1625,7 @@ beside rtui. `hc(args[])` is the
   relative imports, no TTY/hc/demo, and calls
   `globalThis.herdrCliMain(args)`; it may return
   `{code, output}`, a string, a number, or a Promise of
-  those. `herdr.bundle` + `herdr.exec` are live;
+  those. `herdr.bundle` + `herdr.exec` + `herdr.child` are live;
   `herdr.hc`/`worktree`/`llmComplete` reject named
   `headless --run-mod: herdr.<op> unavailable`. Output
   prints to stdout, exit code is the returned code
